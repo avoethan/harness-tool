@@ -19,7 +19,7 @@ export interface Sandbox {
   restore: () => void;
 }
 
-const ENV_KEYS = ['HARNESS_HOME', 'HARNESS_USER_HOME', 'HARNESS_NO_INSTRUMENT', 'HARNESS_AGENT', 'HARNESS_REQUIRE_INTEGRITY', 'GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL'];
+const ENV_KEYS = ['HARNESS_HOME', 'HARNESS_USER_HOME', 'XDG_CONFIG_HOME', 'HARNESS_NO_INSTRUMENT', 'HARNESS_AGENT', 'HARNESS_REQUIRE_INTEGRITY', 'GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL'];
 
 /** Point HARNESS_HOME and HARNESS_USER_HOME at a fresh temp folder. */
 export function sandbox(prefix = 'harness-hooks-'): Sandbox {
@@ -31,6 +31,8 @@ export function sandbox(prefix = 'harness-hooks-'): Sandbox {
   fs.mkdirSync(home, { recursive: true });
   process.env.HARNESS_HOME = hh;
   process.env.HARNESS_USER_HOME = home;
+  // Devin's configuration folder follows XDG_CONFIG_HOME when set (GitHub's runners set it): keep it inside the sandbox
+  process.env.XDG_CONFIG_HOME = path.join(home, '.config');
   delete process.env.HARNESS_NO_INSTRUMENT;
   delete process.env.HARNESS_AGENT;
   delete process.env.HARNESS_REQUIRE_INTEGRITY;

@@ -3,6 +3,10 @@
 All notable changes to the harness. Versions follow semantic versioning; the
 version is in `package.json` and `harness version` prints it.
 
+## 0.14.1 (2026-11-03)
+
+- Tests only; the harness is 0.14.0's. The test fixtures keep Devin's configuration folder inside their temporary home when `XDG_CONFIG_HOME` is set (GitHub's runners set it), and the test runner clears that variable for every suite: two Round 8 tests had written under the runner's real home and failed the public repository's CI. No change to any command, rail or file the harness writes.
+
 ## 0.14.0 (2026-10-30)
 
 The hands-off release: agents read the Jira history and the codebase's

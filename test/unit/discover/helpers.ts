@@ -20,6 +20,7 @@ export function tempEnv(prefix = 'harness-disc-'): TempEnv {
   fs.mkdirSync(workspace, { recursive: true });
   process.env.HARNESS_HOME = harnessHome;
   process.env.HARNESS_USER_HOME = userHome;
+  process.env.XDG_CONFIG_HOME = path.join(userHome, '.config');
   process.env.HARNESS_NO_INSTRUMENT = '1';
   return { root, harnessHome, workspace, cleanup: () => fs.rmSync(root, { recursive: true, force: true }) };
 }

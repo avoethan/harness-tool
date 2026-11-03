@@ -11,6 +11,10 @@
  * the suite has no built files (run `npm run build` first); 2 usage.
  */
 import { spawnSync } from 'node:child_process';
+
+// Devin's configuration folder follows XDG_CONFIG_HOME when set (GitHub's runners set it); the suites point
+// HARNESS_USER_HOME at temp homes and expect Devin's folder under them
+delete process.env.XDG_CONFIG_HOME;
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 

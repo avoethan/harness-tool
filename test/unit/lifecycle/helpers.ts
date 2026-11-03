@@ -24,6 +24,8 @@ export function tempHome(prefix = 'harness-test-'): TempHome {
   fs.mkdirSync(workspace, { recursive: true });
   process.env.HARNESS_HOME = harnessHome;
   process.env.HARNESS_USER_HOME = userHome;
+  // Devin's configuration folder follows XDG_CONFIG_HOME when set (GitHub's runners set it): keep it inside the temp home
+  process.env.XDG_CONFIG_HOME = path.join(userHome, '.config');
   process.env.HARNESS_NO_INSTRUMENT = '1';
   return {
     root,
