@@ -80,6 +80,8 @@ export interface PrRecord {
   base: string;
   /** True when the pull request was already open and nothing was created. */
   existing?: boolean;
+  /** Which command wrote the record (absent: `harness pr open` before 0.14). */
+  source?: 'pr open' | 'task link' | 'jira comment';
 }
 
 export interface PrResult {

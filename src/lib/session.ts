@@ -43,6 +43,8 @@ export interface SessionState {
   notes?: SessionNote[];
   /** Set by the SessionEnd hook. */
   endedAt?: string;
+  /** Repository id -> its main checkout's id (a task worktree's notes are its repository's), cached by the edit hook. */
+  mainRepo?: Record<string, string>;
 }
 
 export interface StopBlockMark {
@@ -144,6 +146,11 @@ export function bumpAttempt(sessionId: string, key: string, agent: AgentId = 'cl
 
 export function getAttempt(sessionId: string, key: string): number {
   return loadSession(sessionId).attempts[key] ?? 0;
+}
+
+/** Whether an id was injected for a repo this session (read only; `markInjected` marks). */
+export function isInjected(sessionId: string, repoId: string, id: string): boolean {
+  return (loadSession(sessionId).injected[repoId] ?? []).includes(id);
 }
 
 /** Mark rules as injected for a repo; returns the ids that were new. */

@@ -8,8 +8,17 @@ import type { InstrumentationEvent } from '../types';
  * counts only. Never pass prompt text, tool output or file content here.
  */
 export function instrument(ev: Omit<InstrumentationEvent, 'ts'>): void {
+  instrumentAt(ev, new Date().toISOString());
+}
+
+/**
+ * `instrument` with the event's own time: a derived event (a review comment
+ * recorded as a correction) is placed where it happened, so stats and report
+ * windows count it then. Same truncation, same off switch.
+ */
+export function instrumentAt(ev: Omit<InstrumentationEvent, 'ts'>, ts: string): void {
   if (process.env.HARNESS_NO_INSTRUMENT) return;
-  const rec: InstrumentationEvent = { ts: new Date().toISOString(), ...ev };
+  const rec: InstrumentationEvent = { ts, ...ev };
   const r = rec as unknown as Record<string, unknown>;
   for (const k of Object.keys(r)) {
     const v = r[k];

@@ -9,7 +9,11 @@
  *   harness assess --judgment            also write an escaped evidence bundle for the driving agent
  *   harness assess --import-judgment <id>  merge the agent's result.json (validated, re-scanned)
  *
- * Exit 0 always unless the arguments are wrong (2): findings are data.
+ * `--out` may not name a folder inside a repository or a protected root
+ * (exit 4): the report quotes the user's agent files, and the agent may run
+ * the judgment forms of this command without a prompt.
+ *
+ * Exit 0 always unless the arguments are wrong (2) or `--out` is refused (4): findings are data.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -19,7 +23,9 @@ import { flagBool, flagList, flagStr, parseArgv } from '../lib/argv';
 import { loadConfig } from '../lib/config';
 import { writeJson, writeTextAtomic } from '../lib/fsx';
 import { instrument } from '../lib/log';
-import { harnessHome, userHome } from '../lib/paths';
+import { nearestRepoRoot } from '../lib/git';
+import { harnessHome, subPath, userHome } from '../lib/paths';
+import { forbiddenRoots } from '../lib/repos';
 import { runAssess } from '../assess/index';
 import { classCounts } from '../assess/classify';
 import { renderMarkdown } from '../assess/report';
@@ -42,6 +48,34 @@ function usage(msg: string): number {
 
 export function outDir(flag?: string): string {
   return flag ? path.resolve(flag) : path.join(harnessHome(), 'assess');
+}
+
+function real(p: string): string {
+  // the longest existing prefix, resolved, so a symlinked parent is seen through
+  let cur = path.resolve(p);
+  let rest = '';
+  for (let i = 0; i < 64; i++) {
+    try {
+      return path.join(fs.realpathSync(cur), rest);
+    } catch {
+      const parent = path.dirname(cur);
+      if (parent === cur) break;
+      rest = path.join(path.basename(cur), rest);
+      cur = parent;
+    }
+  }
+  return path.resolve(p);
+}
+
+/** Why `--out <dir>` is refused, or null: never inside a repository or a protected root (the default folder is fine). */
+export function outRefusal(dir: string): string | null {
+  const abs = real(dir);
+  if (abs === real(outDir())) return null;
+  const repo = nearestRepoRoot(abs);
+  if (repo) return `${dir} lies inside the repository ${repo}; the assessment quotes your agent files and is never written into a repository`;
+  const root = forbiddenRoots().find((r) => subPath(r, abs));
+  if (root) return `${dir} lies in ${root}, a folder the harness keeps its own files in or the agents may not write`;
+  return null;
 }
 
 function writeOutputs(dir: string, report: AssessReport, markdown: string): { json: string; md: string } {
@@ -83,7 +117,13 @@ export async function main(argv: string[]): Promise<number> {
     if (v === true || v === false || Array.isArray(v)) return usage(`--${k} needs one value`);
   }
   const cfg = loadConfig();
-  const out = outDir(flagStr(p, 'out'));
+  const outFlag = flagStr(p, 'out');
+  const refused = outFlag !== undefined ? outRefusal(outFlag) : null;
+  if (refused) {
+    process.stderr.write(`assess: --out refused: ${refused}\n`);
+    return 4;
+  }
+  const out = outDir(outFlag);
   const json = flagBool(p, 'json');
 
   const importId = flagStr(p, 'import-judgment');

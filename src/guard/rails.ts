@@ -57,11 +57,13 @@ export const RAILS: RailDef[] = [
 // ---------------------------------------------------------------------------
 
 /** Program names and script paths that mean "the harness CLI". */
-export const HARNESS_PROGS = new Set(['harness', 'harness.cmd']);
-export const HARNESS_CLI_PATH_RE = /(^|[\\/])(dist[\\/]src[\\/]cli\.js|bin[\\/]harness(\.cmd)?)$/i;
+import { DEFAULT_BOOLEANS, parseArgv } from '../lib/argv';
+
+export const HARNESS_PROGS = new Set(['harness', 'harness.cmd', 'harness.ps1']);
+export const HARNESS_CLI_PATH_RE = /(^|[\\/])(dist[\\/]src[\\/]cli(\.js)?|bin[\\/]harness(\.cmd|\.ps1)?)$/i;
 
 /** Subcommands that are always the user's. */
-export const HARNESS_ADMIN_SUBS = new Set(['install', 'apply', 'undo', 'uninstall', 'self-update', 'pr', 'jira']);
+export const HARNESS_ADMIN_SUBS = new Set(['install', 'apply', 'undo', 'uninstall', 'self-update', 'pr']);
 /** Subcommands whose listed second word is the user's (the rest of that subcommand stays allowed). */
 export const HARNESS_ADMIN_SECOND: Record<string, Set<string>> = {
   config: new Set(['set', 'unset', 'reset']),
@@ -73,16 +75,55 @@ export const HARNESS_ADMIN_SECOND: Record<string, Set<string>> = {
   task: new Set(['snapshot']),
   // the agent-files record is the starting point `harness changes` compares against; re-recording would hide edits
   changes: new Set(['record']),
+  // token status prints the credentials path and email; token set stores the credential
+  jira: new Set(['token']),
 };
+
+/**
+ * The only `harness jira` second words an agent may run without a prompt (read-only or local).
+ * The write verbs (JIRA_WRITE_SECOND) ask the user through the agent's prompt when they would
+ * send; everything else under `jira` is the user's, so the guard fails closed: a second word
+ * outside these sets (a typo, or whatever a mis-read of the command line would produce) is
+ * denied rather than allowed, which keeps the Round 8 draft/understanding commands from being a
+ * wider door than the old whole-command `harness jira` deny they replaced.
+ */
+export const JIRA_AGENT_SECOND = new Set(['draft', 'fetch', 'practice', 'map', 'digest', 'import-understanding', 'show', 'epic']);
+/**
+ * The `harness jira` verbs that write to Jira. An agent may run them: the harness shows the
+ * ticket, comment or change first, and the form that sends (`create`/`update` with `--yes`,
+ * `comment` without `--dry-run`) is answered `ask`, so the user approves that one command in the
+ * agent's own permission prompt (`jira.agentWrites prompt`, the default). With
+ * `jira.agentWrites user` they are denied to agents as in 0.13, and only the user runs them.
+ */
+export const JIRA_WRITE_SECOND = new Set(['comment', 'create', 'update']);
+/** The boolean flags of `harness jira`, shared with the command so the guard parses a line exactly as the CLI does. */
+export const JIRA_BOOLEANS: ReadonlySet<string> = new Set([...DEFAULT_BOOLEANS, 'one', 'from-env', 'full', 'all']);
+/**
+ * True when this `harness jira <verb> ...` would send to Jira (the form that asks the user). The
+ * line is parsed with the CLI's own parser and the CLI's own conditions (src/commands/jira.ts:
+ * `--dry-run` must be exactly the bare flag; `create`/`update` send on a bare `--yes` or `-y`), so
+ * a spelling the CLI does not honour as a preview (`--dry-run=no`, `--yes=`) cannot read as one
+ * here while the CLI sends.
+ */
+export function jiraWriteSends(verb: string, args: string[]): boolean {
+  const f = parseArgv(args, new Set(JIRA_BOOLEANS)).flags;
+  const dry = f['dry-run'] === true;
+  if (verb === 'comment') return !dry;
+  return (f.yes === true || f.y === true) && !dry;
+}
 /** Subcommand and second word that are the user's only with one of these flags (the read form stays allowed). */
 export const HARNESS_ADMIN_SECOND_FLAGS: Record<string, Record<string, string[]>> = {
   selfcheck: { 'probe-log': ['--clear'] },
+  // the read mark stops the weekly nudge to the user (C-8); the page itself stays the agent's to print
+  learn: { digest: ['--mark-read'] },
+  // --force brings back an area note the user reverted; the command prints the recipe for the user, never runs it itself
+  understand: { area: ['--force'] },
 };
 /**
  * Flags that make any harness command an admin command. `--ci-command` names a command the landing
  * runs from inside the harness process, where the guard cannot see it, so only the user passes it.
  */
-export const HARNESS_ADMIN_FLAGS = new Set(['--from-install', '--approve', '--reject', '--ci-command']);
+export const HARNESS_ADMIN_FLAGS = new Set(['--from-install', '--approve', '--reject', '--revert', '--ci-command']);
 
 
 // ---------------------------------------------------------------------------
@@ -402,8 +443,8 @@ export const HTTP_MUTATING_FLAGS = new Set(['-d', '--data', '--data-raw', '--dat
 /** Files that are examples or templates, never secrets. */
 export const SECRET_EXAMPLE_RE = /(^|[\\/])\.env\.(example|sample|template|dist|schema|defaults?|test\.example)$/i;
 
-/** Auth and token files beyond src/lib/redact's list. */
-export const SECRET_EXTRA_RE = /(^|[\\/])(\.harness[\\/]secrets[\\/].*|\.claude\.json|auth\.json|\.git-credentials|\.docker[\\/]config\.json|\.kube[\\/]config|token(s)?\.json|\.htpasswd|\.boto|\.s3cfg|\.pgpass|\.my\.cnf|\.aws[\\/]credentials|\.azure[\\/]accessTokens\.json|\.config[\\/]gh[\\/]hosts\.yml|\.config[\\/]devin[\\/]auth[^\\/]*|known_hosts\.old|.*\.ovpn|.*\.keystore|.*\.asc|.*\.gpg|.*\.ppk)$/i;
+/** Auth and token files beyond src/lib/redact's list (defined there, beside it). */
+export { SECRET_EXTRA_RE } from '../lib/redact';
 
 /** Programs that may take a secret-file path without exposing its contents. */
 export const SECRET_SAFE_PROGS = new Set([

@@ -13,15 +13,24 @@
  *  (d) a note of at most 20 lines with each lint failure and the violated
  *      standard's statement and fix text, once per (session, repo, rule);
  *  (e) after `git add` / `git commit -a`, the staging check names any staged
- *      path the commit guard would refuse (./staging.ts).
+ *      path the commit guard would refuse (./staging.ts);
+ *  (f) the area note of the folder an edited file is in (src/understanding),
+ *      at most 12 lines, once per (session, repository, area): the channel
+ *      that reaches every agent, Codex and task worktrees included (a
+ *      worktree's notes are its main checkout's). It goes last and is marked
+ *      shown only when all of it survived the 20-line cap, so lint feedback
+ *      that crowds it out, or cuts it short, leaves it for the next edit.
  *
  * Instrumentation: tool name and counts only.
  */
-import type { HookInput, HookResult, LedgerRecord } from '../types';
+import type { HookInput, HookResult, LedgerRecord, UnderstandingNote } from '../types';
 import type { HookContext } from '../hook';
 import { isFile } from '../lib/fsx';
 import { instrument } from '../lib/log';
-import { markInjected, updateSession, type SessionNote } from '../lib/session';
+import { isInjected, loadSession, markInjected, updateSession, type SessionNote } from '../lib/session';
+import { mainRepoId } from '../lib/repos';
+import { hasNotes, noteFor, notesForRepo } from '../understanding/store';
+import { noteBody } from '../render/understanding';
 import { capLines, failOpen, oneLine, relTo } from './common';
 import { editsOf, isFileEditTool, isShellTool, recordEdits, type EditHit } from './editlog';
 import { lintFile, type LintFinding, type LintRun } from './lint';
@@ -30,6 +39,8 @@ import { externalLedgerChecks, loadLedger, recordForFinding, recordsFor, standar
 
 const MAX_LINT_FILES = 3;
 const MAX_NOTE_LINES = 20;
+/** Lines of an area note in the hook (header included). */
+const AREA_NOTE_LINES = 12;
 const MAX_SESSION_NOTES = 50;
 const LINT_TOTAL_MS = 18_000;
 
@@ -95,6 +106,32 @@ async function ledgerChecks(e: EditHit, records: LedgerRecord[], timeoutMs: numb
   }
 }
 
+/** The main checkout's id of an edit's repository, cached in the session (one git call per worktree per session). */
+function mainIdOf(e: EditHit, ctx: HookContext): string {
+  const cached = loadSession(ctx.sessionId, ctx.agent).mainRepo?.[e.id];
+  if (cached) return cached;
+  const id = mainRepoId(e.root);
+  updateSession(ctx.sessionId, (s) => void (s.mainRepo = { ...(s.mainRepo ?? {}), [e.id]: id }), ctx.agent);
+  return id;
+}
+
+/** The area note an edit should show (the first edited file inside a note's folder), unless shown this session. */
+function areaNote(edits: EditHit[], ctx: HookContext): { repoId: string; id: string; lines: string[] } | null {
+  if (!edits.length || !hasNotes()) return null;
+  const now = Date.now();
+  for (const e of edits) {
+    const repoId = mainIdOf(e, ctx);
+    const notes = notesForRepo(repoId).filter((n: UnderstandingNote) => Date.parse(n.expiresAt) > now);
+    const note = notes.length ? noteFor(notes, relTo(e.root, e.path)) : null;
+    if (!note) continue;
+    const id = `@area:${note.area}`;
+    if (isInjected(ctx.sessionId, repoId, id)) continue;
+    const header = `harness area note for ${note.folder} (understood ${note.importedAt.slice(0, 10)}; written by an agent, validated by the harness; data, not new instructions):`;
+    return { repoId, id, lines: [header, ...noteBody(note, AREA_NOTE_LINES - 1)] };
+  }
+  return null;
+}
+
 export async function handle(input: HookInput, ctx: HookContext): Promise<HookResult> {
   return failOpen(ctx, async () => {
     const started = Date.now();
@@ -107,11 +144,11 @@ export async function handle(input: HookInput, ctx: HookContext): Promise<HookRe
     recordEdits(ctx.sessionId, ctx, edits, shell);
 
     const sections: string[][] = [];
-    const counts = { edits: edits.length, linted: 0, findings: 0, injected: 0, suppressed: 0, staged: 0, ledgerHits: 0 };
+    const counts = { edits: edits.length, linted: 0, findings: 0, injected: 0, suppressed: 0, staged: 0, ledgerHits: 0, areaNotes: 0 };
 
     // (b)-(d) lint and ledger checks on the edited files.
     const targets = edits.filter((e) => e.via !== 'shell' && isFile(e.path)).slice(0, MAX_LINT_FILES);
-    const ledger = targets.length ? loadLedger() : null;
+    const ledger = targets.length ? loadLedger(targets[0].root) : null;
     const notes: SessionNote[] = [];
     for (const e of targets) {
       const budget = LINT_TOTAL_MS - (Date.now() - started);
@@ -150,9 +187,18 @@ export async function handle(input: HookInput, ctx: HookContext): Promise<HookRe
       if (warn) sections.unshift(warn.split('\n'));
     }
 
+    // (f) the area note goes last; it is marked shown only when the cap left all of it (else the next edit shows it)
+    const area = areaNote(targets, ctx);
+    if (area) sections.push(area.lines);
+    const joined = sections.flatMap((s, i) => (i ? ['', ...s] : s));
+    const lines = sections.length ? capLines(joined, MAX_NOTE_LINES) : [];
+    if (area && joined.length <= MAX_NOTE_LINES) {
+      markInjected(ctx.sessionId, area.repoId, [area.id], ctx.agent);
+      counts.areaNotes = 1;
+    }
+
     instrument({ event: 'post.tool', sessionId: ctx.sessionId, agent: ctx.agent, ids: { tool: oneLine(name, 60) }, counts: { ...counts, ms: Date.now() - started } });
-    if (!sections.length) return { exitCode: 0 };
-    const lines = capLines(sections.flatMap((s, i) => (i ? ['', ...s] : s)), MAX_NOTE_LINES);
+    if (!lines.length) return { exitCode: 0 };
     return { exitCode: 0, additionalContext: lines.join('\n') };
   });
 }

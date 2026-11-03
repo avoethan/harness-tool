@@ -17,7 +17,7 @@ import { codexConfigFile, codexSandboxEdit, portableClaudeRule, permissionOption
 import { buildPermissionsByRail } from '../../../src/guard/permissions';
 import { RAILS, type RailId } from '../../../src/guard/rails';
 import { allRepoFacts } from '../../../src/render/model';
-import { applyConditionals, renderSkill, SKILL_NAMES } from '../../../src/render/skills';
+import { applyConditionals, renderSkill, SKILL_NAMES, USER_INVOKED } from '../../../src/render/skills';
 import { parseFrontMatter } from '../../../src/lib/frontmatter';
 import { sha256 } from '../../../src/lib/hash';
 import { context, hugeContext, tmpRoot } from './helpers';
@@ -91,7 +91,7 @@ test('marker blocks: upsert replaces in place, keeps the user text, and removeBl
 
 function expected(setting: Setting, agents: AgentId[]): string[] {
   const out: string[] = [];
-  const skills = (dir: string) => ['task', 'learn', 'setup'].map((s) => `${dir}/${s}/SKILL.md`);
+  const skills = (dir: string) => ['task', 'learn', 'setup', 'jira'].map((s) => `${dir}/${s}/SKILL.md`);
   if (setting === 'team') {
     for (const a of agents) {
       if (a === 'devin') out.push('~/.config/devin/AGENTS.md', '~/.config/devin/config.json', '~/.devin/rules/alpha.md', '~/.devin/rules/beta.md', '~/.devin/rules/beta-packages-api.md');
@@ -286,7 +286,7 @@ test('skills: only name and description in front matter; Claude gets disable-mod
         const text = renderSkill(name, ctx, agent);
         const fm = parseFrontMatter(text);
         const keys = Object.keys(fm.data).sort();
-        const wantClaudeExtra = agent === 'claude' && name !== 'task';
+        const wantClaudeExtra = agent === 'claude' && USER_INVOKED.has(name);
         assert.deepEqual(keys, wantClaudeExtra ? ['description', 'disable-model-invocation', 'name'] : ['description', 'name'], `${setting} ${name} ${agent}`);
         assert.equal(fm.data.name, name);
         assert.ok(String(fm.data.description).length > 40 && String(fm.data.description).length <= 1024);
@@ -362,7 +362,9 @@ test('Codex config.toml: the harness folder in [sandbox_workspace_write] writabl
     assert.ok(f, `${setting}: config.toml rendered`);
     assert.equal(f.kind, 'block');
     assert.ok(f.hunks.some((x) => x.checkId === 'render.codex-sandbox'));
-    assert.match(f.content, new RegExp(`\\[sandbox_workspace_write\\]\\nwritable_roots = \\[${JSON.stringify(ctx.harnessHome).replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}\\]`));
+    // the harness folder, then (F21/F25) the inbox where the agent writes pasted tickets and judgment answers
+    const inbox = path.join(path.dirname(path.resolve(ctx.harnessHome)), path.basename(path.resolve(ctx.harnessHome)) + '-inbox');
+    assert.ok(f.content.includes(`[sandbox_workspace_write]\nwritable_roots = [${JSON.stringify(ctx.harnessHome)}, ${JSON.stringify(inbox)}]`), f.content);
     assert.equal(/\[projects\./.test(f.content), setting === 'personal', `${setting}: project trust only in the personal setting`);
     // applied (the block upserted), a second render changes nothing
     fs.mkdirSync(path.dirname(f.path), { recursive: true });
@@ -428,4 +430,26 @@ test('the repository write-formatter script is an allowed verification command; 
   assert.ok(!verificationArgv([checkOnly]).some((v) => v.join(' ') === 'npm run format'));
   const lintFix = repoFacts({ ...base, packages: [{ dir: '', scripts: { 'lint:fix': 'eslint . --fix' } }] } as any, '/w');
   assert.equal(lintFix.commands.formatFix, 'npm run lint:fix');
+});
+
+test('F21/F25: the judgment folder is pre-approved for reading (Claude, Devin) and Codex may write the inbox, where the answers go', () => {
+  for (const setting of SETTINGS) {
+    const ctx = context(setting, ['devin', 'claude', 'codex']);
+    const r = renderHarness(ctx);
+    const judgment = path.join(path.resolve(ctx.harnessHome), 'judgment').split(path.sep).join('/');
+    const claude = r.files.find((f) => f.agent === 'claude' && f.kind === 'json' && /settings\.json$/.test(f.path));
+    const allow: string[] = JSON.parse(claude!.content).permissions.allow;
+    assert.ok(allow.some((x) => x.startsWith('Read(') && x.includes('.harness/judgment/**')), `${setting}: Claude judgment read rule in ${allow.join(', ')}`);
+    assert.ok(!allow.some((x) => /^(Edit|Write)\(/.test(x) && x.includes('judgment')), `${setting}: no Claude write rule for the judgment folder`);
+    const devin = r.files.find((f) => f.agent === 'devin' && f.kind === 'json' && /config\.json$/.test(f.path));
+    const dallow: string[] = JSON.parse(devin!.content).permissions.allow;
+    assert.ok(dallow.includes(`Read(${judgment}/**)`), `${setting}: Devin judgment read rule`);
+  }
+  const ctx = context('team', ['codex']);
+  const inbox = path.join(path.dirname(path.resolve(ctx.harnessHome)), path.basename(path.resolve(ctx.harnessHome)) + '-inbox');
+  const cfg = codexConfigFile(ctx, '0.0.0').file;
+  assert.ok(cfg && cfg.content.includes(`writable_roots = [${JSON.stringify(ctx.harnessHome)}, ${JSON.stringify(inbox)}]`), cfg?.content);
+  const hh = '/home/u/.harness';
+  assert.equal(codexSandboxEdit('[sandbox_workspace_write]\nwritable_roots = ["/home/u/.harness"]\n', [hh, '/home/u/.harness-inbox']).text, '[sandbox_workspace_write]\nwritable_roots = ["/home/u/.harness", "/home/u/.harness-inbox"]\n');
+  assert.deepEqual(codexSandboxEdit('[sandbox_workspace_write]\nwritable_roots = ["/home/u/.harness", "/home/u/.harness-inbox/"]\n', [hh, '/home/u/.harness-inbox']), { text: null });
 });

@@ -155,6 +155,23 @@ test('update: usage errors (bad key, nothing to change, empty title) exit 2 befo
     assert.equal(j.requests[0].body.fields.description, 'From a file.\n\nh2. Acceptance Criteria\n# first\n# second\n');
     const both = await capture(() => jiraMain(['update', 'SHOP-5', '--description', 'x', '--description-file', df]));
     assert.equal(both.code, 2);
+    // a field file is a plain, small file outside the harness home and not a secret by its name: the preview prints it
+    const link = path.join(h.root, 'link.txt');
+    fs.symlinkSync(df, link);
+    const secret = path.join(h.root, 'token.json');
+    fs.writeFileSync(secret, 'x');
+    const inside = path.join(h.harnessHome, 'desc.txt');
+    fs.mkdirSync(h.harnessHome, { recursive: true });
+    fs.writeFileSync(inside, 'x');
+    const big = path.join(h.root, 'big.txt');
+    fs.writeFileSync(big, 'x'.repeat(65 * 1024));
+    const before = sent.length;
+    for (const [f, why] of [[link, /symbolic link/], [secret, /secret file by its name/], [inside, /under the harness home/], [big, /at most 65536/], [path.join(h.root, 'missing.txt'), /cannot read/]] as const) {
+      const r = await capture(() => jiraMain(['update', 'SHOP-5', '--description-file', f, '--dry-run']));
+      assert.equal(r.code, 2, f);
+      assert.match(r.stderr + r.stdout, why, f);
+    }
+    assert.equal(sent.length, before, 'nothing was sent for a refused file');
   } finally {
     delete process.env.HARNESS_JIRA_TOKEN;
   }

@@ -2,7 +2,9 @@
  * `harness status`: one screen in plain language for the user. Setting,
  * agents, workspace, ledger age and counts, the test-database allowlist,
  * integrity, open tasks with phase, attempt and last gate verdict, lessons
- * waiting for review, the self-checks, and the one next thing to do.
+ * waiting for the user (and how many the learning loop is still working
+ * on), the self-checks, what is due (a rediscovery, area notes, the weekly
+ * learn digest), and the one next thing to do.
  *
  * It reads only the harness state (collect.ts) and prints to the user's
  * terminal; task titles appear here (never in the report or the log).
@@ -14,6 +16,10 @@ import { integrityPath, verifyIntegrity } from '../lib/integrity';
 import type { HarnessState } from './collect';
 import { indexTasks } from './build';
 import { SELFCHECK_DOCS, isSelfcheckAgent, loadSelfcheck, stepsFor } from './selfcheck';
+import { inLoop, userWaitReason, type LessonRecord } from '../learn/store';
+import { digestReady, DIGEST_READY_LINE } from '../learn/digest';
+import { rediscoveryLine, rediscoveryStatus } from '../discover/cadence';
+import { notesDue, notesDueLines } from '../understanding/refresh';
 
 export interface StatusTask {
   id: string;
@@ -39,13 +45,16 @@ export interface StatusInfo {
   tasks: StatusTask[];
   open: number;
   done: number;
+  /** Lessons that wait for the user (C-9): held, tier 2, team refusals, budget refusals, proven tier-1 code. */
   lessonsPending: number;
+  /** Lessons the end-of-ticket cycle is still working on (nothing for the user to do). */
+  lessonsInLoop: number;
+  /** A weekly learn digest waits for the user. */
+  digestReady: boolean;
   selfcheck: Array<{ agent: AgentId; recorded: number; steps: number; different: number }>;
   next: string;
   notes: string[];
 }
-
-const PENDING_LESSON = new Set(['captured', 'proposed', 'proven']);
 
 function combine(vs: Verdict[]): Verdict | 'none' {
   if (!vs.length) return 'none';
@@ -87,7 +96,10 @@ export function buildStatus(st: HarnessState, now: Date = new Date()): StatusInf
   tasks.sort((a, b) => (a.current !== b.current ? (a.current ? -1 : 1) : (b.at ?? '') < (a.at ?? '') ? -1 : (b.at ?? '') > (a.at ?? '') ? 1 : 0));
   const open = tasks.filter((t) => t.verdict !== 'PASS');
 
-  const lessonsPending = st.lessons.filter((l) => PENDING_LESSON.has(l.status)).length;
+  const lessons = st.lessons as LessonRecord[];
+  const lessonsPending = lessons.filter((l) => !!userWaitReason(l)).length;
+  const lessonsInLoop = lessons.filter(inLoop).length;
+  const digest = c ? digestReady(now) : { ready: false, lastReadAt: null };
   const agents = c?.agents ?? [];
   const selfcheck = agents.filter(isSelfcheckAgent).map((agent) => {
     const f = loadSelfcheck(agent);
@@ -106,6 +118,12 @@ export function buildStatus(st: HarnessState, now: Date = new Date()): StatusInf
   const notes: string[] = [];
   if (c && db.test === 0) notes.push('No test database is marked, so every database command is denied (`harness db mark --server <host> --test` marks one).');
   if (st.badEventLines) notes.push(`${st.badEventLines} line(s) of the instrumentation log did not parse.`);
+  if (c) {
+    const rd = rediscoveryLine(rediscoveryStatus({ now, config: c, events: st.events }));
+    if (rd) notes.push(rd);
+    notes.push(...notesDueLines(notesDue({ now })));
+    if (digest.ready) notes.push(`${DIGEST_READY_LINE.charAt(0).toUpperCase()}${DIGEST_READY_LINE.slice(1)} (last read ${digest.lastReadAt?.slice(0, 10) ?? 'never'}).`);
+  }
 
   // The one next thing to do, most urgent first.
   let next: string;
@@ -120,7 +138,8 @@ export function buildStatus(st: HarnessState, now: Date = new Date()): StatusInf
   else if (failing) next = `Task ${failing.id}: the last gate run failed. The agent fixes the listed steps and runs \`harness gate\` again (or \`harness gate --blocked "<reason>"\` when it cannot pass).`;
   else if (capped) next = `Task ${capped.id} stopped at the gate attempt cap without a PASS. Run \`harness gate --task ${capped.id}\` in its repository to see what still fails, then decide whether to continue, split or drop it.`;
   else if (unrun) next = `Task ${unrun.id}: no gate run yet. When the work is done, \`harness gate\` proves it.`;
-  else if (lessonsPending) next = `${lessonsPending} lesson(s) wait for review: \`harness learn review\`.`;
+  else if (lessonsPending) next = `${lessonsPending} lesson(s) wait for you: \`harness learn review\`.`;
+  else if (digest.ready) next = `A learn digest is ready for you: \`harness learn digest --mark-read\` (last read ${digest.lastReadAt?.slice(0, 10) ?? 'never'}).`;
   else if (pendingCheck) next = `Run the ${pendingCheck.agent} self-check (${SELFCHECK_DOCS[pendingCheck.agent as 'devin' | 'codex']} in the harness folder) and record each step with \`harness selfcheck record\`.`;
   else if (ageDays !== undefined && ageDays > 30) next = `The ledger is ${ageDays} days old: refresh it with \`harness discover\`.`;
   else next = 'Nothing is waiting. Start the next task with the `task` skill.';
@@ -138,6 +157,8 @@ export function buildStatus(st: HarnessState, now: Date = new Date()): StatusInf
     open: open.length,
     done: tasks.length - open.length,
     lessonsPending,
+    lessonsInLoop,
+    digestReady: digest.ready,
     selfcheck,
     next,
     notes,
@@ -171,7 +192,7 @@ export function renderStatus(s: StatusInfo): string {
   }
   if (s.open > MAX_TASKS) L.push(`    ... and ${s.open - MAX_TASKS} more open task(s)`);
   if (s.tasks.some((t) => t.current)) L.push('    (* the current task of its repository)');
-  L.push(`  Lessons      ${s.lessonsPending ? `${s.lessonsPending} waiting for review` : 'none waiting'}`);
+  L.push(`  Lessons      ${s.lessonsPending ? `${s.lessonsPending} waiting for you` : 'none waiting for you'}${s.lessonsInLoop ? `; ${s.lessonsInLoop} in the learning loop` : ''}`);
   if (s.selfcheck.length) {
     L.push(`  Self-checks  ${s.selfcheck.map((x) => `${x.agent} ${x.recorded}/${x.steps} step(s) recorded${x.different ? `, ${x.different} different from expected` : ''}`).join('; ')}`);
   }

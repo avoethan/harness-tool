@@ -12,7 +12,9 @@
  *
  * Ledger statements are data written by discovery from repo material; they
  * are injected as one-line quotes under a header that says so, with hidden
- * Unicode stripped and length capped.
+ * Unicode stripped and length capped. A ledger built for another folder than
+ * the installed workspace is not used (its standards are not this
+ * workspace's); the learned checks still are.
  */
 import * as path from 'node:path';
 import type { Ledger, LedgerRecord, Tier } from '../types';
@@ -21,6 +23,8 @@ import { ledgerPath } from '../lib/paths';
 import { oneLine } from './common';
 import type { LintFinding } from './lint';
 import { withLearned } from '../learn/learned';
+import { loadConfig } from '../lib/config';
+import { foreignLedgerRoot, personalRepoOf } from '../lib/repos';
 
 // ---------------------------------------------------------------------------
 // The interface the hook calls (implemented by src/discover/checks.ts)
@@ -100,10 +104,14 @@ export function externalLedgerChecks(): RunLedgerChecks | null {
 // Ledger access
 // ---------------------------------------------------------------------------
 
-/** The discovered ledger with the learning loop's approved checks merged in (src/learn/learned.ts). */
-export function loadLedger(): Ledger | null {
+/**
+ * The discovered ledger with the learning loop's approved checks merged in
+ * (src/learn/learned.ts), unless it is foreign to the repository at `at`
+ * (src/lib/repos.ts foreignLedgerRoot).
+ */
+export function loadLedger(at: string = process.cwd()): Ledger | null {
   const l = readJsonOr<Ledger | null>(ledgerPath(), null);
-  return withLearned(!l || l.version !== 1 || !Array.isArray(l.records) ? null : l);
+  return withLearned(!l || l.version !== 1 || !Array.isArray(l.records) || foreignLedgerRoot(l.workspaceRoot, loadConfig(), () => personalRepoOf(at)) ? null : l);
 }
 
 function globToRe(glob: string): RegExp {

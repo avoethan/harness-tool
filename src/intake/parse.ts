@@ -155,7 +155,7 @@ const LABELS: Array<[SectionKind, string[]]> = [
 const LABEL_KIND = new Map<string, SectionKind>();
 for (const [kind, names] of LABELS) for (const n of names) LABEL_KIND.set(n, kind);
 
-function normLabel(s: string): string {
+export function normLabel(s: string): string {
   return s
     .replace(/[*_`]/g, '')
     .replace(/\s*\((?:ac|acs|a\/c|dod)\)\s*$/i, '')

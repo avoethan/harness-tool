@@ -4,6 +4,12 @@
  * or removed, with how the file stands now (as the harness left it, edited
  * since, deleted since, back to the original). Read-only; the source is the
  * plan records kept with the backups (lifecycle/backup.ts).
+ *
+ * The agent-authored items in effect (D1-D3) are listed on their own: each
+ * lesson the learning loop applied (from its journal, src/learn/store.ts),
+ * each other item an agent plan (`a-`) wrote, with where it is, how it
+ * stands now, its proof or review label, its provenance and the command
+ * that takes it out; and one read-only line per Jira project understanding.
  */
 import * as fs from 'node:fs';
 import type { SettingsEdit } from '../types';
@@ -12,8 +18,12 @@ import { unifiedDiff } from '../discover/diff';
 import { listPlanIds, listPlanStamps, loadPlanRecord, type PlanRecord } from './backup';
 import { DELETED_SHA } from './apply';
 import { planFilePath } from './plans';
+import * as path from 'node:path';
 import type { Hunk, Plan } from '../types';
 import { readJsonOr } from '../lib/fsx';
+import { harnessHome, userHome } from '../lib/paths';
+import { homeRelative } from '../render/model';
+import { listApplied, listLessons, type AppliedRecord } from '../learn/store';
 
 export type ChangeKind = 'added' | 'changed' | 'removed';
 export type ChangeNow = 'as-left' | 'edited-since' | 'deleted-since' | 'back-to-original';
@@ -67,7 +77,10 @@ export const WHY_BETTER: Record<string, string> = {
   'render.codex-sandbox': 'the gate can write its evidence from inside the Codex sandbox',
   'render.prettierignore': 'the repository\'s format check does not fail on the harness\'s own files',
   'render.skill': 'the skill holds the step-by-step order of work, and Devin loads it when a task needs it instead of every session carrying it',
-  LEARN: 'a correction you approved in `harness learn review` is now part of the skill, so the agent does not repeat the mistake',
+  LEARN: 'a lesson from mistakes that came back is now part of the agents\' instructions or skill, proven or reviewed, and reversible per item',
+  'LEARN.edit': 'a rule or note the agents found wrong or too broad was changed in place, with its proof or review recorded, instead of firing falsely or going stale',
+  'LEARN.expire': 'prose that nobody renewed by its review date stops loading, so the always-on file stays short',
+  'render.understanding': 'what a folder is for, its conventions and its traps, with file citations, load only around those files, so the agent does not relearn them every session or guess',
 };
 
 /** The reason sentence for a recorded hunk: by check id, else by the classification word it starts with. */
@@ -253,4 +266,167 @@ export function formatChanges(r: ChangesResult, opts: { diff?: boolean; filtered
   if (edited) lines.push(`${edited} file${edited === 1 ? ' was' : 's were'} changed after the harness wrote ${edited === 1 ? 'it' : 'them'}; \`harness undo\` keeps such files and lists them.`);
   lines.push(`See the lines: \`harness changes --diff\` (original to now). Restore: \`harness undo --dry-run\` first, then \`harness undo\`.`);
   return lines.join('\n') + '\n';
+}
+
+// ---------------------------------------------------------------------------
+// agent-authored items in effect
+// ---------------------------------------------------------------------------
+
+export interface AgentItemRow {
+  /** The lesson id, or the item an agent plan names (`understanding <repoId>/<area>`). */
+  id: string;
+  kind: 'instruction' | 'skill' | 'check' | 'understanding' | 'other';
+  what: string;
+  where: string[];
+  appliedAt: string;
+  by: 'the harness' | 'you';
+  tier?: number;
+  proof: string;
+  review: string;
+  provenance: string;
+  /** The agent plan that last wrote it (prose and notes). */
+  plan?: string;
+  /** Gate failures of its class since a check landed. */
+  fires?: number;
+  now: ChangeNow | 'undone' | 'not on disk';
+  revert: string;
+}
+
+export interface JiraUnderstandingRow {
+  project: string;
+  epics: number;
+  projectImportedAt: string | null;
+  line: string;
+}
+
+export interface AgentItems {
+  items: AgentItemRow[];
+  jira: JiraUnderstandingRow[];
+}
+
+function provenanceOf(r: AppliedRecord): string {
+  const p = r.provenance;
+  const parts: string[] = [];
+  if (p.bundle) parts.push(`bundle ${p.bundle}${p.item ? ` item ${p.item}` : ''}`);
+  parts.push(`session ${p.session ?? 'unknown'}`);
+  if (p.reviewBundle) parts.push(`review ${p.reviewBundle}`);
+  return parts.join(', ');
+}
+
+/** How the item's files stand: the worst of them, from the plan records in effect. */
+function nowOf(paths: string[], byPath: Map<string, FileChange>, livePlan: boolean): AgentItemRow['now'] {
+  if (!livePlan) return 'undone';
+  const states = paths.map((p) => byPath.get(path.resolve(p))?.now).filter((x): x is ChangeNow => !!x);
+  for (const worst of ['deleted-since', 'edited-since', 'back-to-original'] as ChangeNow[]) if (states.includes(worst)) return worst;
+  return states.length ? 'as-left' : 'not on disk';
+}
+
+/** One read-only line per Jira project understanding under ~/jira/<PROJECT>/understanding/ (A writes them). */
+function jiraUnderstandings(): JiraUnderstandingRow[] {
+  const out: JiraUnderstandingRow[] = [];
+  let projects: string[] = [];
+  try {
+    projects = fs.readdirSync(path.join(harnessHome(), 'jira'), { withFileTypes: true }).filter((d) => d.isDirectory() && /^[A-Z][A-Z0-9_]{1,19}$/.test(d.name)).map((d) => d.name);
+  } catch {
+    return out;
+  }
+  for (const project of projects.sort()) {
+    const dir = path.join(harnessHome(), 'jira', project, 'understanding');
+    let epics = 0;
+    try {
+      epics = fs.readdirSync(path.join(dir, 'epics')).filter((n) => n.endsWith('.json') && !n.endsWith('.prev.json') && !/\.part-\d+\.json$/.test(n)).length;
+    } catch {
+      /* no epic understood yet */
+    }
+    const pj = readJsonOr<{ importedAt?: unknown } | null>(path.join(dir, 'project.json'), null);
+    const importedAt = typeof pj?.importedAt === 'string' ? pj.importedAt : null;
+    if (!epics && !importedAt) continue;
+    out.push({ project, epics, projectImportedAt: importedAt, line: `Jira understanding for ${project}: ${epics} epic${epics === 1 ? '' : 's'}, ${importedAt ? `project summary imported ${importedAt.slice(0, 10)}` : 'no project summary yet'}; replace with harness jira digest --all` });
+  }
+  return out;
+}
+
+/** Every agent-authored item still in effect (read-only). */
+export function collectAgentItems(records: PlanRecord[] = liveRecords()): AgentItems {
+  const changes = collectChanges(records);
+  const byPath = new Map(changes.files.map((f) => [path.resolve(f.path), f]));
+  const live = new Map(records.map((r) => [r.planId, r]));
+  const items: AgentItemRow[] = [];
+  const journal = listApplied();
+  const shown = (p: string) => homeRelative(p, userHome());
+  const lessonPlans = new Set<string>();
+  for (const l of listLessons()) {
+    if (l.status !== 'approved') continue;
+    const mine = journal.filter((r) => r.lesson === l.id);
+    const adds = mine.filter((r) => (r.action === 'add' || r.action === 'renew') && !r.revertedBy);
+    const last = adds[adds.length - 1];
+    if (!last) continue;
+    for (const r of mine) if (r.plan) lessonPlans.add(r.plan);
+    const planRec = last.plan ? live.get(last.plan) ?? null : null;
+    const files = last.plan ? (planRec?.files.map((f) => f.path) ?? []) : (last.files ?? []).filter((f) => !f.endsWith('learned.json'));
+    const now: AgentItemRow['now'] = last.plan ? nowOf(files, byPath, !!planRec) : files.some((f) => fs.existsSync(f)) ? 'as-left' : 'not on disk';
+    items.push({
+      id: l.id,
+      kind: last.ref.kind,
+      what: last.what,
+      where: files.map(shown),
+      appliedAt: (adds[0] ?? last).at,
+      by: last.by === 'auto' ? 'the harness' : 'you',
+      tier: last.tier,
+      proof: last.proof,
+      review: last.review,
+      provenance: provenanceOf(last),
+      ...(last.plan ? { plan: last.plan } : {}),
+      ...(last.ref.kind === 'check' && l.enforcer ? { fires: l.enforcer.fires } : {}),
+      now,
+      revert: `harness learn review --revert ${l.id}`,
+    });
+  }
+  // other agent plans (area notes and anything else an agent verb applied), latest per item
+  const latest = new Map<string, { rec: PlanRecord; plan: Plan | null }>();
+  for (const rec of records) {
+    if (!rec.planId.startsWith('a-') || lessonPlans.has(rec.planId)) continue;
+    const plan = readJsonOr<Plan | null>(planFilePath(rec.planId), null);
+    const item = /^agent-applied: (.+)$/.exec(plan?.notes?.[0] ?? '')?.[1] ?? rec.planId;
+    if (item.startsWith('lesson ')) continue;
+    latest.set(item, { rec, plan });
+  }
+  for (const [item, { rec, plan }] of latest) {
+    const files = rec.files.filter((f) => f.afterSha !== DELETED_SHA).map((f) => f.path);
+    if (!files.length) continue; // it only removed files: nothing of it is in effect
+    const prov = plan?.targets.flatMap((t) => t.hunks ?? []).find((h) => h.checkId !== 'render.alwayson')?.provenance ?? item;
+    items.push({
+      id: item.replace(/^understanding /, ''),
+      kind: item.startsWith('understanding') ? 'understanding' : 'other',
+      what: item,
+      where: files.map(shown),
+      appliedAt: rec.appliedAt ?? rec.stamp,
+      by: 'the harness',
+      proof: 'unproven, labelled (citations checked at import)',
+      review: 'validated by the harness',
+      provenance: prov,
+      plan: rec.planId,
+      now: nowOf(files, byPath, true),
+      revert: /^understanding [^\s()]+\/[^\s()]+$/.test(item) ? `harness learn review --revert understanding:${item.slice('understanding '.length)}` : `harness undo --plan ${rec.planId}`,
+    });
+  }
+  items.sort((a, b) => (a.appliedAt < b.appliedAt ? -1 : a.appliedAt > b.appliedAt ? 1 : 0));
+  return { items, jira: jiraUnderstandings() };
+}
+
+const ITEM_NOW: Record<AgentItemRow['now'], string> = { ...NOW_TEXT, undone: 'undone with harness undo (the record still says applied)', 'not on disk': 'not on disk' };
+
+export function formatAgentItems(r: AgentItems): string {
+  const L: string[] = [`Agent-authored items in effect (${r.items.length}):`];
+  for (const i of r.items) {
+    L.push(`  ${i.kind} ${i.id}: ${i.what}`);
+    if (i.where.length) L.push(`    where: ${i.where.join(', ')}`);
+    L.push(`    applied ${i.appliedAt.slice(0, 10)} by ${i.by}${i.tier !== undefined ? `: tier ${i.tier}` : ''}, ${i.proof}, ${i.review}; from ${i.provenance}${i.plan ? `; plan ${i.plan}` : ''}`);
+    if (i.fires !== undefined) L.push(`    fires since it landed: ${i.fires}`);
+    L.push(`    now: ${ITEM_NOW[i.now]}`);
+    L.push(`    take it out: ${i.revert}`);
+  }
+  if (!r.items.length) L.push('  none');
+  for (const j of r.jira) L.push(`  ${j.line}`);
+  return L.join('\n') + '\n';
 }

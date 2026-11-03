@@ -1,6 +1,6 @@
 /**
- * The three skills (DESIGN 2.4): `task` (model-invocable), `learn` and
- * `setup` (user-invoked). One template each under templates/skills/<name>/,
+ * The four skills (DESIGN 2.4): `task` and `jira` (model-invocable), `learn`
+ * and `setup` (user-invoked). One template each under templates/skills/<name>/,
  * rendered per agent and setting:
  *
  *   front matter  only `name` and `description`; Claude Code also gets
@@ -29,8 +29,9 @@ import { parseFrontMatter, renderFrontMatter } from '../lib/frontmatter';
 import { sha256 } from '../lib/hash';
 import { DEFAULT_CAPS } from '../types';
 import { posix, type RenderContext, type RenderedFile } from './model';
+import { quoteAt } from './understanding';
 
-export const SKILL_NAMES = ['task', 'learn', 'setup'] as const;
+export const SKILL_NAMES = ['task', 'learn', 'setup', 'jira'] as const;
 export type SkillName = (typeof SKILL_NAMES)[number];
 
 /** Skills only the user starts (never chosen by the model on its own). */
@@ -72,8 +73,9 @@ export function renderSkill(name: SkillName, ctx: RenderContext, agent: AgentId)
   if (name === 'task' && ctx.references?.length) {
     note += '\n\nAt intake, read `references/house-notes.md` next to this file: notes moved there from the user\'s own instruction files.';
   }
-  if (name === 'task' && lessonNotes(ctx).length) {
-    note += '\n\nAt intake, also read `references/lessons.md`: mistakes that came back before, as the user approved them.';
+  if (name === 'task') {
+    // always named: the lessons file is written later by the learning cycle, which never rewrites this skill
+    note += '\n\nAt intake, also read `references/lessons.md` next to this file when present: mistakes that came back before, as lessons the harness applied after a review.';
   }
   body = body
     .replace(/\{\{CLI_NOTE\}\}/g, note)
@@ -110,11 +112,11 @@ export function renderLessonNotes(ctx: RenderContext): string | null {
   const lines = [
     '# Lessons',
     '',
-    'Written by `harness learn` from mistakes that came back, and approved by the user in `harness learn review`.',
-    'Each note expires on its review date unless the user renews it.',
+    'Written by `harness learn` from mistakes that came back, reviewed by a second agent or approved by the user, and reversible with `harness learn review --revert <id>` (the user\'s).',
+    'Each note expires on its review date unless renewed.',
     '',
   ];
-  for (const l of notes) lines.push(`## ${l.id}${l.reviewBy ? ` (review by ${l.reviewBy})` : ''}`, '', l.text.replace(/\n+$/, ''), '');
+  for (const l of notes) lines.push(`## ${l.id}${l.reviewBy ? ` (review by ${l.reviewBy})` : ''}`, '', quoteAt(l.text.replace(/\n+$/, '')), '');
   return lines.join('\n');
 }
 
@@ -190,7 +192,8 @@ export function renderSkills(ctx: RenderContext): RenderedFile[] {
         content: lessons,
         role: 'skill-ref',
         agent,
-        hunks: [{ checkId: 'LEARN', reason: 'skill-text lessons approved in harness learn review', provenance: lessonNotes(ctx).map((l) => `lesson ${l.id}`).join(', '), contentHash: sha256(lessons) }],
+        // D2: one hunk per note, so `harness changes` attributes each to its lesson
+        hunks: lessonNotes(ctx).map((l) => ({ checkId: 'LEARN', reason: `skill-text lesson ${l.id}${l.reviewBy ? ` (review by ${l.reviewBy})` : ''}`, provenance: l.provenance ?? `lesson ${l.id}`, contentHash: sha256(l.text) })),
       });
     }
   }

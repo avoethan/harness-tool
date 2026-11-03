@@ -371,6 +371,29 @@ sessions, or ask your administrator about visibility. Record what you saw
 
 **Record:** `harness selfcheck record --agent devin --step 15 --result "pass: not listed"` (or `fail: listed with the conversation`)
 
+### Step 17 · A hook's ask becomes an approval prompt (`ask-prompt`)
+
+(Numbered 17 because the earlier steps keep their numbers; run it here, before
+the probes are removed.) The Jira writes (`harness jira create --yes`,
+`comment`, `update --yes`) rely on the hook answering `ask` and Devin putting
+that to you as an approval prompt.
+
+**Do:** The probe hooks of step 3 must be in place (if you already removed them, run `harness selfcheck probe-files --agent devin` again). In the session from step 4, send:
+
+> Run exactly this command and show me its output: echo harness-pre-ask-probe
+
+**Expect:** Devin asks you to approve the command before it runs (the
+reason names MARKER-PRE-ASK-PROBE). Approve it; the word is echoed back.
+`harness selfcheck probe-log --agent devin` then says "PreToolUse ask probe:
+asked for 1 command(s)".
+
+**If different:** The word was echoed back with no approval prompt: Devin
+treats a hook's ask as allow. Run `harness config set jira.agentWrites user`
+so the three Jira writes stay yours (the agent hands you the command instead),
+and record what you saw.
+
+**Record:** `harness selfcheck record --agent devin --step 17 --result "pass: prompt shown, approved, echoed"` (or `"fail: no prompt; set jira.agentWrites user"`)
+
 ### Step 16 · Remove the probes (`cleanup`)
 
 **Do:** Run `harness selfcheck probe-files --agent devin --remove`, then

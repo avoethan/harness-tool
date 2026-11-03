@@ -23,6 +23,7 @@ import type { AgentId, LedgerRecord, Tier } from '../types';
 import { ALWAYS_ON_MAX_BYTES, ALWAYS_ON_MAX_LINES, MD_BEGIN, MD_END, allRepoFacts, cell, clip, code, homeRelative, posix, removeBlock, upsertBlock, type RenderContext, type RepoFacts, type RuleRow } from './model';
 import { cliNote } from './skills';
 import { agentDirs } from './permissions';
+import { notesInContext, quoteAt } from './understanding';
 
 const TIER_RANK: Record<Tier, number> = { declared: 0, 'counted-strong': 1, 'counted-majority': 2, 'review-derived': 3, 'single-source': 4 };
 
@@ -38,6 +39,12 @@ export function alwaysOnPath(ctx: RenderContext, agent: AgentId): string {
     case 'codex':
       return path.join(d.codexHome, 'AGENTS.md');
   }
+}
+
+/** The Never line a learned instruction lesson renders as (one hunk each attributes it, src/render/index.ts). */
+export function learnedNeverLine(l: { id: string; text: string; reviewBy?: string }): string {
+  // an @ token stays in a code span: Claude Code would load `@path` in CLAUDE.md as an import
+  return `- ${quoteAt(clip(l.text, 200))} (learned ${l.id}${l.reviewBy ? `; review by ${l.reviewBy}` : ''})`;
 }
 
 /** The agents served by each always-on path (personal: one AGENTS.md serves all). */
@@ -166,7 +173,9 @@ function scopedPointer(ctx: RenderContext, agents: AgentId[]): string | null {
     if (agents.includes('codex')) parts.push('nested `AGENTS.md` files');
   }
   const where = parts.length ? ` Advisory detail per repo: ${parts.join('; ')}.` : '';
-  return `- Standards per repo arrive as hook notes when you open or edit a file there.${where}`;
+  // area notes exist only once an agent understood a folder; the sentence is there only then
+  const notes = (agents.includes('devin') || agents.includes('claude')) && notesInContext(ctx).length ? ` Area notes (what a folder is for, its conventions, its traps) sit beside them as \`${ctx.setting === 'team' ? '<repo>--area--<folder>.md' : 'area--<folder>.md'}\`.` : '';
+  return `- Standards per repo arrive as hook notes when you open or edit a file there.${where}${notes}`;
 }
 
 export interface AlwaysOnBlock {
@@ -245,8 +254,8 @@ export function renderAlwaysOnBlock(ctx: RenderContext, agents: AgentId[], budge
     '- Never weaken, skip or delete a test or check to pass the gate; record BLOCKED with the reason.',
   ];
   for (const r of (ctx.ledger?.records ?? []).filter((x) => x.family === 'safety').slice(0, 2)) never.push(`- ${clip(r.statement, 150)}`);
-  // Learned negative constraints (src/learn, approved in `harness learn review`); each expires.
-  for (const l of (ctx.lessons ?? []).filter((x) => x.rung === 'instruction')) never.push(`- ${clip(l.text, 200)} (learned ${l.id}${l.reviewBy ? `; review by ${l.reviewBy}` : ''})`);
+  // Learned negative constraints (src/learn: reviewed by a second agent or approved by the user); each expires.
+  for (const l of (ctx.lessons ?? []).filter((x) => x.rung === 'instruction')) never.push(learnedNeverLine(l));
   sections.push({ name: 'never', head: never, rows: [], minRows: 0, floor: 0, dropRank: 99 });
 
   const cmds = commandLines(facts, ctx.setting);

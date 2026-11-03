@@ -7,7 +7,11 @@ import { countAssertions, countSkipMarkers, harnessCommitted, isAllowed, package
 import { savePlanRecord, type PlanRecord } from '../../../src/lifecycle/backup';
 import { setTaskPhase } from '../../../src/intake/phase';
 import { repoIdFor } from '../../../src/lib/config';
-import { commitAll, demoRepo, put, tempHome, writeBrief, type TempHome } from './helpers';
+import { commitAll, demoRepo, git, put, tempHome, writeBrief, type TempHome } from './helpers';
+import { resolveRepo } from '../../../src/lib/repos';
+import { writeAreaBundle } from '../../../src/understanding/bundle';
+import { importArea } from '../../../src/understanding/import';
+import { answer, areaWorkspace } from '../understanding/helpers';
 
 let h: TempHome;
 let n = 0;
@@ -149,4 +153,25 @@ test("the harness's own apply commit (recorded under the harness home) is not ta
   assert.ok(tamperFindings(buildContext({ repo: r2, hook: 'pre-push', base: base2 })).some((x) => /^eslint\.config\.mjs: lint or format configuration changed/.test(x)));
   // the apply commit already in the base: nothing to exempt
   assert.equal(harnessCommitted(buildContext({ repo: r, hook: 'pre-push', base: applySha })).size, 0);
+});
+
+test('an area note the agent applier committed (personal setting) is the harness\'s own commit, not tampering; a later hand edit of it is', async () => {
+  const { repo } = areaWorkspace(h, { setting: 'personal', agents: ['claude'] });
+  const base = git(repo, ['rev-parse', 'HEAD']).stdout.trim();
+  // the install committed (its plan record says so), so the note apply commits too
+  savePlanRecord({ version: 1, harnessVersion: 't', files: [], settingsEdits: [], planId: 'p-20261029-000000-ab12', stamp: 's0', setting: 'personal', repoRoot: repo, commit: base, manifestPath: '' } as PlanRecord);
+  const r = resolveRepo('shop');
+  assert.ok(r.ok);
+  const w = writeAreaBundle({ repo: r.ok ? r.repo : (null as never), folder: 'src/billing' });
+  assert.ok(w.ok);
+  answer(w.ok ? w.id : '');
+  const imp = await importArea(w.ok ? w.id : '');
+  assert.ok(imp.ok && imp.stored && imp.apply.res.commit, !imp.ok ? imp.error : imp.apply.res.held ?? 'not committed');
+  const ctx = buildContext({ repo, hook: 'pre-push', base });
+  assert.ok(harnessCommitted(ctx).has('.claude/rules/area--src-billing.md'));
+  assert.deepEqual(tamperFindings(ctx), [], 'the note commit is the harness\'s own');
+  put(repo, '.claude/rules/area--src-billing.md', '# my own words now\n');
+  commitAll(repo, 'docs: notes');
+  const after = tamperFindings(buildContext({ repo, hook: 'pre-push', base }));
+  assert.ok(after.some((x) => /^\.claude\/rules\/area--src-billing\.md: harness file (added|changed)/.test(x)), after.join('\n'));
 });

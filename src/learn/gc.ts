@@ -2,8 +2,9 @@
  * Rot control (DESIGN 2.9): `harness learn gc` lists, it never deletes or
  * rewrites a lesson record (raw records are kept, R-32).
  *
- *   expiring   approved prose lessons past their review date: renew or expire them
- *              (`harness learn review --renew <id>` / `--expire <id>`, the user's)
+ *   expiring   approved prose lessons past their review date: the next
+ *              `harness learn cycle` takes them out; the user renews one with
+ *              `harness learn review --renew <id>`
  *   promote    approved prose lessons whose class came back at least twice
  *              after they landed: marked for a code check (the next scan puts
  *              them in a judgment bundle with only code rungs)
@@ -37,6 +38,33 @@ export function firesSince(l: LessonRecord, c: Captured): number {
   return occurrencesOf(l, c).filter((o) => o.event === 'gate.fail' && o.t >= land).length;
 }
 
+/**
+ * Apply a report's marks: an approved prose lesson whose class came back `repeatsAfter` times is marked
+ * for a code check (`promote`), and a check's fire count is refreshed. Returns how many were marked.
+ * `harness learn gc` and the end-of-ticket cycle both call it, so a promotion starts without the user.
+ */
+export function applyGcMarks(r: GcReport, io: { load: (id: string) => LessonRecord | null; save: (l: LessonRecord) => void }): { promoted: string[] } {
+  const at = r.generatedAt;
+  const promoted: string[] = [];
+  for (const p of r.promote) {
+    const l = io.load(p.lesson);
+    if (!l || l.promote) continue;
+    l.promote = { at, repeats: p.repeatsAfter };
+    l.history.push({ at, status: l.status, note: `gc: came back ${p.repeatsAfter} time(s) after landing; marked for a code check` });
+    l.updatedAt = at;
+    io.save(l);
+    promoted.push(l.id);
+  }
+  for (const [id, fires] of Object.entries(r.fires)) {
+    const l = io.load(id);
+    if (l?.enforcer && l.enforcer.fires !== fires) {
+      l.enforcer.fires = fires;
+      io.save(l);
+    }
+  }
+  return { promoted };
+}
+
 export function gcReport(lessons: LessonRecord[], c: Captured, now = new Date()): GcReport {
   const t = now.getTime();
   const out: GcReport = { generatedAt: now.toISOString(), records: lessons.length, expiring: [], promote: [], unfired: [], fires: {}, budget: { learnedLines: 0, cap: LEARNED_LINE_CAP } };
@@ -63,7 +91,7 @@ export function gcReport(lessons: LessonRecord[], c: Captured, now = new Date())
 export function formatGc(r: GcReport): string {
   const L: string[] = [`Lesson records: ${r.records} (kept as written; gc never deletes or summarises them).`];
   L.push('', `Prose past its review date (${r.expiring.length}):`);
-  for (const e of r.expiring) L.push(`- ${e.lesson} (${e.rung}, review by ${e.reviewBy}, ${e.daysOver} day(s) over): renew or expire with \`harness learn review --renew ${e.lesson}\` or \`--expire ${e.lesson}\` (run it yourself)`);
+  for (const e of r.expiring) L.push(`- ${e.lesson} (${e.rung}, review by ${e.reviewBy}, ${e.daysOver} day(s) over): the next \`harness learn cycle\` takes it out; to keep it, the user runs \`harness learn review --renew ${e.lesson}\``);
   if (!r.expiring.length) L.push('- none');
   L.push('', `Prose that came back ${PROMOTE_AFTER}+ times after it landed, now marked for a code check (${r.promote.length}):`);
   for (const p of r.promote) L.push(`- ${p.lesson} (${p.rung}, ${p.repeatsAfter} repeat(s) after landing): the next \`harness learn --scan\` asks the judgment pass for a rule or a regression test`);

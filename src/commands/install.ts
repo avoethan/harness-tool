@@ -1,6 +1,6 @@
 /**
  * `harness install --setting team|personal [--agents devin,claude,codex]
- *                  [--workspace <dir>] [--yes] [--judgment]
+ *                  [--workspace <dir>] [--yes] [--judgment] [--fresh-assess]
  *                  [--db-test <host[,port]>[/<database>]]... [--db-none]
  *                  [--reject <check>:<path>]... [--commit] [--no-exec] [--json]`
  * `harness install --uninstall [uninstall flags]`
@@ -10,8 +10,10 @@
  *
  *   1. machine config (~/.harness/config.json); the personal setting's
  *      `.harness/config.json` is part of the plan (committed with the repo);
- *   2. discover (the ledger), assess (assess.json); with --judgment, write the
- *      judgment bundles, print the handshake for the driving agent and stop;
+ *   2. discover (the ledger), assess (assess.json; the saved report with an
+ *      imported judgment is reused while it still describes the setup, unless
+ *      --fresh-assess); with --judgment, write the judgment bundles, print the
+ *      two-step handshake (the agent answers, the user runs install again) and stop;
  *   3. the test databases: discovered candidates are listed and marked
  *      interactively, or by --db-test flags (required with --yes when there
  *      are candidates; --db-none marks nothing, so every DB command is denied);
@@ -39,6 +41,8 @@ import { which } from '../lib/exec';
 import { runDiscover } from '../discover/index';
 import { runAssess } from '../assess/index';
 import { writeJudgmentBundle } from '../assess/judgment';
+import { renderMarkdown } from '../assess/report';
+import { pickAssess } from '../assess/saved';
 import { outDir as assessOutDir } from './assess';
 import { loadCandidates, markTarget, normaliseServer, validateDatabase, validateServer, main as dbMain } from './db';
 import { buildPlan, formatPlan, hunkCounts, recordRejections, rejectablePairs, type ProposedPlan } from '../render/propose';
@@ -53,7 +57,7 @@ export const meta: CommandMeta = {
   name: 'install',
   summary: 'Discover, assess, mark databases, propose and apply the harness for a setting',
   usage:
-    'harness install --setting team|personal [--agents devin,claude,codex] [--workspace <dir>] [--yes] [--judgment] [--db-test <host[,port]>[/<db>]]... [--db-none] [--reject <check>:<path>]... [--commit] [--no-exec] [--json] | --uninstall [--setting team|personal] [--repo <path>] [--dry-run] [--yes] [--json]',
+    'harness install --setting team|personal [--agents devin,claude,codex] [--workspace <dir>] [--yes] [--judgment] [--fresh-assess] [--db-test <host[,port]>[/<db>]]... [--db-none] [--reject <check>:<path>]... [--commit] [--no-exec] [--json] | --uninstall [--setting team|personal] [--repo <path>] [--dry-run] [--yes] [--json]',
   examples: [
     'harness install --setting team --agents devin,claude --workspace ~/work',
     'harness install --setting personal --workspace . --yes --db-test localhost,1433/app_test',
@@ -61,7 +65,7 @@ export const meta: CommandMeta = {
   ],
 };
 
-const BOOLEANS = new Set(['yes', 'y', 'json', 'judgment', 'db-none', 'commit', 'uninstall', 'exec', 'help', 'h', 'dry-run']);
+const BOOLEANS = new Set(['yes', 'y', 'json', 'judgment', 'db-none', 'commit', 'uninstall', 'exec', 'help', 'h', 'dry-run', 'fresh-assess']);
 
 function usage(msg: string): number {
   process.stderr.write(`install: ${msg}\nUsage: ${meta.usage}\n`);
@@ -145,6 +149,8 @@ export async function main(argv: string[]): Promise<number> {
     cfg.workspaceRoot = workspace;
   } else {
     cfg = cfg0 ?? defaultConfig({ setting: 'personal', agents, workspaceRoot: workspace });
+    // the ledger this install builds is this repository's; discover and the gate hold to the configured root
+    cfg.workspaceRoot = workspace;
   }
   saveConfig(cfg);
   say(o, `Config: ${configPath()} (${cfg.setting} setting on this machine${setting === 'personal' ? `; the repository's own .harness/config.json says personal` : ''})`);
@@ -169,17 +175,32 @@ export async function main(argv: string[]): Promise<number> {
   const assessed = runAssess({ workspace, setting, agents, includes: cfg.include });
   const outDir = assessOutDir();
   const assessJson = path.join(outDir, 'assess.json');
-  writeJson(assessJson, assessed.report);
-  writeTextAtomic(path.join(outDir, 'assess.md'), assessed.markdown);
+  // the saved report with the judgment the agent imported, while it still describes this setup (never with --judgment: that starts a new pass)
+  const picked = judgment ? { skipped: 'a new judgment pass starts (--judgment)' } : pickAssess({ fresh: assessed.report, outDir, freshOnly: flagBool(a, 'fresh-assess') });
+  if ('report' in picked) {
+    assessed.report = picked.report;
+    writeTextAtomic(path.join(outDir, 'assess.md'), renderMarkdown(picked.report, assessed.ctx));
+    say(o, `Assessment: reused ${toPosix(picked.path)} (judgment ${picked.id} imported ${picked.importedAt.slice(0, 10)}; ${picked.files} agent files unchanged)`);
+  } else {
+    writeJson(assessJson, assessed.report);
+    writeTextAtomic(path.join(outDir, 'assess.md'), assessed.markdown);
+    if (!judgment) say(o, `Assessment: fresh (${picked.skipped})`);
+  }
   const high = assessed.report.findings.filter((f) => f.severity === 'high').length;
   say(o, `Assessment: ${assessed.report.files.length} agent files, ${assessed.report.findings.length} findings (${high} high), ${assessed.report.safetyRules.length} safety rules (kept). Report: ${path.join(outDir, 'assess.md')}`);
   if (judgment) {
     const ab = writeJudgmentBundle(assessed.report, assessed.ctx, assessJson);
+    const db = disc.judgment?.bundle;
     say(o, '');
-    say(o, 'Judgment pass (the setup skill drives it in the agent chat):');
-    say(o, `  1. The agent follows ${path.join(ab.dir, 'prompt.md')}, writes its answer outside the harness folder, runs harness judgment submit ${ab.id} --from <file>, then: harness assess --import-judgment ${ab.id}`);
-    if (disc.judgment?.bundle) say(o, `  2. The agent follows ${path.join(disc.judgment.bundle.dir, 'prompt.md')}; then: harness discover --root "${workspace}" --import-judgment ${disc.judgment.bundle.id}`);
-    say(o, '  3. Run this install again without --judgment to finish.');
+    say(o, 'Judgment pass (two steps; the setup skill drives step 1 in the agent chat):');
+    say(o, `  Step 1, the agent: follow ${path.join(ab.dir, 'prompt.md')}, write the answer outside the harness folder, then`);
+    say(o, `          harness judgment submit ${ab.id} --from <file>   and   harness assess --import-judgment ${ab.id}`);
+    if (db) {
+      say(o, `          and the same for discovery: ${path.join(db.dir, 'prompt.md')}, harness judgment submit ${db.id} --from <file>,`);
+      say(o, `          harness discover --import-judgment ${db.id} --root "${workspace}"`);
+    }
+    say(o, '  Step 2, you: run this install again without --judgment. It reuses both answers (the discovery result is replayed; the assessed');
+    say(o, '          report keeps the judgment as long as your agent files do not change) and finishes: databases, plan, apply.');
     if (json) process.stdout.write(JSON.stringify({ stage: 'judgment', assessBundle: ab.id, discoverBundle: disc.judgment?.bundle?.id ?? null, lines: o.lines }, null, 2) + '\n');
     return 0;
   }

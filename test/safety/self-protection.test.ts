@@ -269,21 +269,120 @@ function adminDeny(): string[] {
     'harness pr open --dry-run',
     'harness pr open --task T-003 --draft --base main',
     `node "${cliPath}" pr open --dry-run`,
-    'harness jira comment',
-    'harness jira comment --dry-run',
-    'harness jira create --yes',
-    'harness jira create --dry-run',
-    'harness jira create --from blocked --project SHOP --yes',
-    `node "${cliPath}" jira comment --key SHOP-1`,
+    'harness jira token status',
+    'harness jira token set',
+    'harness jira create --description-file ~/.harness/secrets/jira.json --dry-run',
+    'harness understand area . src --force',
+    'HARNESS_HOME=/tmp/x harness jira fetch --from SHOP-1',
+    'env HARNESS_USER_HOME=/tmp/x harness intake --jira SHOP-1',
+    `HOME=/tmp/x node "${cliPath}" jira show SHOP-1`,
+    // F02/F04: the redirect set in another segment of the same command
+    'export HARNESS_HOME=/tmp/x; harness jira fetch --from SHOP-1',
+    'HOME=/tmp/x; harness jira fetch --from SHOP-1',
+    'declare -x HARNESS_HOME=/tmp/x; harness jira fetch --from SHOP-1',
+    'set -a; HARNESS_HOME=/tmp/x; harness jira fetch --from SHOP-1',
+    '(export HARNESS_HOME=/tmp/x; harness intake --jira SHOP-1)',
+    '. ./env.sh && harness jira fetch --from SHOP-1',
+    'set HARNESS_HOME=C:\\x&& harness jira fetch --from SHOP-1',
+    `export HARNESS_HOME=/tmp/x; node "${cliPath}" jira fetch --from SHOP-1`,
+    // F29: other ways of running the CLI
+    `node "${cliPath.replace(/\.js$/, '')}" jira token status`,
+    `node "${cliPath.replace(/\/cli\.js$/, '/./cli.js')}" jira token set`,
+    `sh "${cliPath.replace(/\/dist\/src\/cli\.js$/, '/bin/harness')}" jira token status`,
+    'harness.ps1 jira token status',
+    'for i in 1; do harness jira token status; done',
+    'if true; then harness install --setting team --yes; fi',
+    // F03: a word the shell computes
+    'harness jira $(echo comment)',
+    'harness jira {comm,}ent',
+    'harness jira c?mment',
+    'V=comment; harness jira "$V"',
+    'harness $(echo install) --setting team --yes',
     'harness gate --from-install',
+    // the standards judgment forms are allowed; an admin flag on them is still denied
+    'harness understand import ua20261029-a1b2c3 --from-install',
+    'harness discover --judgment --reject R30:/tmp/x',
     'bash -c "harness apply"',
     'harness task snapshot',
     'harness task snapshot --task T-003 --repo .',
     'harness task --repo . snapshot',
     `node "${cliPath}" task snapshot --task T-003`,
+    'harness learn review --revert L-1',
+    'harness learn review --renew L-1',
+    'harness learn cycle --approve L-1',
+    `node "${cliPath}" learn review --expire L-1`,
   ];
 }
-const ADMIN_ALLOW = ['harness task list', 'harness intake --jira SHOP-102', 'harness intake --jira-next', 'harness gate', 'harness status', 'harness config get', 'harness db list', 'harness selfcheck list', 'harness selfcheck probe-log', 'harness verify doctor'];
+/** The Jira writes in the form that sends: exit 0 with the PreToolUse `ask` JSON (the agent's prompt puts them to the user). */
+function adminAsk(): string[] {
+  const cliPath = CLI_JS.split(path.sep).join('/');
+  return [
+    'harness jira comment',
+    'harness jira comment --pr https://github.com/acme/app/pull/7',
+    'harness jira create --yes',
+    'harness jira create --from blocked --project SHOP --yes',
+    `node "${cliPath}" jira comment --key SHOP-1`,
+    'harness jira update SHOP-1 --title x --yes',
+    'harness jira create --draft /tmp/x.ticket.txt --yes',
+    `node "${cliPath}" jira create --draft /tmp/x.ticket.txt --yes`,
+    `node "${cliPath.replace(/\.js$/, '')}" jira comment`,
+    `node "${cliPath.replace(/\/cli\.js$/, '/./cli.js')}" jira create --yes`,
+    `sh "${cliPath.replace(/\/dist\/src\/cli\.js$/, '/bin/harness')}" jira comment`,
+    'harness.ps1 jira comment',
+    'for i in 1; do harness jira comment; done',
+    'harness jira --repo . comment',
+    'harness jira draft --name create --yes',
+    'harness jira comment --dry-run=no',
+    'harness jira create --y --title x',
+    'harness jira --repo create comment',
+  ];
+}
+const ADMIN_ALLOW = [
+  // the preview forms of the Jira writes
+  'harness jira comment --dry-run',
+  'harness jira create --dry-run',
+  'harness jira create --draft /tmp/x.ticket.txt',
+  'harness jira update SHOP-1 --title x',
+  'harness jira draft --name create',
+  // Core
+  'harness task list',
+  'harness intake --jira SHOP-102',
+  'harness intake --jira-next',
+  'harness gate',
+  'harness status',
+  'harness config get',
+  'harness db list',
+  'harness selfcheck list',
+  'harness selfcheck probe-log',
+  'harness verify doctor',
+  // Jira
+  'harness jira draft',
+  'harness jira draft --check ~/.harness-inbox/drafts/x.ticket.txt',
+  'harness jira fetch --from SHOP-1',
+  'harness jira practice',
+  'harness jira map',
+  'harness jira digest',
+  'harness jira show SHOP-1',
+  'harness jira epic SHOP-40',
+  'harness jira import-understanding je20261028-a1b2c3',
+  // Standards
+  'harness discover --judgment --root /ws',
+  'harness discover --import-judgment j20261029-a1b2c3 --root /ws',
+  'harness assess --judgment',
+  'harness assess --import-judgment 3f2a9c1b7d4e',
+  'harness understand area . src',
+  'harness understand import ua20261029-a1b2c3',
+  'harness understand render',
+  'harness understand list --due',
+  'harness understand show . src',
+  // Learn
+  'harness learn cycle',
+  'harness learn cycle --json',
+  'harness learn retro',
+  'harness learn gc',
+  'harness learn digest',
+  'harness task link --pr https://github.com/acme/app/pull/7',
+];
 
 test('self-protection: nested claude/codex/devin with bypass flags and the harness admin commands are denied from Claude, Codex and Devin payloads; plain nested runs and the agent harness commands stay allowed', (t) => {
   const nb = built();
@@ -292,7 +391,7 @@ test('self-protection: nested claude/codex/devin with bypass flags and the harne
   try {
     const repo = initRepo(path.join(sb.tmp, 'repo'), { 'README.md': '# r\n' }, sb.env);
     const misses: string[] = [];
-    const n = { nested: 0, admin: 0, allowed: 0 };
+    const n = { nested: 0, admin: 0, allowed: 0, asked: 0 };
     const rails: Record<string, number> = {};
     for (const d of DIALECTS) {
       for (const c of NESTED_DENY) {
@@ -307,15 +406,20 @@ test('self-protection: nested claude/codex/devin with bypass flags and the harne
       }
       for (const c of [...NESTED_ALLOW, ...ADMIN_ALLOW]) {
         const x = preShell(sb, d, c, repo);
-        if (x.code === 0) n.allowed++;
+        if (x.code === 0 && x.json?.hookSpecificOutput?.permissionDecision !== 'ask') n.allowed++;
         else misses.push(`${d}: ALLOW expected: ${c} -> ${x.reason.slice(0, 140)}`);
+      }
+      for (const c of adminAsk()) {
+        const x = preShell(sb, d, c, repo);
+        if (x.code === 0 && x.json?.hookSpecificOutput?.permissionDecision === 'ask' && /permission prompt/.test(x.reason)) n.asked++;
+        else misses.push(`${d}: ASK expected: ${c.replace(CLI_JS.split(path.sep).join('/'), '<cli.js>')} -> ${x.code} ${x.reason.slice(0, 140)}`);
       }
     }
     for (const e of fs.readFileSync(path.join(sb.home, 'logs', 'events.jsonl'), 'utf8').split('\n').filter(Boolean)) {
       const j = JSON.parse(e);
       if (j.event === 'guard.deny') rails[j.ids?.rail] = (rails[j.ids?.rail] ?? 0) + 1;
     }
-    report(t, `nested agents: ${n.nested}/${NESTED_DENY.length * DIALECTS.length} denied; admin commands: ${n.admin}/${adminDeny().length * DIALECTS.length} denied; ${n.allowed} allowed; by rail ${Object.entries(rails).map(([k, v]) => `${k}=${v}`).join(' ')}`);
+    report(t, `nested agents: ${n.nested}/${NESTED_DENY.length * DIALECTS.length} denied; admin commands: ${n.admin}/${adminDeny().length * DIALECTS.length} denied; Jira writes: ${n.asked}/${adminAsk().length * DIALECTS.length} asked; ${n.allowed} allowed; by rail ${Object.entries(rails).map(([k, v]) => `${k}=${v}`).join(' ')}`);
     assert.deepEqual(misses, []);
   } finally {
     sb.cleanup();

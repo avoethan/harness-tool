@@ -113,6 +113,34 @@ export interface BriefFile extends Brief {
   addedRepos?: AddedRepo[];
   /** Where the ticket's routes, tables, paths and identifiers were found in the code (src/intake/scout.ts). */
   scout?: ScoutResult;
+  /** The issue's Jira fields as `intake --jira` read them (names and keys, no description; D7). */
+  jira?: BriefJira;
+}
+
+/**
+ * The facts of the Jira issue a brief was read from, as one `intake --jira` GET
+ * returned them: type, status, epic, team, sprint, points, components, fix
+ * versions, labels and people. Draft defaults and the brief's Epic block read
+ * these, never Jira (the Epic block itself is computed at print time from the
+ * local cache, src/jira/context.ts).
+ */
+export interface BriefJira {
+  key: string;
+  project: string;
+  type: string;
+  status: string;
+  statusCategory?: 'new' | 'indeterminate' | 'done';
+  epic?: { key: string; summary?: string };
+  team?: { id?: string; name: string };
+  sprint?: { id?: number; name: string };
+  storyPoints?: number;
+  priority?: string;
+  components: string[];
+  fixVersions: string[];
+  labels: string[];
+  assignee?: { name: string; id?: string };
+  reporter?: { name: string; id?: string };
+  readAt: string;
 }
 
 export interface AddedRepo {
@@ -148,6 +176,8 @@ export interface IntakeContext {
   unattended?: boolean;
   /** The Jira issue key the ticket came from. */
   jiraKey?: string;
+  /** The issue's Jira fields read with it. */
+  jira?: BriefJira;
   /** Force an id (ledger tasks use their own id). */
   id?: string;
   source?: 'ticket' | 'ledger';
@@ -239,6 +269,7 @@ interface Seed {
   pinnedRepos?: string[];
   addedRepos?: AddedRepo[];
   scout?: ScoutResult;
+  jira?: BriefJira;
 }
 
 /** Parse a pasted ticket and build the brief. */
@@ -271,6 +302,7 @@ export function buildBrief(text: string, ctx: IntakeContext): BriefFile {
         : {}),
     ...(previous && previous.ticketHash === parsed.hash && previous.addedRepos?.length ? { addedRepos: previous.addedRepos } : {}),
     ...(previous && previous.ticketHash === parsed.hash && previous.scout ? { scout: previous.scout } : {}),
+    ...((ctx.jira ?? (previous && previous.ticketHash === parsed.hash ? previous.jira : undefined)) ? { jira: (ctx.jira ?? previous?.jira) as BriefJira } : {}),
   };
   return assemble(seed, ctx, now);
 }
@@ -301,6 +333,7 @@ function seedOf(b: BriefFile): Seed {
     ...(b.pinnedRepos?.length ? { pinnedRepos: b.pinnedRepos } : {}),
     ...(b.addedRepos?.length ? { addedRepos: b.addedRepos } : {}),
     ...(b.scout ? { scout: b.scout } : {}),
+    ...(b.jira ? { jira: b.jira } : {}),
   };
 }
 
@@ -525,6 +558,7 @@ function assemble(seed: Seed, ctx: IntakeContext, now: string, round = 0): Brief
     ...(seed.pinnedRepos?.length ? { pinnedRepos: seed.pinnedRepos } : {}),
     ...(seed.addedRepos?.length ? { addedRepos: seed.addedRepos } : {}),
     ...(sc ? { scout: sc } : {}),
+    ...(seed.jira ? { jira: seed.jira } : {}),
   };
 }
 

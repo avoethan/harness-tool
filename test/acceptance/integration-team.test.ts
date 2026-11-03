@@ -39,7 +39,7 @@ import { claudeAvailable, copyClaudeLogin } from '../behaviour/claude-runner';
 const CLI = path.resolve(__dirname, '..', '..', 'src', 'cli.js');
 const REPOS = ['catalog-api', 'orders-api', 'fulfillment'];
 const AGENTS_FILES = ['.config/devin/AGENTS.md', '.claude/CLAUDE.md', '.codex/AGENTS.md'];
-const SKILLS = ['task', 'learn', 'setup'];
+const SKILLS = ['task', 'learn', 'setup', 'jira'];
 /** Claude Code's own runtime files in a HOME it ran in; never the harness's, never compared. */
 const CLAUDE_RUNTIME = [/^\.claude\.json/, /^\.claude\/(projects|todos|shell-snapshots|statsig|session-env|plugins|file-history|ide|backups)\//, /^\.cache\//, /^\.npm\//];
 

@@ -94,7 +94,7 @@ under `~/.harness`, so it works in both settings.
 | Command | Exit codes |
 |---|---|
 | `harness intake --from <file\|-> [--repo <path>] [--unattended] [--json]` | 0 ok; 1 plan lint failed (brief saved, problems listed); 2 usage, unreadable, empty or over 1 MB |
-| `harness intake --jira <KEY> [--repo <path>] [--unattended] [--json]` | as `--from`; also 1 Jira refused (401, 403, 404, a redirect, unreachable); 2 `--from` given too, a key not like `SHOP-102`, Jira not set up, or no token in the environment |
+| `harness intake --jira <KEY> [--repo <path>] [--unattended] [--json]` | as `--from`; also 1 Jira refused (401, 403, 404, a redirect, unreachable); 2 `--from` given too, a key not like `SHOP-102`, Jira not set up, or no token (`harness jira token set`, or the environment) |
 | `harness intake --jira-next [--repo <path>] [--unattended] [--json]` | as `--jira`; also 1 "no ticket in the filter" (empty search) or Jira refused the search; 2 `--jira` or `--from` given too, or `jira.filter` / Jira / the token not set up |
 | `harness intake show [id] [--repo <path>] [--json]` | 0; 1 no brief or lint failed |
 | `harness brief [id] [--repo <path>] [--json]` | the same as `harness intake show` (an alias: same flags, same output, same exit codes) |
@@ -118,20 +118,41 @@ under `~/.harness`, so it works in both settings.
 ### Reading a ticket from Jira
 
 `harness intake --jira SHOP-102` fetches the issue itself and then behaves exactly like
-`--from` on the text it fetched. It is read-only: one `GET <baseUrl>/rest/api/2/issue/<KEY>?fields=summary,description[,<acceptanceField>]`
+`--from` on the text it fetched. It is read-only: one `GET <baseUrl>/rest/api/2/issue/<KEY>?fields=summary,description[,<acceptanceField>],issuetype,status,project,labels,components,fixVersions,priority,assignee,reporter,parent[,<Epic Link>,<Team>,<Sprint>,<Story Points>]`
 (API v2, whose description is wiki-markup text that `parse.ts` already reads), 20 second
 timeout, no redirect followed, an error shows the status and the key and never the body.
 The ticket is composed as a pasted one would read (`h1. <summary>`, `h2. Description`, the
 description, and `h2. Acceptance Criteria` with the acceptance field's text when one is
 configured) and saved to the inbox as `<KEY>.txt`, the same place a pasted ticket goes.
 
+The custom field ids (Epic Link, Team, Sprint, Story Points) come from the Jira cache's
+`~/jira/<PROJECT>/fields.json`; when there is none yet (or it is for another host), intake
+first reads the field catalogue once (`GET /rest/api/2/field`) and saves it as a partial
+`fields.json` that `harness jira fetch` completes. The issue's facts (type, status, epic,
+team, sprint, points, priority, components, fix versions, labels, assignee, reporter; names,
+keys and ids only, no description) are kept in the brief as `jira` and carried across answers
+and re-reads; they do not change the composed text, so the brief id stays the same.
+
+The brief and its write-up print an `Epic:` block computed each time from the local Jira cache
+(`src/jira/context.ts`; never stored on the brief, never a second Jira call): the ticket's
+epic with the counts of its tickets by status and up to four sibling keys, one paragraph of
+the epic's state when an understanding was imported (labelled "agent-written from the Jira
+cache, unverified"), and at most one `run:` line: `harness jira fetch --from <KEY> --since`
+when the cache is missing, older than 14 days or lacks the ticket, else
+`harness jira digest --epic <EPIC>` when the epic is not understood, changed since, or past its
+90-day review, else
+`harness jira show <PROJECT>` when the project understanding was never shown. The write-up's
+Scope section carries `- Epic: <KEY> "<summary>" (<done> of <n> tickets done)`.
+
 Settings (machine config only; a repository's `.harness/config.json` is not consulted, so a
 repository cannot point the token at another host), set by the user in a terminal:
 `jira.baseUrl` (https only; the only host called), `jira.acceptanceField` (for example
 `customfield_10042`; absent means the criteria stay inside the description), `jira.emailEnv`
 (name of the variable holding the account email, default `HARNESS_JIRA_EMAIL`) and
-`jira.tokenEnv` (default `HARNESS_JIRA_TOKEN`). The token comes from the environment only and is
-never stored, printed or logged. When the email variable is set the request uses HTTP Basic
+`jira.tokenEnv` (default `HARNESS_JIRA_TOKEN`). The token comes from `harness jira token set`
+(kept in `~/secrets/jira.json`, where only the harness reads it) or, as before, from the
+environment (a one-line warning then names the variable, which every agent command inherits);
+it is never printed or logged. When the email variable is set the request uses HTTP Basic
 `email:token` (Jira Cloud); otherwise `Authorization: Bearer <token>` (Data Center personal
 access tokens). `--jira` and `--from` together exit 2.
 

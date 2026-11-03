@@ -30,6 +30,7 @@ import { UNMAPPED } from './units';
 import { gateWhat } from './gatecheck';
 import { isTestFile } from '../gate/context';
 import { committedSince, indexOf, partitionChanges, readStartSnapshot, treeStates, workingTreeOf, type StartSnapshot } from './localchanges';
+import { epicContextFor, epicScopeLine } from '../jira/context';
 
 export interface FileChange {
   status: string;
@@ -184,6 +185,9 @@ export function renderWriteup(input: WriteupInput, work: RepoWork): string {
 
   L.push('## Scope');
   L.push(`- In this change: ${ids.map((id) => `${id} (${short(crit(id)?.text ?? '', 60)})`).join('; ') || 'no criteria mapped to this repo'}`);
+  // The ticket's epic from the local Jira cache, as it stands now (keys and counts only).
+  const epicLine = brief.jiraKey ? epicScopeLine(epicContextFor(brief.jiraKey, brief.jira)) : null;
+  if (epicLine) L.push(epicLine);
   const others = repos.filter((r) => r.repoId !== work.repoId);
   for (const o of others) {
     const oc = criteriaFor(brief, o.repoId);

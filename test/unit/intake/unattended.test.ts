@@ -7,6 +7,7 @@ import { buildBrief, loadBrief } from '../../../src/intake/brief';
 import { unattendedOption } from '../../../src/intake/ambiguity';
 import { defaultConfig, saveConfig } from '../../../src/lib/config';
 import { capture } from '../commands/capture';
+import { sha256 } from '../../../src/lib/hash';
 import { gitRepo, tempHome, type TempHome } from '../lifecycle/helpers';
 
 let h: TempHome;
@@ -128,4 +129,37 @@ test('a ticket with no criteria: unattended takes the title as the only criterio
   const b = buildBrief(`Title: Something vague ${++n}\n`, { ...ctx, unattended: true });
   assert.deepEqual(b.markers, []);
   assert.ok(b.assumptions.some((a) => a.includes('Use the title as the only criterion') && a.includes('(unattended: no one to answer)')), b.assumptions.join('\n'));
+});
+
+test('overturning an unattended assumption with another answer is one correction (class assumption, the brief id and its hash, no text); the default again or --all-recommended is none', async () => {
+  const corrections = () => {
+    const p = path.join(h.harnessHome, 'logs', 'events.jsonl');
+    return fs.existsSync(p) ? fs.readFileSync(p, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.event === 'correction') : [];
+  };
+  delete process.env.HARNESS_NO_INSTRUMENT;
+  try {
+    const mk = async (tag: string) => {
+      const first = await capture(() => intakeMain(['--from', file(`o-${tag}.txt`, ticket(`overturn ${tag} `)), '--repo', repo]));
+      const id = /Brief (t-[0-9a-f]{10})/.exec(first.stdout)![1];
+      assert.equal((await capture(() => intakeMain(['answer', id, '--all-recommended']))).code, 0);
+      return id;
+    };
+    const before = corrections().length;
+    const a = await mk('a');
+    assert.equal(corrections().length, before, '--all-recommended adopts the defaults: no correction');
+    assert.equal((await capture(() => intakeMain(['answer', a, '--q', '1', '--answer', 'p95 under 200 ms']))).code, 0);
+    const after = corrections();
+    assert.equal(after.length, before + 1);
+    const ev = after[after.length - 1];
+    assert.deepEqual({ class: ev.class, task: ev.task, ids: ev.ids }, { class: 'assumption', task: undefined, ids: { source: 'intake', ticket: sha256(a), brief: a } });
+    assert.ok(!JSON.stringify(ev).includes('200 ms'), 'the answer never reaches the log');
+    const log = fs.readFileSync(path.join(h.harnessHome, 'logs', 'events.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    assert.ok(log.some((e) => e.event === 'intake.answer' && e.counts?.overturned === 1));
+    // the recommended option itself confirms the default: no correction
+    const b = await mk('b');
+    assert.equal((await capture(() => intakeMain(['answer', b, '--q', '1', '--answer', 'p95 under 500 ms']))).code, 0);
+    assert.equal(corrections().length, before + 1);
+  } finally {
+    process.env.HARNESS_NO_INSTRUMENT = '1';
+  }
 });

@@ -11,8 +11,8 @@ import * as assert from 'node:assert/strict';
 import * as path from 'node:path';
 import { applyPlan } from '../../../src/lifecycle/apply';
 import { undoPlan, uninstall } from '../../../src/lifecycle/undo';
-import { loadManifest } from '../../../src/lifecycle/manifest';
-import { ownedArrayElements, pruneStaleOwned } from '../../../src/lifecycle/owned';
+import { addSettingsEdit, emptyManifest, loadManifest } from '../../../src/lifecycle/manifest';
+import { namesRetiredCommand, ownedArrayElements, pruneStaleOwned } from '../../../src/lifecycle/owned';
 import { plan, read, target, tempHome, write } from './helpers';
 
 const hook = (root: string, event: string) => ({ hooks: [{ type: 'command', command: `node "${root}/dist/src/hook.js" ${event} --agent claude`, timeout: 20 }] });
@@ -91,4 +91,46 @@ test('pruneStaleOwned never drops an element the manifest does not record as har
   // a harness-added element that is not a harness entry point (a plain rule) is never pruned
   const plain = ownedArrayElements([{ path: '/x/s.json', key: 'permissions.allow', before: ['Bash(ls)'], after: ['Bash(ls)', 'Bash(npm test)'] }], '/x/s.json');
   assert.deepEqual(pruneStaleOwned({ permissions: { allow: ['Bash(ls)', 'Bash(npm test)'] } }, { permissions: { allow: ['Bash(npm run lint)'] } }, plain).replaced, []);
+});
+
+test('pruneStaleOwned drops a plain `harness` command rule an earlier version added and this render no longer carries (0.13\'s deny of all of harness jira); never the user\'s own', () => {
+  const file = '/x/settings.json';
+  const owned = ownedArrayElements([{ path: file, key: 'permissions', before: undefined, after: { deny: ['Bash(git push --force)', 'Bash(harness jira)', 'Bash(harness jira *)'] } }], file);
+  const base = { permissions: { deny: ['Bash(git push --force)', 'Bash(harness jira)', 'Bash(harness jira *)', 'Bash(harness uninstall *)', 'Bash(rm -rf /)'] } };
+  const r = pruneStaleOwned(base, { permissions: { deny: ['Bash(git push --force)', 'Bash(harness jira create *)'] } }, owned);
+  assert.deepEqual(r.base, { permissions: { deny: ['Bash(git push --force)', 'Bash(harness uninstall *)', 'Bash(rm -rf /)'] } });
+  assert.deepEqual(r.replaced, [{ key: 'permissions.deny', count: 2 }]);
+  // Devin's dialect too
+  const dev = ownedArrayElements([{ path: file, key: 'permissions.deny', before: [], after: ['Exec(harness jira)'] }], file);
+  assert.deepEqual(pruneStaleOwned({ permissions: { deny: ['Exec(harness jira)'] } }, { permissions: { deny: ['Exec(harness jira token)'] } }, dev).base, { permissions: { deny: [] } });
+  // a harness-added rule that only mentions harness inside another command is not a harness rule
+  const other = ownedArrayElements([{ path: file, key: 'permissions.deny', before: [], after: ['Bash(npx harness jira)', 'Bash(harnessx)'] }], file);
+  assert.deepEqual(pruneStaleOwned({ permissions: { deny: ['Bash(npx harness jira)', 'Bash(harnessx)'] } }, { permissions: { deny: [] } }, other).replaced, []);
+});
+
+test('retired harness rules: only the exact spellings the old version wrote, never when the planner or this file holds a rule of the user\'s for the same command, never other plain harness rules', () => {
+  const file = '/x/settings.json';
+  const owned = ownedArrayElements([{ path: file, key: 'permissions.deny', before: ['Bash(rm -rf *)'], after: ['Bash(rm -rf *)', 'Bash(harness jira)', 'Bash(harness jira *)', 'Bash(harness reviews import *)'] }], file);
+  const base = { permissions: { deny: ['Bash(rm -rf *)', 'Bash(harness jira)', 'Bash(harness jira *)', 'Bash(harness reviews import *)'] } };
+  const frag = { permissions: { deny: ['Bash(harness jira create *)'] } };
+  // a harness-added plain rule that was never retired stays (it may be the copy of a user's rule)
+  assert.deepEqual(pruneStaleOwned(base, frag, owned).base, { permissions: { deny: ['Bash(rm -rf *)', 'Bash(harness reviews import *)'] } });
+  // the planner found a rule of the user's naming `harness jira`: nothing retired goes
+  assert.deepEqual(pruneStaleOwned(base, frag, owned, true).replaced, []);
+  // a rule of the user's in this file, in any spelling, keeps them too
+  for (const own of ['Bash(harness jira:*)', 'Bash(harness  jira *)']) {
+    const withOwn = { permissions: { deny: [...base.permissions.deny], ask: [own] } };
+    assert.deepEqual(pruneStaleOwned(withOwn, frag, owned).replaced, [], own);
+  }
+  assert.equal(namesRetiredCommand('harness jira (forbidden)'), true);
+  assert.equal(namesRetiredCommand('Exec(harness jira fetch)'), false);
+});
+
+test('addSettingsEdit: what the user added to an array between two applies stays theirs (never harness-added, so never pruned or removed by uninstall)', () => {
+  const m = emptyManifest();
+  const file = '/x/settings.json';
+  addSettingsEdit(m, { path: file, key: 'permissions.deny', before: ['Bash(rm -rf *)'], after: ['Bash(rm -rf *)', 'Bash(git push --force *)'] });
+  addSettingsEdit(m, { path: file, key: 'permissions.deny', before: ['Bash(rm -rf *)', 'Bash(git push --force *)', 'Bash(harness reviews import *)'], after: ['Bash(rm -rf *)', 'Bash(git push --force *)', 'Bash(harness reviews import *)', 'Bash(gh pr merge *)'] });
+  assert.deepEqual(m.settingsEdits[0].before, ['Bash(rm -rf *)', 'Bash(harness reviews import *)']);
+  assert.deepEqual([...ownedArrayElements(m.settingsEdits, file).get('permissions.deny')!], ['"Bash(git push --force *)"', '"Bash(gh pr merge *)"']);
 });

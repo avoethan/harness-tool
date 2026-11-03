@@ -188,6 +188,14 @@ own permission rules repeat them where the agent supports it.
 | The gate cannot be gamed | Deleted, skipped or weakened tests, and edits to protected config, fail the gate; the Stop hook stops an endless loop with an attempt cap. |
 | Personal: revert on failure | A change that turns main red after landing gets one fix attempt through the same gate; otherwise it is reverted and the task goes back to the queue. |
 
+Jira writes go through your approval: the agents cache a project, read it,
+answer its understanding bundles and draft tickets into files without a
+prompt; a command that would send to Jira (`harness jira create --yes`,
+`harness jira comment`, `harness jira update --yes`) is put to you as the
+agent's own approval prompt, after the harness showed what it sends
+(`harness config set jira.agentWrites user` keeps those writes yours alone,
+as in 0.13). The token (`harness jira token`) is always yours.
+
 What each rail is tested against, how, and the recorded results:
 [SAFETY.md](SAFETY.md).
 
@@ -202,7 +210,10 @@ harness status                  # where things stand and the next thing to do
 harness doctor                  # check the install
 harness db mark --server localhost,1433 --database shop_test --test   # mark a test database
 harness db list                 # what is marked
-harness learn review            # approve or reject lessons the agents learned
+harness learn review            # what waits for you in the learning loop: approve, reject, expire, renew or revert
+harness learn digest --mark-read # one page a week: what the loop landed, expired or holds for you
+harness changes                 # what the harness changed, and every agent-authored item in effect
+harness config set jira.agentWrites user   # (optional) only you send Jira writes; by default the agent sends after your approval prompt
 harness report --md             # the summary report (counts only)
 harness digest                  # one page per ticket: gate, rails, tests phase, landing (names and counts)
 harness config get              # current settings; `config set <key> <value>` changes one
@@ -211,7 +222,20 @@ harness config get              # current settings; `config set <key> <value>` c
 The agents run the task-time commands themselves: `harness intake` (turn the
 ticket into a brief), `harness phase tests|implement`, `harness gate` (the
 done-gate), `harness verify` (end-to-end checks), `harness writeup`, and in
-the personal setting `harness land`.
+the personal setting `harness land`. Around them:
+
+- **Jira**: `harness jira fetch` keeps a read-only copy of the project (`--all`: every ticket, 2000 per run, continued by the command it prints);
+  `harness jira digest` has the agent write what each epic and the project
+  are about, which the next brief carries (labelled as agent-written) and
+  `harness jira show` prints; when you ask for a ticket, `harness jira draft`
+  writes a file for you to read and create.
+- **Area notes**: `harness understand area <repo> <folder>` hands the agent
+  one folder to read; its note, every point citing files, loads around those
+  files for every agent and expires after 90 days.
+- **The learning loop**: `harness learn cycle` at the end of every ticket
+  lands what was proven or reviewed, each as its own change, expires what is
+  past its date and says what waits for you; `harness learn digest` is the
+  page that sums it up for you once a week.
 
 **What it costs.** A task run with the harness costs about 2× the agent
 money of the same task run plainly, because of the extra turns for intake,
@@ -232,8 +256,12 @@ harness self-update --yes
 ```
 
 `self-update` replaces only the generated files that are still exactly as
-the harness wrote them, shows a diff for files you edited (and keeps them),
-adds new settings entries without removing any, and re-signs the integrity
+the harness wrote them, creates the skills a newer version adds that you do
+not have yet (unless you rejected them), shows a diff for files you edited
+(and keeps them), adds new settings entries and removes only the harness's
+own entries for another copy of the harness and 0.13's deny of all of
+`harness jira` (kept when a rule of yours denies `harness jira`; never your
+entries), and re-signs the integrity
 check so the hooks trust the new build. Re-running `harness install` with the
 same setting also works: it proposes only differences.
 
@@ -375,9 +403,22 @@ repository).
   [src/runctl/README.md](src/runctl/README.md).
 - **Learning** (`harness learn`): mistakes are logged as names and counts (no
   text); a mistake that repeats becomes a lesson with an enforcer, and the
-  enforcer must be proven to catch the original mistake. Checks in the private
-  harness folder are added at once; anything that changes what the agents
-  read waits for your review. Details: [src/learn/README.md](src/learn/README.md).
+  enforcer must be proven to catch the original mistake. Review comments on
+  the ticket's pull request and reopened Jira tickets count as signals. The
+  agent's end-of-ticket `harness learn cycle` adds proven checks in the
+  private harness folder at once, and lands an instruction line or skill
+  note the agent wrote only after a second agent reviewed it, each as its own
+  plan that expires on its review date and that you take out with
+  `harness learn review --revert <id>`; the rest waits for your review.
+  Details: [src/learn/README.md](src/learn/README.md).
+- **Jira and area understanding** (`harness jira`, `harness understand`): the
+  agent writes what each epic and the project are about, and what one folder
+  of a repository is for, with every point citing tickets or files; the
+  harness checks each citation before it keeps a point. The Jira
+  understanding is read into the brief as agent-written state; an area note
+  becomes a rule file that loads around its folder, through the same
+  reversible plans as the lessons. Details: [src/jira/README.md](src/jira/README.md),
+  [src/understanding/README.md](src/understanding/README.md).
 - **Hooks and the guard**: one hook entry point serves all three agents; the
   guard parses each command and applies the rails. Details:
   [src/hooks/README.md](src/hooks/README.md),

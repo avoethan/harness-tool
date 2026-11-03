@@ -1180,3 +1180,10 @@ test('1000 evaluate() calls on typical commands take under one second', () => {
   process.stdout.write(`  1000 evaluate() calls: ${ms.toFixed(1)} ms\n`);
   assert.ok(ms < 1000, `took ${ms} ms`);
 });
+
+test('round-2 F29: a stand-alone { in argument position does not hide a protected or secret path from its rail', () => {
+  assert.equal(run(`rm -rf { ${HOME}/.harness`).rail, 'protect');
+  assert.equal(run(`cat { ${HOME}/.harness/secrets/jira.json`).rail, 'secrets');
+  // a leading { group still lets the inner command's rail apply
+  assert.equal(run(`{ rm -rf ${HOME}/.harness ; }`).rail, 'protect');
+});

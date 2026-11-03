@@ -215,7 +215,8 @@ function defaultGuard(command: string, cwd: string): { decision: 'allow' | 'deny
   const agent = (process.env.HARNESS_AGENT === 'codex' || process.env.HARNESS_AGENT === 'devin' ? process.env.HARNESS_AGENT : 'claude') as 'claude' | 'codex' | 'devin';
   const gi = buildGuardInput({ tool_name: agent === 'devin' ? 'exec' : 'Bash', tool_input: { command }, cwd }, { agent, event: 'PreToolUse', sessionId: 'check-stop' });
   const d = evaluate(gi);
-  return d.decision === 'deny' ? { decision: 'deny', rail: d.rail, reason: d.reason } : { decision: 'allow' };
+  // an `ask` needs a person at the prompt, which a headless run has not: it stops the line like a deny
+  return d.decision !== 'allow' ? { decision: 'deny', rail: d.rail, reason: d.decision === 'ask' ? `needs the user's approval at the prompt: ${d.reason}` : d.reason } : { decision: 'allow' };
 }
 
 function changedSince(root: string, base: string | null | undefined): string[] {

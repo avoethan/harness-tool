@@ -44,6 +44,8 @@ export interface EmitInput {
   judgment?: { bundle?: BundleSummary; imported?: { id: string; accepted: string[]; rejected: Array<{ id: string; reason: string }>; proven: string[] } };
   durationMs: number;
   astGrepMs: number;
+  /** Write findings.json and discover.md only, never ledger.json or checks/ (a `--max-files` run after the install). */
+  reportOnly?: boolean;
 }
 
 export interface EmitPaths {
@@ -228,24 +230,9 @@ export function renderReport(i: EmitInput): string {
   return L.join('\n');
 }
 
-/** Write everything; returns the paths. */
-export function emitAll(i: EmitInput): EmitPaths {
-  const dir = ledgerDir();
-  ensureDir(dir);
-  const checksDir = path.join(dir, 'checks');
-  ensureDir(checksDir);
-  for (const f of fs.readdirSync(checksDir)) if (/\.(json|yml)$/.test(f)) fs.rmSync(path.join(checksDir, f), { force: true });
-  const checks: string[] = [];
-  for (const r of i.ledger.records) {
-    const cd = i.tiers.checkData.get(r.id) ?? { data: {} };
-    const spec = buildCheckSpec({ record: r, probe: cd.probe, variant: cd.variant, others: cd.others, data: cd.data, offFiles: cd.offFiles, eslintRule: cd.eslintRule, baseline: cd.baseline });
-    checks.push(...writeCheckSpec(checksDir, spec, (p, t) => writeTextAtomic(p, t)));
-  }
-  writeJson(path.join(checksDir, 'index.json'), { version: 1, generatedAt: i.ledger.generatedAt, records: i.ledger.records.map((r) => ({ id: r.id, ref: r.check.ref, type: r.check.type, mode: r.check.mode })) });
-  const ledgerPath = path.join(dir, 'ledger.json');
-  writeJson(ledgerPath, i.ledger);
-  const findingsPath = path.join(dir, 'findings.json');
-  writeJson(findingsPath, {
+/** findings.json: the findings, conflicts, skipped files, scanners and what was not counted. */
+function writeFindings(file: string, i: EmitInput): void {
+  writeJson(file, {
     version: 1,
     generatedAt: i.ledger.generatedAt,
     workspaceRoot: i.ws.root,
@@ -260,6 +247,32 @@ export function emitAll(i: EmitInput): EmitPaths {
     informational: i.tiers.informational,
     judgment: i.judgment,
   });
+}
+
+/** Write everything (`reportOnly`: findings.json and discover.md only); returns the paths. */
+export function emitAll(i: EmitInput): EmitPaths {
+  const dir = ledgerDir();
+  ensureDir(dir);
+  const ledgerPath = path.join(dir, 'ledger.json');
+  const findingsPath = path.join(dir, 'findings.json');
+  const reportPath = path.join(dir, 'discover.md');
+  if (i.reportOnly) {
+    writeFindings(findingsPath, i);
+    writeTextAtomic(reportPath, renderReport(i));
+    return { dir, ledger: ledgerPath, findings: findingsPath, dbCandidates: path.join(dir, 'db-candidates.json'), inventory: path.join(dir, 'inventory.json'), report: reportPath, checks: [] };
+  }
+  const checksDir = path.join(dir, 'checks');
+  ensureDir(checksDir);
+  for (const f of fs.readdirSync(checksDir)) if (/\.(json|yml)$/.test(f)) fs.rmSync(path.join(checksDir, f), { force: true });
+  const checks: string[] = [];
+  for (const r of i.ledger.records) {
+    const cd = i.tiers.checkData.get(r.id) ?? { data: {} };
+    const spec = buildCheckSpec({ record: r, probe: cd.probe, variant: cd.variant, others: cd.others, data: cd.data, offFiles: cd.offFiles, eslintRule: cd.eslintRule, baseline: cd.baseline });
+    checks.push(...writeCheckSpec(checksDir, spec, (p, t) => writeTextAtomic(p, t)));
+  }
+  writeJson(path.join(checksDir, 'index.json'), { version: 1, generatedAt: i.ledger.generatedAt, records: i.ledger.records.map((r) => ({ id: r.id, ref: r.check.ref, type: r.check.type, mode: r.check.mode })) });
+  writeJson(ledgerPath, i.ledger);
+  writeFindings(findingsPath, i);
   for (const g of i.graph) {
     if (g.tool === 'dependency-cruiser' && g.baseline && g.baseline.length) writeJson(path.join(dir, 'baselines', `${g.repoId}-depcruise.json`), g.baseline);
   }
@@ -287,7 +300,6 @@ export function emitAll(i: EmitInput): EmitPaths {
     })),
     workspaceAgentFiles: i.ws.workspaceAgentFiles,
   });
-  const reportPath = path.join(dir, 'discover.md');
   writeTextAtomic(reportPath, renderReport(i));
   return { dir, ledger: ledgerPath, findings: findingsPath, dbCandidates: dbPath, inventory: invPath, report: reportPath, checks };
 }

@@ -222,6 +222,28 @@ The test drops its database at the end; `HARNESS_KEEP_SCRATCH=1` keeps the
 scratch folder. The manual runs behind it are recorded in
 `INTEGRATION-TEAM.md`.
 
+## round8-flow.test.ts: Jira, area notes and the learning cycle together
+
+No stand-in, network or agent; needs git. A temporary home, a one-repository
+workspace and a real `harness install --setting team --yes` for the three
+agents (the install and the user's `config set` run as processes of the
+built CLI; the agent's commands run in process). HTTP goes only to mocks
+(Jira, and GitHub's review comments with a fake token); `node:http`,
+`node:https` and `fetch` are trapped, `GH_TOKEN`/`GITHUB_TOKEN` are removed
+and `HOME`/`XDG_CONFIG_HOME` point into the sandbox. The steps: `jira fetch`
+(three pages), `practice`, `map`, `digest`, hand-written answers through
+`judgment submit` and `import-understanding` (four epics, then the
+project), `jira show`, `intake --jira` (the Epic block's labelled state, no
+`run:` line), `jira draft --for`, `draft --check`, `jira create --draft
+--yes` (a second one refused), `understand area` and `import` (rule files
+through an `a-` plan), a reviewed line and an expired one, `task link
+--pr`, `learn cycle` twice (lands, expires, the review comment counted once,
+then the stop line), `changes --json` (the agent plans with their
+provenance, the agent items, the Jira line) and `report` (the signal counted,
+`--check-scrub` passes). Every hook, permission and config file stays
+byte-identical; integrity.json changes only in its time and the manifest's
+hash.
+
 ## Other acceptance tests
 
 `guard-hook.test.ts` and `lifecycle-roundtrip.test.ts` exercise the PreToolUse

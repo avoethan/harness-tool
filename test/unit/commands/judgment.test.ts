@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import { run as exec } from '../../../src/lib/exec';
 import { evaluate } from '../../../src/guard';
 import { bundleKind, importCommand, submitJudgment } from '../../../src/commands/judgment';
+import { JUDGMENT_KINDS, listBundles, markImported } from '../../../src/judgment';
 
 const CLI = path.resolve(__dirname, '..', '..', '..', 'src', 'cli.js');
 
@@ -45,9 +46,47 @@ test('bundle kind and the import command that follows', () => {
   assert.equal(bundleKind({ kind: 'learn' }), 'learn');
   assert.equal(bundleKind({ reportSha256: 'ab' }), 'assess');
   assert.equal(bundleKind({ excerpts: [] }), 'discover');
+  // the kind field comes first; the old heuristic only for bundles written without one
+  assert.equal(bundleKind({ kind: 'discover' }), 'discover');
+  assert.equal(bundleKind({ kind: 'assess' }), 'assess');
+  assert.equal(bundleKind({ kind: 'review', reportSha256: 'ab' }), 'review');
+  assert.equal(bundleKind({ kind: 'not-a-kind', reportSha256: 'ab' }), 'assess');
   assert.equal(importCommand('assess', 'a1'), 'harness assess --import-judgment a1');
   assert.equal(importCommand('learn', 'lj1'), 'harness learn --import-judgment lj1');
-  assert.equal(importCommand('discover', 'j1', '/w s'), 'harness discover --root "/w s" --import-judgment j1');
+  // discover: flag-first, so the allow prefix `discover --import-judgment` covers it
+  assert.equal(importCommand('discover', 'j1', '/w s'), 'harness discover --import-judgment j1 --root "/w s"');
+  assert.equal(importCommand('discover', 'j1'), 'harness discover --import-judgment j1 --root <workspace>');
+  const every: Record<string, string> = {
+    discover: 'harness discover --import-judgment x1 --root "/ws"',
+    assess: 'harness assess --import-judgment x1',
+    learn: 'harness learn --import-judgment x1',
+    review: 'harness learn --import-judgment x1',
+    retro: 'harness learn --import-judgment x1',
+    'jira-epic': 'harness jira import-understanding x1',
+    'jira-project': 'harness jira import-understanding x1',
+    area: 'harness understand import x1',
+  };
+  assert.deepEqual([...JUDGMENT_KINDS].sort(), Object.keys(every).sort(), 'every kind has its import command');
+  for (const k of JUDGMENT_KINDS) assert.equal(importCommand(k, 'x1', '/ws'), every[k], k);
+});
+
+test('submit names the import of a new kind, and a replaced result waits for its import again', () => {
+  withHome((hh) => {
+    bundle(hh, 'rv20261029-a1b2c3', { kind: 'review' });
+    const r = submitJudgment('rv20261029-a1b2c3', '{"version":1,"bundle":"rv20261029-a1b2c3","items":[]}');
+    assert.equal(r.ok, true, r.error);
+    assert.equal(r.kind, 'review');
+    assert.equal(r.next, 'harness learn --import-judgment rv20261029-a1b2c3');
+    assert.equal(listBundles()[0].status, 'submitted');
+    markImported('rv20261029-a1b2c3', { accepted: 1, rejected: 0 });
+    assert.equal(listBundles()[0].status, 'imported');
+    const again = submitJudgment('rv20261029-a1b2c3', '{"version":1,"bundle":"rv20261029-a1b2c3","items":[{"n":1}]}');
+    assert.equal(again.ok, true, again.error);
+    assert.equal(again.replaced, true);
+    assert.equal(listBundles()[0].status, 'submitted', 'the new result is not imported yet');
+    bundle(hh, 'ua20261029-a1b2c3', { kind: 'area' });
+    assert.equal(submitJudgment('ua20261029-a1b2c3', '{"version":1,"bundleId":"ua20261029-a1b2c3"}').next, 'harness understand import ua20261029-a1b2c3');
+  });
 });
 
 test('submit saves a valid result next to the prompt and names the import', () => {

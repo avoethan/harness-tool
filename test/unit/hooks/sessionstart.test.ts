@@ -124,3 +124,16 @@ test('repo index helpers: verify command order, unsigned allowlist, integrity st
   fs.rmSync(path.join(sb.hh, 'integrity.json'), { force: true });
   writeFile(sb.tmp, 'unused.txt', '');
 });
+
+test('SessionStart relays a learn digest that waits for the user, and says nothing once the user read it', async () => {
+  const quiet = await handle({ session_id: 'start-digest-0', cwd: repo }, ctxFor('claude', 'SessionStart', 'start-digest-0'));
+  assert.doesNotMatch(String(quiet.additionalContext), /learn digest/);
+  // one change the harness applied, never read
+  writeFile(sb.hh, 'learn/applied/ap-20261029-100000-abcd.json', JSON.stringify({ version: 1, id: 'ap-20261029-100000-abcd', seq: 1, at: '2026-10-29T10:00:00.000Z', action: 'add', ref: { kind: 'instruction', id: 'l-correction-other-aaaaaa' }, lesson: 'l-correction-other-aaaaaa', what: 'Never x', tier: 1, proof: 'unproven, labelled', review: 'reviewed cold', by: 'auto', provenance: {} }));
+  const r = await handle({ session_id: 'start-digest-1', cwd: repo }, ctxFor('claude', 'SessionStart', 'start-digest-1'));
+  assert.match(String(r.additionalContext), /Learn: a learn digest is ready for the user: harness learn digest --mark-read \(tell the user at a good moment; you may print the page with harness learn digest, only the user marks it read\)\./);
+  // the user read it a moment ago
+  writeFile(sb.hh, 'learn/digest-state.json', JSON.stringify({ version: 1, at: new Date().toISOString(), read: true, readAt: new Date().toISOString() }));
+  const after = await handle({ session_id: 'start-digest-2', cwd: repo }, ctxFor('claude', 'SessionStart', 'start-digest-2'));
+  assert.doesNotMatch(String(after.additionalContext), /learn digest/);
+});

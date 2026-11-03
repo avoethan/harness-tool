@@ -19,7 +19,7 @@ import { harnessHome } from '../lib/paths';
 import type { DeclaredSetting, DiscoverFinding, EffectiveConfigRun, ProbeSpec, Thresholds } from './model';
 import { inventoryWorkspace, type WorkspaceInventory } from './inventory';
 import { collectDeclared, type DeclaredResult } from './declared';
-import { repoHistory, type RepoHistory } from './history';
+import { repoHistory, type RepoHistory, readReviews } from './history';
 import { graphScan, type GraphResult } from './graph';
 import { loadProbeLibrary } from './probes';
 import { findAstGrep } from './astgrep';
@@ -30,6 +30,7 @@ import { collectDbCandidates, type DbCandidate } from './dbcandidates';
 import { emitAll, ledgerDir, type EmitPaths } from './emit';
 import { createJudgmentBundle, importJudgment, type BundleSummary } from './judgment';
 import { clearTextCache } from './builtins';
+import { clearRepoCache, loadRepoCache, repoFingerprint, saveRepoCache } from './repocache';
 
 export interface DiscoverOptions {
   root: string;
@@ -42,6 +43,10 @@ export interface DiscoverOptions {
   progress?: (line: string) => void;
   /** Write files (default true); tests may skip. */
   write?: boolean;
+  /** Write findings.json and discover.md only: the ledger and its checks stay as they are (a `--max-files` run after the install). */
+  reportOnly?: boolean;
+  /** Run the per-repository tools again even where the repository did not change since its last discovery (`--fresh`). */
+  fresh?: boolean;
 }
 
 export interface ImportedSummary {
@@ -63,6 +68,8 @@ export interface DiscoverResult {
   dbCandidates: DbCandidate[];
   notCounted: Array<{ probe: string; reason: string }>;
   probeErrors: string[];
+  /** Repositories whose tool results were reused from the last discovery (unchanged git state). */
+  reused: string[];
   paths?: EmitPaths;
   judgment?: { bundle?: BundleSummary; imported?: ImportedSummary };
   durationMs: number;
@@ -81,15 +88,26 @@ export async function runDiscover(opts: DiscoverOptions): Promise<DiscoverResult
   const effective: EffectiveConfigRun[] = [];
   const histories = new Map<string, RepoHistory>();
   const graph: GraphResult[] = [];
+  const reused: string[] = [];
+  if (opts.fresh) clearRepoCache();
   for (const r of ws.repos) {
-    const d = collectDeclared(r, { exec });
+    // The slow part of a repository (its own eslint/tsc, dependency-cruiser, knip, the git log) is reused
+    // while its git state is the one it was computed for; the files are still scanned and counted below.
+    // A run limited by --max-files (a report-only run) sees a truncated inventory: it neither reads nor writes the cache.
+    const cacheable = !opts.fresh && opts.maxFiles === undefined && !opts.reportOnly;
+    const fp = cacheable ? repoFingerprint(r.repo.path) : null;
+    const cached = fp ? loadRepoCache(r.repo.id, root, fp, exec) : null;
+    const d = cached?.declared ?? collectDeclared(r, { exec });
     declared.set(r.repo.id, d);
     effective.push(...d.effective);
-    const h = repoHistory(r);
+    // the review clusters come from ~/.harness/reviews, outside the git state: read afresh on a hit
+    const h = cached ? { ...cached.history, reviews: readReviews(r.repo.id) } : repoHistory(r);
     histories.set(r.repo.id, h);
-    const g = graphScan(r, { exec });
+    const g = cached?.graph ?? graphScan(r, { exec });
     graph.push(...g);
-    progress(`discover: ${r.repo.relPath}: ${d.settings.length} declared settings, ${h.stats.total} commits, graph ${g.map((x) => `${x.tool} ${x.ran ? 'ran' : x.available ? 'not run' : 'absent'}`).join(', ')}`);
+    if (cached) reused.push(r.repo.id);
+    else if (fp && opts.write !== false) saveRepoCache(r.repo.id, root, fp, exec, { declared: d, history: h, graph: g });
+    progress(`discover: ${r.repo.relPath}: ${d.settings.length} declared settings, ${h.stats.total} commits, graph ${g.map((x) => `${x.tool} ${x.ran ? 'ran' : x.available ? 'not run' : 'absent'}`).join(', ')}${cached ? ' (unchanged since the last discovery: tool results reused)' : ''}`);
   }
 
   const lib = loadProbeLibrary(opts.probesDir);
@@ -163,6 +181,7 @@ export async function runDiscover(opts: DiscoverOptions): Promise<DiscoverResult
     ws,
     tiers,
     effective,
+    reused,
     graph,
     histories,
     dbCandidates,
@@ -178,10 +197,16 @@ export async function runDiscover(opts: DiscoverOptions): Promise<DiscoverResult
   }
   result.durationMs = Date.now() - t0;
   if (opts.write !== false) {
-    result.paths = emitAll({ ledger, tiers, findings, thresholds, ws, effective, graph, histories, dbCandidates, notCounted: counted.notCounted, probeCount: probes.length, judgment: result.judgment, durationMs: result.durationMs, astGrepMs: counted.astGrepMs });
+    result.paths = emitAll({ ledger, tiers, findings, thresholds, ws, effective, graph, histories, dbCandidates, notCounted: counted.notCounted, probeCount: probes.length, judgment: result.judgment, durationMs: result.durationMs, astGrepMs: counted.astGrepMs, reportOnly: opts.reportOnly });
   }
   const byTier: Record<string, number> = {};
   for (const r of ledger.records) byTier[r.tier] = (byTier[r.tier] ?? 0) + 1;
-  instrument({ event: 'discover.run', counts: { repos: ws.repos.length, files: ws.totalFiles, probes: probes.length, records: ledger.records.length, findings: findings.length, skipped: ws.skipped.length, ...Object.fromEntries(Object.entries(byTier).map(([k, v]) => [`tier_${k}`, v])) } });
+  // ids say which runs carried a judgment (the re-discovery cadence counts from a run without a bundle
+  // waiting for its answer) and which left the ledger as it was
+  const ids: Record<string, string> = {};
+  if (result.judgment?.bundle) ids.judgment = result.judgment.bundle.id;
+  if (imported) ids.imported = imported.id;
+  if (opts.reportOnly) ids.write = 'report-only';
+  instrument({ event: 'discover.run', ...(Object.keys(ids).length ? { ids } : {}), counts: { repos: ws.repos.length, reused: reused.length, files: ws.totalFiles, probes: probes.length, records: ledger.records.length, findings: findings.length, skipped: ws.skipped.length, ...Object.fromEntries(Object.entries(byTier).map(([k, v]) => [`tier_${k}`, v])) } });
   return result;
 }

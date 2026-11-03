@@ -51,8 +51,10 @@ test('status on a populated HARNESS_HOME: one screen with the counts, open tasks
   assert.deepEqual({ ...t2, at: undefined }, { id: T2, repo: 'alpha-service', title: 'Second task', phase: 'tests', attempt: 8, verdict: 'FAIL', capReached: true, current: true, at: undefined });
   assert.equal(s.tasks[0].id, T2, 'the current task comes first');
   assert.equal(s.tasks.find((t) => t.id === T1)!.verdict, 'PASS');
-  assert.equal(s.lessonsPending, 2);
-  assert.deepEqual(s.selfcheck, [{ agent: 'devin', recorded: 2, steps: 16, different: 1 }]);
+  // C-9: the proven code lesson waits for the user; the captured one is the learning loop's
+  assert.equal(s.lessonsPending, 1);
+  assert.equal(s.lessonsInLoop, 1);
+  assert.deepEqual(s.selfcheck, [{ agent: 'devin', recorded: 2, steps: 17, different: 1 }]);
   assert.match(s.next, new RegExp(`^Task ${T2} stopped at the gate attempt cap without a PASS\\. Run \`harness gate --task ${T2}\``));
   assert.ok(s.notes.some((n) => /1 line\(s\) of the instrumentation log did not parse/.test(n)));
   const text = renderStatus(s);
@@ -66,8 +68,8 @@ test('status on a populated HARNESS_HOME: one screen with the counts, open tasks
   assert.match(text, /Tasks {8}1 open, 1 passed the gate/);
   assert.match(text, new RegExp(`\\* ${T2}  alpha-service  tests  attempt 8  capped  Second task`));
   assert.doesNotMatch(text, new RegExp(`\\s${T1}\\s`), 'a passed task is not listed as open');
-  assert.match(text, /Lessons {6}2 waiting for review/);
-  assert.match(text, /Self-checks {2}devin 2\/16 step\(s\) recorded, 1 different from expected/);
+  assert.match(text, /Lessons {6}1 waiting for you; 1 in the learning loop/);
+  assert.match(text, /Self-checks {2}devin 2\/17 step\(s\) recorded, 1 different from expected/);
 });
 
 test('status next steps follow urgency: integrity, then a failing task, then lessons, then the self-check', () => {
@@ -82,7 +84,7 @@ test('status next steps follow urgency: integrity, then a failing task, then les
   e.verdict = 'PASS';
   fs.writeFileSync(ev, JSON.stringify(e));
   s = buildStatus(collectState(), NOW);
-  assert.match(s.next, /^2 lesson\(s\) wait for review: `harness learn review`/);
+  assert.match(s.next, /^1 lesson\(s\) wait for you: `harness learn review`/);
   // No lessons waiting: the Devin self-check is not finished.
   fs.rmSync(path.join(h.harnessHome, 'lessons'), { recursive: true, force: true });
   s = buildStatus(collectState(), NOW);

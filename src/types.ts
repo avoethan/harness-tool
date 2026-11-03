@@ -46,17 +46,23 @@ export interface HarnessConfig {
   gate?: GateConfig;
   /** Landing settings (optional, personal setting; see src/land/README.md). */
   land?: LandConfig;
-  /** Jira settings for `harness intake --jira <KEY>` (optional; machine config only, read-only use). */
+  /** Jira settings for `harness intake --jira`, `--jira-next` and `harness jira` (optional; machine config only; never the token). */
   jira?: JiraConfig;
   /** Intake settings (optional). */
   intake?: IntakeConfig;
+  /** Standards settings (optional): how often the end-of-ticket cycle asks for a fresh discovery. */
+  standards?: StandardsConfig;
+  /** Learning-loop settings (optional): whether reviewed agent-authored items apply on their own. */
+  learn?: LearnConfig;
   createdAt: string;
   updatedAt: string;
 }
 
 /**
- * Settings for `harness intake --jira <KEY>`, `--jira-next` and `harness jira`. Names of environment variables, never the values:
- * the token is read from the environment at the moment of the request and is never stored.
+ * Settings for `harness intake --jira <KEY>`, `--jira-next` (read a ticket) and `harness jira` (the user's comment,
+ * create, update and token commands). Names of environment variables, never the values: the token is read from the
+ * environment or from the file `harness jira token set` keeps (`~/secrets/jira.json`) at the moment of the request,
+ * and is never stored in the config.
  */
 export interface JiraConfig {
   /** https only; its host is the only host the command may call. */
@@ -69,10 +75,16 @@ export interface JiraConfig {
   tokenEnv?: string;
   /** `harness intake --jira-next`: a JQL string or a saved filter id (digits). */
   filter?: string;
-  /** `harness jira create`: the default project key. */
+  /** `harness jira create`: the default project key; also the default project of the Jira cache commands. */
   project?: string;
   /** `harness jira create`: the default issue type name (default "Task"). */
   followupType?: string;
+  /**
+   * Who sends `harness jira comment`, `create` and `update`: `prompt` (default) lets an agent run
+   * them and asks the user in the agent's own permission prompt for the form that sends; `user`
+   * denies them to agents (0.13 behaviour), so only the user runs them in a terminal.
+   */
+  agentWrites?: 'prompt' | 'user';
 }
 
 /**
@@ -184,6 +196,22 @@ export interface Caps {
 }
 
 export const DEFAULT_CAPS: Caps = { turns: 80, unitMinutes: 25, ticketMinutes: 60, gateAttempts: 8 };
+
+/** Re-discovery cadence (D12): the end-of-ticket cycle asks for `harness discover --judgment` after this many tickets passed the gate since the last discovery. */
+export interface StandardsConfig {
+  /** Whole number of tickets, at least 1 (default 1: after every ticket). */
+  rediscoverEvery?: number;
+}
+
+export const DEFAULT_STANDARDS = { rediscoverEvery: 1 } as const;
+
+/** The learning loop (WS5): `autoApply: false` holds every reviewed agent-authored item for `harness learn review` instead of applying it. */
+export interface LearnConfig {
+  /** Default true. */
+  autoApply?: boolean;
+}
+
+export const DEFAULT_LEARN = { autoApply: true } as const;
 
 // ---------------------------------------------------------------------------
 // Standards ledger (discover output)
@@ -397,11 +425,54 @@ export interface AssessReport {
   loadDetail?: Partial<Record<AgentId, AssessLoadDetail>>;
   /** Formats or scanners that could not be read, and things that cannot be known offline. */
   notes?: string[];
+  /** The `--include` folders in effect (absolute, sorted). */
+  includes?: string[];
+  /** Set by `harness assess --import-judgment`: `propose` and `install` reuse this report while it matches. */
+  judgment?: AssessJudgmentStamp;
+}
+
+/**
+ * What an assess report with an imported judgment describes (D12), so the
+ * judgment is not lost between the setup chat and the install: `propose` and
+ * `install` reuse the saved report while the workspace, setting, agents,
+ * includes and the agent files the harness does not own are the same.
+ */
+export interface AssessJudgmentStamp {
+  importedAt: string;
+  /** The assess bundle merged into the report. */
+  id: string;
+  workspaceRoot: string;
+  setting: Setting;
+  /** Sorted. */
+  agents: AgentId[];
+  /** Absolute, sorted. */
+  includes: string[];
+  /** sha256 over `path` and `sha256` of the report's files that no manifest owns (src/assess/saved.ts). */
+  filesSha256: string;
 }
 
 // ---------------------------------------------------------------------------
 // Plans, manifest, backups (propose / apply / undo / uninstall)
 // ---------------------------------------------------------------------------
+
+/** What a rendered file is (src/render): the agent applier may change only always-on, skill-ref, scoped and understanding files. */
+export type RenderRole =
+  | 'always-on'
+  | 'claude-pointer'
+  | 'scoped'
+  | 'skill'
+  | 'skill-ref'
+  | 'settings'
+  | 'hooks'
+  | 'rules'
+  | 'toml'
+  | 'git-hook'
+  | 'ci'
+  | 'repo-config'
+  | 'tasks'
+  | 'gitignore'
+  | 'prettierignore'
+  | 'understanding';
 
 export interface Plan {
   id: string;
@@ -439,6 +510,14 @@ export interface PlanTarget {
   exclude?: boolean;
   /** File mode for create/modify (POSIX), e.g. 0o755 for a git hook git must be able to run. */
   mode?: number;
+  /** The role of the rendered file this target writes; user-file moves have none. */
+  role?: RenderRole;
+  /**
+   * merge-json only: the planner found no rule of the user's that names a
+   * retired command, so apply may drop the retired harness rules the manifest
+   * records as harness-added (src/lifecycle/owned.ts). Absent: they stay.
+   */
+  pruneRetired?: boolean;
   hunks: Hunk[];
 }
 
@@ -475,6 +554,8 @@ export interface ManifestFile {
   afterSha: string;
   /** Backup copy path, or null when the file did not exist before. */
   backup: string | null;
+  /** The rendered-file role the last write recorded (absent for files written before 0.14 and for user-file moves). */
+  role?: RenderRole;
 }
 
 export interface SettingsEdit {
@@ -708,6 +789,23 @@ export interface Enforcer {
   fires: number;
 }
 
+/**
+ * The second-agent review of a lesson's proposal (D3, S0-5). `of` binds it to
+ * what was reviewed (sha256 of the text or the check spec); a changed
+ * proposal needs a new review. `label` says how independent the reviewer
+ * was (reviewed cold, reviewed by a subagent, reviewed in the same session,
+ * reviewer session unknown, reviewed by the user); it never blocks.
+ */
+export interface LessonReview {
+  bundle: string;
+  requestedAt: string;
+  of: string;
+  verdict?: 'accept' | 'revise' | 'reject';
+  why?: string;
+  answeredAt?: string;
+  label?: string;
+}
+
 export interface Lesson {
   id: string;
   /** Mistake class, a short slug. */
@@ -718,9 +816,53 @@ export interface Lesson {
   /** Event ids, never text. */
   sources: string[];
   enforcer?: Enforcer;
-  status: 'captured' | 'proposed' | 'proven' | 'approved' | 'expired' | 'rejected';
+  status: 'captured' | 'proposed' | 'proven' | 'approved' | 'expired' | 'rejected' | 'reverted';
   tier: 0 | 1 | 2;
   reviewBy?: string;
+  review?: LessonReview;
+  /** Why the item is held (not a status: it stays proposed or approved): a review verdict, a budget, not on main, pending upstream changes. */
+  heldReason?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Area understanding (src/understanding)
+// ---------------------------------------------------------------------------
+
+/**
+ * An agent-written, harness-validated note on what a folder of a repository
+ * is for, its conventions and its traps, every point citing files that
+ * existed at import (~/.harness/understanding/<repoId>/<area>.json). It
+ * renders as a scoped file loaded around those files (role `understanding`)
+ * and expires 90 days after import or when the folder changed.
+ */
+export interface UnderstandingNote {
+  version: 1;
+  repoId: string;
+  repoName: string;
+  repoPath: string;
+  /** The repository's path within the workspace ('' when the repository is the workspace). */
+  repoRelPath: string;
+  /** Repository-relative posix folder, no trailing slash. */
+  folder: string;
+  /** slug(folder). */
+  area: string;
+  bundleId: string;
+  firstImportedAt: string;
+  importedAt: string;
+  updatedAt: string;
+  /** importedAt + 90 days. */
+  expiresAt: string;
+  expiredAt?: string;
+  revertedAt?: string;
+  tree: { hash: string; files: number; map: Record<string, string> | null; names: string[] };
+  provenance: { bundle: string; session: string; agent?: AgentId };
+  purpose: { text: string; cites: string[] };
+  conventions: Array<{ statement: string; why?: string; cites: string[] }>;
+  traps: Array<{ statement: string; cites: string[] }>;
+  dropped: { noCitation: number; badCite: number; text: number; extra: number; duplicate: number; secret: number };
+  /** Absolute paths written by the last apply: the removal list when the note expires or is reverted. */
+  rendered: string[];
+  history: Array<{ at: string; event: 'imported' | 'refreshed' | 'expired' | 'renewed' | 'reverted' | 'rendered'; note: string }>;
 }
 
 // ---------------------------------------------------------------------------
@@ -738,7 +880,11 @@ export interface TaskReportRow {
   verificationEvidence: number;
   standardsFlagged: number;
   clarificationsAsked: number;
+  /** Hook corrections of a class already corrected in the same task (derived signals are not counted here). */
   repeatCorrections: number;
+  /** Derived signals tied to the task: review comments, overturned assumptions, Jira reopens (counts; D10). */
+  signals?: number;
+  signalsBySource?: Partial<Record<'review' | 'intake' | 'jira', number>>;
   steeringMessages: number;
   reworkRounds?: number;
   outcome: string;

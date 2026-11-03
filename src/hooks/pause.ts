@@ -168,7 +168,7 @@ export function pauseSafely(input: HookInput, ctx: HookContext, reason: TrailRea
   const groups = groupEdits(state);
   const own = repoOf(hookCwd(input));
   if (own && !groups.some((g) => g.repoId === own.id) && currentTask(own.id)) groups.push({ repoId: own.id, root: own.root, name: own.name, files: new Set() });
-  const ledger = state.notes?.length ? loadLedger() : null;
+  const ledger = state.notes?.length ? loadLedger(hookCwd(input)) : null;
   const result: PauseResult = { trails: [], wips: [] };
   for (const g of groups) {
     const task = taskFor(g.repoId);

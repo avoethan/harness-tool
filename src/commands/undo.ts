@@ -4,14 +4,16 @@
  * Restores every file a plan changed when its hash still matches what the
  * harness wrote; keeps and lists files edited since; removes only the
  * settings entries the harness added; reverts the apply commit when one
- * exists (git revert, never reset). Without --plan, the latest apply.
+ * exists (git revert, never reset). Without --plan, the latest apply. An
+ * agent plan (`a-`, a lesson or an area note) is refused with the learn
+ * review command that takes the item out instead.
  */
 import type { CommandMeta } from '../cli';
 import { flagBool, flagStr, parseArgv } from '../lib/argv';
 import { askYesNo, isInteractive } from '../lib/prompt';
 import { listPlanIds, loadPlanRecord } from '../lifecycle/backup';
 import { formatUndo } from '../lifecycle/format';
-import { undoPlan } from '../lifecycle/undo';
+import { agentPlanRefusal, undoPlan } from '../lifecycle/undo';
 
 export const meta: CommandMeta = {
   name: 'undo',
@@ -33,6 +35,11 @@ export async function main(argv: string[]): Promise<number> {
       return 1;
     }
     planId = latest.planId;
+  }
+  const agent = agentPlanRefusal(planId);
+  if (agent) {
+    process.stderr.write(`error: ${agent}\n`);
+    return 1;
   }
   const rec = loadPlanRecord(planId);
   if (!rec) {

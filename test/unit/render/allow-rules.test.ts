@@ -12,7 +12,8 @@ import { allRepoFacts, verificationArgv, TASK_TIME_HARNESS, type RepoFacts } fro
 import { permissionOptions } from '../../../src/render/permissions';
 import { context } from './helpers';
 import { buildPermissions } from '../../../src/guard/permissions';
-import { HARNESS_ADMIN_FLAGS, HARNESS_ADMIN_SECOND, HARNESS_ADMIN_SUBS } from '../../../src/guard/rails';
+import { HARNESS_ADMIN_FLAGS, HARNESS_ADMIN_SECOND, HARNESS_ADMIN_SUBS, JIRA_WRITE_SECOND, jiraWriteSends } from '../../../src/guard/rails';
+import { evaluate } from '../../../src/guard';
 
 const ROOT = path.resolve(__dirname, '..', '..', '..', '..');
 const CLI = '/opt/harness/dist/src/cli.js';
@@ -37,6 +38,19 @@ function claudeAllows(allow: string[], cmd: string): boolean {
   });
 }
 
+/** The Jira write verb of a command (`harness jira create ...`), if any: these are governed by the hook (preview: allow; send: ask), not by an allow rule. */
+function jiraWriteVerb(cmd: string): string | null {
+  const pos = cmd.split(/\s+/).slice(1).filter((w) => !w.startsWith('-'));
+  if (pos[0] !== 'jira') return null;
+  return pos.slice(1).find((w) => JIRA_WRITE_SECOND.has(w)) ?? null;
+}
+/** A Jira write in the form that sends: the agent runs it and the user approves it at the prompt. */
+function asksUser(cmd: string): boolean {
+  const verb = jiraWriteVerb(cmd);
+  return !!verb && jiraWriteSends(verb, cmd.split(/\s+/).slice(1));
+}
+const GUARD_BASE = { agent: 'claude' as const, setting: 'team' as const, env: {}, config: { db: { allowlist: [] }, mcp: { allowedServers: {} } }, protectedRoots: ['/home/u/.harness'] };
+
 function isAdmin(cmd: string): boolean {
   const words = cmd.split(/\s+/).slice(1);
   const pos = words.filter((w) => !w.startsWith('-'));
@@ -58,9 +72,44 @@ function skillCommands(skill: string): string[] {
   return [...out];
 }
 
+/** The task-time commands pinned here, one group per area (each workstream adds to its own group). */
+const PINNED_TASK_TIME = [
+  // Core
+  'harness land',
+  'harness run check-stop',
+  'harness learn prove',
+  'harness learn stats',
+  'harness learn --scan',
+  'harness status',
+  'harness judgment submit',
+  'harness verify',
+  'harness db candidates',
+  // Jira
+  'harness jira draft',
+  'harness jira fetch',
+  'harness jira practice',
+  'harness jira map',
+  'harness jira digest',
+  'harness jira import-understanding',
+  'harness jira show',
+  'harness jira epic',
+  // Standards
+  'harness discover --judgment',
+  'harness discover --import-judgment',
+  'harness assess --judgment',
+  'harness assess --import-judgment',
+  'harness understand',
+  // Learn
+  'harness learn cycle',
+  'harness learn retro',
+  'harness learn gc',
+  'harness learn digest',
+  'harness reviews fetch',
+];
+
 test('verificationArgv lists the task-time commands the skills and the runner name', () => {
   const v = verificationArgv(facts()).map((w) => w.join(' '));
-  for (const c of ['harness land', 'harness run check-stop', 'harness learn prove', 'harness learn stats', 'harness learn --scan', 'harness status', 'harness judgment submit', 'harness verify', 'harness db candidates']) {
+  for (const c of PINNED_TASK_TIME) {
     assert.ok(v.includes(c), `missing ${c}`);
   }
   // a prefix covers every longer command: verify env|map are covered by `harness verify`
@@ -104,19 +153,37 @@ test('team setting: every harness command is also allowed as node "<cli.js>" (qu
   assert.ok(!personal.claude.allow.some((r) => r.includes('cli.js')));
 });
 
-test('every non-admin harness command in the task and learn skills, and judgment submit, is allowed unattended', () => {
+test('every non-admin harness command in the task, learn and jira skills, and judgment submit, is allowed unattended', () => {
   const p = buildPermissions({ setting: 'team', protectedRoots: ['/home/u/.harness'], verificationAllow: verificationArgv(facts(), CLI) });
-  const cmds = [...skillCommands('task'), ...skillCommands('learn'), ...skillCommands('setup').filter((c) => c.startsWith('harness judgment '))];
+  const cmds = [...skillCommands('task'), ...skillCommands('learn'), ...skillCommands('jira'), ...skillCommands('setup').filter((c) => c.startsWith('harness judgment '))];
   assert.ok(cmds.length >= 20, `found ${cmds.length} commands`);
   assert.ok(cmds.includes('harness verify env'), 'the task skill names verify env');
   assert.ok(cmds.some((c) => c.startsWith('harness judgment submit')), 'the setup skill names judgment submit');
   // `harness run` is named only as the user's driver that may have started the session, never run by the agent
-  const missing = cmds.filter((c) => c !== 'harness run' && !isAdmin(c) && !claudeAllows(p.claude.allow, c));
+  const missing = cmds.filter((c) => c !== 'harness run' && !isAdmin(c) && !jiraWriteVerb(c) && !claudeAllows(p.claude.allow, c));
   assert.deepEqual(missing, []);
+  // the Jira writes the jira skill names: never an allow rule; an ask rule on the verb; the hook
+  // allows the preview form and asks for the form that sends
+  const writes = cmds.filter((c) => jiraWriteVerb(c));
+  assert.ok(writes.some((c) => asksUser(c)) && writes.some((c) => !asksUser(c)), `the jira skill names both forms: ${writes.join(' | ')}`);
+  for (const c of writes) {
+    assert.ok(!claudeAllows(p.claude.allow, c), `a Jira write is allowed unattended: ${c}`);
+    assert.ok(p.claude.ask.includes(`Bash(harness jira ${jiraWriteVerb(c)} *)`), `ask rule for ${c}`);
+    const d = evaluate({ ...GUARD_BASE, toolName: 'Bash', toolInput: { command: c } });
+    assert.equal(d.decision, asksUser(c) ? 'ask' : 'allow', `${c} -> ${d.decision}: ${d.reason}`);
+  }
   // and the admin ones are not allowed by any rule
   const admin = cmds.filter((c) => isAdmin(c));
   assert.ok(admin.length >= 2, 'the skills name the admin commands they hand over');
   for (const c of admin) assert.ok(!claudeAllows(p.claude.allow, c), `admin command allowed: ${c}`);
+});
+
+test('the setup skill\'s discovery and assessment lines are the flag-first judgment forms, allowed unattended; a plain discover or assess is not', () => {
+  const p = buildPermissions({ setting: 'team', protectedRoots: ['/home/u/.harness'], verificationAllow: verificationArgv(facts(), CLI) });
+  const cmds = skillCommands('setup').filter((c) => /^harness (discover|assess) /.test(c));
+  assert.ok(cmds.length >= 4, cmds.join('\n'));
+  for (const c of cmds) assert.ok(claudeAllows(p.claude.allow, c), `not allowed: ${c}`);
+  for (const c of ['harness discover', 'harness discover --root /tmp/other', 'harness assess --out /tmp/x', 'harness discover --max-files 1']) assert.ok(!claudeAllows(p.claude.allow, c), `allowed: ${c}`);
 });
 
 test('personal setting: committing on the task branch is allowed unattended (the runner asks for it); the team setting asks', () => {

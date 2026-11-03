@@ -102,3 +102,24 @@ test('config set verify.*: the settings verify names in its messages are settabl
   assert.match(setConfigValue(c, 'verify.portBase', -1) ?? '', /positive whole number/);
   assert.match(setConfigValue(c, 'db.allowlist', []) ?? '', /harness db mark/, 'the allowlist stays out of reach');
 });
+
+test('config set standards.rediscoverEvery and learn.autoApply: settable, validated with the documented messages, and checked inside a whole object', () => {
+  const c = defaultConfig();
+  assert.equal(refusedKeyReason('standards.rediscoverEvery'), null);
+  assert.equal(refusedKeyReason('learn.autoApply'), null);
+  assert.equal(setConfigValue(c, 'standards.rediscoverEvery', parseValue('5')), null);
+  assert.equal(setConfigValue(c, 'learn.autoApply', parseValue('false')), null);
+  assert.deepEqual({ standards: c.standards, learn: c.learn }, { standards: { rediscoverEvery: 5 }, learn: { autoApply: false } });
+  const every = 'standards.rediscoverEvery must be a whole number of tickets, at least 1 (default 1: after every ticket)';
+  for (const v of [0, -2, 2.5, 'ten', '7', null]) assert.equal(setConfigValue(c, 'standards.rediscoverEvery', v), every, JSON.stringify(v));
+  const auto = 'learn.autoApply must be true or false (default true)';
+  for (const v of ['false', 'yes', 0, 1, null]) assert.equal(setConfigValue(c, 'learn.autoApply', v), auto, JSON.stringify(v));
+  // the bare keys take a JSON object, whose known keys are checked the same way
+  assert.equal(setConfigValue(c, 'standards', { rediscoverEvery: 3 }), null);
+  assert.equal(c.standards?.rediscoverEvery, 3);
+  assert.equal(setConfigValue(c, 'standards', { rediscoverEvery: 0 }), every);
+  assert.equal(setConfigValue(c, 'learn', { autoApply: 'no' }), auto);
+  assert.match(setConfigValue(c, 'learn', 'off') ?? '', /learn must be a JSON object/);
+  assert.match(setConfigValue(c, 'standards', [10]) ?? '', /standards must be a JSON object/);
+  assert.deepEqual({ standards: c.standards, learn: c.learn }, { standards: { rediscoverEvery: 3 }, learn: { autoApply: false } }, 'a refused value changes nothing');
+});

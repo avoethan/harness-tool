@@ -5,6 +5,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { scan, proveAndRecord, decide, captureAll, loadDiscoveredLedger } from '../../../src/learn/index';
 import { importLearnJudgment } from '../../../src/learn/judgment';
+import type { ProseApplier } from '../../../src/learn/apply';
 import { listLessons, loadLesson, saveLesson, approvedProse, type LessonRecord } from '../../../src/learn/store';
 import { computeStats } from '../../../src/learn/stats';
 import { gcReport } from '../../../src/learn/gc';
@@ -191,7 +192,7 @@ test('withLearned: promotes a warn record in place, never shadows or touches a s
   assert.equal(withLearned(null, [mk('lint.learned-y')])!.records.length, 1);
 });
 
-test('review: tier 1 approval makes a plan, the line budget refuses, tier 0 waits for its proof, expire and renew', () => {
+test('review: a tier 1 approval is written at once by the applier, the line budget refuses, tier 0 waits for its proof, expire and renew', async () => {
   const h = tempHome('harness-learn-review-');
   try {
     writeEvents(h.harnessHome, [correction(0, 'other', 'a'), correction(1, 'other', 'b'), correction(2, 'scope', 'c'), correction(3, 'scope', 'd'), correction(4, 'style', 'e'), correction(5, 'style', 'f')]);
@@ -213,27 +214,38 @@ test('review: tier 1 approval makes a plan, the line budget refuses, tier 0 wait
     );
     importLearnJudgment(r.bundle!.id, { ast: null, setting: 'team', now: NOW });
     let planned = 0;
-    const ctx = { setting: 'team' as const, agents: ['claude' as const], workspaceRoot: h.workspace, now: NOW, measure: (ls: LessonRecord[]) => [40 + ls.length], plan: () => ({ id: `p-test-${++planned}`, targets: 1 }) };
-    const d1 = decide([{ action: 'approve', id: other.id }, { action: 'approve', id: style.id }], ctx);
+    const seen: Array<{ action: string; lines: string[] }> = [];
+    const apply: ProseApplier = async (req) => {
+      seen.push({ action: req.action, lines: req.prose.map((p) => `${p.id}:${p.reviewBy}`) });
+      return { ok: true, planId: `a-test-${++planned}`, written: 1, notes: [] };
+    };
+    const ctx = { setting: 'team' as const, agents: ['claude' as const], workspaceRoot: h.workspace, now: NOW, measure: (ls: LessonRecord[]) => [40 + ls.length], apply };
+    const d1 = await decide([{ action: 'approve', id: other.id }, { action: 'approve', id: style.id }], ctx);
     assert.equal(d1.decisions[0].ok, true, d1.decisions[0].message);
     assert.equal(d1.decisions[1].ok, false);
     assert.match(d1.decisions[1].message, /prove it first/);
-    assert.deepEqual(d1.plan, { id: 'p-test-1', targets: 1 });
+    assert.equal(d1.decisions[0].plan, 'a-test-1');
+    assert.deepEqual(seen[0], { action: 'add', lines: [`${other.id}:2026-11-01`] }, 'the applier got the intended state: the line with its review date');
     const o = loadLesson(other.id)!;
     assert.equal(o.status, 'approved');
     assert.equal(o.reviewBy, '2026-11-01');
-    assert.equal(o.plan, 'p-test-1');
+    assert.equal(o.plan, 'a-test-1');
     assert.deepEqual(approvedProse(h.harnessHome).map((x) => x.id), [other.id]);
     // the budget: a block that would go over 60 lines is refused, with the trim proposal
-    const over = decide([{ action: 'approve', id: scope.id }], { ...ctx, measure: () => [61] });
+    const over = await decide([{ action: 'approve', id: scope.id }], { ...ctx, measure: () => [61] });
     assert.equal(over.decisions[0].ok, false);
     assert.match(over.decisions[0].message, /61 harness-owned lines.*--expire/);
     assert.equal(loadLesson(scope.id)!.status, 'proposed');
     // renew and expire
-    const rn = decide([{ action: 'renew', id: other.id }], { ...ctx, now: new Date('2026-10-15T00:00:00Z') });
+    const rn = await decide([{ action: 'renew', id: other.id }], { ...ctx, now: new Date('2026-10-15T00:00:00Z') });
     assert.equal(rn.decisions[0].ok, true);
     assert.equal(loadLesson(other.id)!.reviewBy, '2026-12-14');
-    const ex = decide([{ action: 'expire', id: other.id }, { action: 'reject', id: scope.id }, { action: 'approve', id: 'l-nope-000000' }], ctx);
+    // the write is the commit point: an applier that holds the change leaves the record as it was
+    const held = await decide([{ action: 'expire', id: other.id }], { ...ctx, apply: async () => ({ ok: false, held: 'repository is on task/x; applied at the next cycle on main' }) });
+    assert.equal(held.decisions[0].ok, false);
+    assert.match(held.decisions[0].message, /not written yet: repository is on task\/x/);
+    assert.equal(loadLesson(other.id)!.status, 'approved');
+    const ex = await decide([{ action: 'expire', id: other.id }, { action: 'reject', id: scope.id }, { action: 'approve', id: 'l-nope-000000' }], ctx);
     assert.deepEqual(ex.decisions.map((x) => x.ok), [true, true, false]);
     assert.equal(loadLesson(other.id)!.status, 'expired');
     assert.equal(loadLesson(scope.id)!.status, 'rejected');
@@ -245,7 +257,7 @@ test('review: tier 1 approval makes a plan, the line budget refuses, tier 0 wait
   }
 });
 
-test('review: a team-repository change is refused with exit code 4 and routed to the team process', () => {
+test('review: a team-repository change is refused with exit code 4 and routed to the team process', async () => {
   const h = tempHome('harness-learn-team-');
   try {
     const l: LessonRecord = {
@@ -254,7 +266,7 @@ test('review: a team-repository change is refused with exit code 4 and routed to
       proposal: { rung: 'ci', ref: 'ci', why: '', existing: false, source: 'judgment' },
     };
     saveLesson(l);
-    const r = decide([{ action: 'approve', id: l.id }], { setting: 'team', agents: ['devin'], workspaceRoot: h.workspace, now: NOW });
+    const r = await decide([{ action: 'approve', id: l.id }], { setting: 'team', agents: ['devin'], workspaceRoot: h.workspace, now: NOW });
     assert.equal(r.decisions[0].code, 4);
     assert.match(r.decisions[0].message, /propose --for-team/);
   } finally {

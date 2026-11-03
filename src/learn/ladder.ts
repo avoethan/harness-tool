@@ -110,7 +110,7 @@ export function promotedCheck(r: LedgerRecord, spec: CheckSpec): LearnedCheck {
   };
 }
 
-const SUGGESTED: Record<string, EnforcerRung> = { style: 'lint', test: 'test', verify: 'test', scope: 'skill', safety: 'hook', other: 'instruction' };
+const SUGGESTED: Record<string, EnforcerRung> = { style: 'lint', test: 'test', verify: 'test', scope: 'skill', safety: 'hook', other: 'instruction', assumption: 'skill', reopened: 'test' };
 const STEP_RUNG: Record<string, EnforcerRung> = { typecheck: 'types', lint: 'lint', build: 'ci', tests: 'test', acceptance: 'test' };
 
 /** Choose the enforcer for a class (see the header for the rules). */

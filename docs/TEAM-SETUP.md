@@ -91,6 +91,21 @@ agent. Nothing is written inside your repositories; check it if you like:
 cd "<workspace>\<a repository>"; git status
 ```
 
+### The judgment pass (the agent's reading, your terminal)
+
+When you set up from the agent's chat (ask it to set up the harness: the
+`setup` skill), the agent reads twice before the plan, with its own
+judgment: discovery (`harness discover --judgment`: it names conventions the
+code follows that no config states, and each one is counted over the whole
+workspace before it becomes a standard) and the assessment of your agent
+files (contradictions, size, the lines a check can enforce). It answers both
+and imports them. `harness install` then reuses the assessed report while
+your agent files stay as they were: it prints `Assessment: reused ...`, or
+`Assessment: fresh` and why (`--fresh-assess` assesses anew). Starting from
+a terminal alone, `harness install --judgment ...` writes both bundles and
+stops; ask the agent to answer them, then run the same install again
+without `--judgment`. `harness judgment list` shows the open bundles.
+
 ### Optional: read tickets straight from Jira
 
 So that the agent can be given a ticket key instead of pasted text, tell the
@@ -154,8 +169,51 @@ blocks commands that print the whole environment (`env`, `set`,
 `Get-ChildItem env:`). Programs that read their own variable are not affected:
 sqlcmd still reads `SQLCMDPASSWORD`.
 
+Let the agents learn the project. The first time a brief comes from Jira, its
+`Epic:` block says there is no copy of the project yet and names the command;
+the agent runs it itself (you can too):
+
+```powershell
+harness jira fetch --from SHOP-102 --all
+harness jira practice
+harness jira map
+```
+
+`fetch --all` copies every ticket of the project, oldest first, in runs of
+2,000 tickets (it saves its place every few pages; a run that stopped, and
+each run of a bigger project, continues with the command it prints, which the
+agent runs until it says Complete) into `~\.harness\jira\SHOP\`, read-only: summaries and descriptions with
+secret-shaped text redacted, the field catalogue and the field rules (which
+fields each issue type requires, which values they allow). Later runs
+(`--since`, the form the brief prints once a copy exists) copy only what
+changed; the agent analyses every epic whole, in parts of 40 tickets when an
+epic is bigger. Nothing is written to Jira, the copy never enters a repository,
+and the report only counts. `practice` shows how the project fills its fields;
+`map` lists the epics with their tickets. From then on every brief shows the
+ticket's epic and how many of its tickets are done, and says when the copy is
+older than 14 days. To look yourself: `harness jira show SHOP-102` (one ticket
+and its epic) and `harness jira epic SHOP-40` (an epic and its tickets).
+`harness jira fetch --scope mine` copies the tickets assigned to or reported by
+you; `--jql "<a search>"` any search inside the project.
+
+The agents then learn the project with the harness: at the end of a ticket the
+agent runs `harness jira digest`, which hands it one bundle per epic (the
+epic's tickets as data) and asks what the epic is for, where it stands, what is
+done and open, and which decisions the tickets show, every point citing ticket
+keys; `harness jira import-understanding` keeps only the points that cite
+tickets from the copy and refuses instruction-like text. Once every epic is
+understood the same happens for the project as a whole. The first time, the
+agent shows you that project understanding (`harness jira show SHOP`) once;
+nothing else asks you. Correct it, or tell the agents what matters, in your
+notes file `~\.harness\jira\SHOP\understanding\notes.txt`: the agents read it
+before every later analysis and cannot change it. When tickets change, only
+their epics are analysed again. Everything the agents wrote is shown as
+"agent-written from the Jira cache, unverified".
+
 Epics are Jira issues too: `harness intake --jira EPIC-1` reads the epic's own
-summary and description, which is usually too broad for one ticket. To work
+summary and description, which is usually too broad for one ticket
+(`harness jira epic EPIC-1` lists its stories from the copy, and
+`harness jira fetch --scope epic EPIC-1` copies just that epic). To work
 through an epic's stories one at a time, point the saved search at its children
 and use `--jira-next`:
 
@@ -212,7 +270,7 @@ harness config set jira.filter "project = SHOP AND status = 'Ready for dev' ORDE
 harness intake --jira-next
 ```
 
-Writing and updating tickets (you run these; the agent cannot). To change a
+Writing and updating tickets (the agent runs these too; the form that sends asks you at its prompt, see below). To change a
 ticket's title, description or acceptance criteria:
 
 ```powershell
@@ -242,14 +300,48 @@ default); `--key SHOP-102` links it to that ticket. Jira's own text rules
 apply: wiki markup on Data Center and the v2 API, `h2.` headings and `#`
 numbered lists as the harness writes them.
 
-Optional, to write back to Jira (you run these; the agent cannot): after the
-pull request is open, `harness jira comment --dry-run` shows the comment (the
-verification table, the gate verdict and the pull request link), and
-`harness jira comment` posts it to the ticket. `harness jira create --from blocked`
-(or `--from feedback`) prints a draft follow-up ticket and sends nothing until you add
-`--yes`; set the defaults once with `harness config set jira.project SHOP` and
+Ask the agent for a ticket. Say "make a ticket for this" (or "open a
+follow-up", "write that up as a bug"). The agent drafts it in Jira's own markup
+in `~\.harness-inbox\drafts\<name>.ticket.txt`, with the fields filled from the
+current ticket and from how your project fills its fields, checks it against
+your project's fields (names, allowed values, required fields: that is what
+the copy from `harness jira fetch` is for), shows you the ticket as Jira will
+receive it, and then runs:
+
+```powershell
+harness jira create --draft "C:\Users\you\.harness-inbox\drafts\shop-102-followup-1.ticket.txt" --yes
+```
+
+That command asks for your approval in the agent's own prompt (the one it
+shows for any command it may not run on its own). Approve it and the harness
+creates the ticket and prints the key and the link; decline it and nothing is
+sent. The key is recorded beside the draft (`.ticket.created.json`), and the
+same draft file is never sent twice, even after an edit; for another ticket,
+ask the agent for a new draft (it takes the next free name). To give defaults
+the agent should always use, write lines such as `Default Priority: High` in
+your notes file (`~\.harness\jira\SHOP\understanding\notes.txt`).
+
+The same prompt covers the other two writes: after the pull request is open
+and you gave the agent its address, `harness jira comment --pr <url>` posts
+the verification table, the gate verdict and the pull request link to the
+ticket (`--dry-run` only shows it); `harness jira update SHOP-102 ... --yes`
+changes a ticket's title, description or acceptance criteria;
+`harness jira create --from blocked` (or `--from feedback`) sends follow-up
+tickets with `--yes`. Set the defaults once with
+`harness config set jira.project SHOP` and
 `harness config set jira.followupType Task`. The Jira account behind the token
 needs permission to comment and to create issues in that project.
+
+Confirm once that your agent shows the prompt: self-check step 17 (Devin) or
+11 (Codex) runs `echo harness-pre-ask-probe` through the self-check's probe
+hooks and expects an approval prompt. The probe hooks must be in place: run
+step 3 first (`harness selfcheck probe-files --agent devin`, or `--agent
+codex`), then the step, then `harness selfcheck probe-files --agent devin
+--remove`. If no prompt appears, run `harness config set jira.agentWrites
+user`: the three writes are then yours alone, in a terminal, as in 0.13, and
+the agent hands you the command instead. (The preview forms of the writes,
+without `--yes`, are stated as allowed to the agent; on an agent that ignores
+that, its own rule may still ask once more.)
 
 ### Mark the test database (if you skipped it, or have another)
 
@@ -329,6 +421,14 @@ How it signs in to SQL Server:
 `harness config set` works only in a terminal you type into; agents cannot
 run it.
 
+### Re-run the setup later
+
+Ask the agent to set the harness up again (the `setup` skill): it repeats
+both judgment passes and shows a plan that holds only the differences. Then
+run `harness install` with the same flags as before, or
+`harness self-update --yes` when only the harness version changed.
+`harness changes` shows what moved.
+
 ## 3. Turn the hooks on in each agent
 
 The harness works through hooks (they block unsafe commands and refuse "done"
@@ -374,8 +474,8 @@ Then the step-by-step self-check pages. They confirm, on your machine, the
 agent behaviours the harness relies on (each step says what to do, what to
 expect, and the command that records your result):
 
-- Devin desktop: `<harness>\selfcheck\devin-desktop.md` (16 steps, about 20 minutes)
-- Codex: `<harness>\selfcheck\codex.md` (10 steps, about 15 minutes)
+- Devin desktop: `<harness>\selfcheck\devin-desktop.md` (17 steps, about 20 minutes)
+- Codex: `<harness>\selfcheck\codex.md` (11 steps, about 15 minutes)
 
 Record each step as you go, for example:
 
@@ -424,6 +524,22 @@ answer):
 6. **Write-up.** The gate writes the text for your pull request itself and
    prints its path on the last line (`Write-up: <path>`); the agent reads it
    back to you. `harness writeup` rebuilds it on request.
+7. **Learn and refresh.** At the end of the ticket the agent runs the
+   end-of-ticket cycle. After every ticket that passed the gate
+   (`standards.rediscoverEvery`, default 1; set it higher to read less often)
+   it reads the standards again with its judgment (`harness discover
+   --judgment`) and imports the answer; the ledger keeps where each standard
+   came from. The files of every repository are scanned each time, so no
+   standard rests on a partial count, while a repository whose code did not
+   change since the last reading reuses its slow tool results (its own
+   eslint and tsc, dependency-cruiser, knip, the git log); the ticket's own
+   repositories are the ones read anew. When it meets a folder it does
+   not know it runs `harness understand area <repo> <folder>`, answers with
+   cited points, and the harness checks every citation against the files,
+   stores the note under `~\.harness\understanding`, and loads it around
+   those files (Devin and Claude as rule files, Codex through the edit hook).
+   Notes expire after 90 days; `harness understand list --due` shows the due
+   ones. Nothing is written inside your repositories.
 
 A task run with the harness costs about 2× the agent money of a plain run,
 because of the extra turns for intake, the tests phase, the live check and the
@@ -455,6 +571,47 @@ were. `harness intake show` and the gate print only how many were left out;
   change until you run `harness task snapshot`.
 - Commit nothing of yours on the task branch: a recorded file that is
   committed is part of the change again.
+
+### The learning loop runs itself
+
+At the end of every ticket the agent runs `harness learn cycle` (twice at
+most). It turns mistakes that came back (your corrections, gate failures,
+broken landings) into lessons and lands what it can without asking you:
+
+- **Proven checks** land at once: a rule that fails on the original mistake
+  goes into the harness's private ledger, and the gate and the edit hook run
+  it from then on.
+- **Prose** (one line in the always-on file, or a note in the task skill's
+  `references/lessons.md`) lands after a second agent reviewed it, each as
+  its own reversible change, labelled with who reviewed it (`reviewed cold`,
+  `reviewed by a subagent`, `reviewed in the same session`, `reviewer
+  session unknown`). A line expires on its review date (60 days for a line,
+  90 for skill text) unless you renew it.
+- **Never**: hooks, permission rules, rails, `config.json`, or anything in a
+  team repository. The agent applier refuses such a change whole.
+
+What you read: the weekly digest. `harness status` says when one is ready;
+run `harness learn digest --mark-read` in your terminal (only that flag
+marks it read; an agent's run never does). It lists
+what landed, where, how it was proven or reviewed, what expires soon, the
+checks that never fire, and what waits for you. What stays yours, in your
+terminal: `harness learn review --approve <id>` (an item a review held, or
+a tier-2 one), `--reject <id>`, `--revert <id>` (takes one item out; it is
+not proposed again), `--renew <id>` and `--expire <id>`. `harness changes`
+lists every agent-authored item in effect. To go back to approving every
+line yourself: `harness config set learn.autoApply false`.
+
+Three things count as mistakes besides your corrections in the chat: a
+review comment on the ticket's pull request (tell the agent the address
+when you open it; it runs `harness task link --pr <url> --task <id>`, or
+your `harness jira comment --pr <url>` records it), an answer to an intake
+question that overturns an assumption the agent took unattended
+(`harness intake answer <id> --q <n> --answer "<text>"`), and a ticket
+reopened in Jira. The cycle fetches the comments of linked pull requests
+on github.com, read-only, with your GitHub token (`GITHUB_TOKEN`, `GH_TOKEN`
+or `gh auth login`); without one it says so and carries on. Pull requests on
+another host (GitHub Enterprise) are not read: the cycle says so in one line. None of this writes
+to GitHub or Jira.
 
 ## 6. What the write-up looks like
 
@@ -513,6 +670,11 @@ harness changes record              # make now the starting point (you run it; a
   of each text file up to 1 MB under `~\.harness\agentfiles`, outside every
   repository.
 
+The area notes agents wrote show there too
+(`~\.claude\rules\<repo>--area--<area>.md`, `~\.devin\rules\...`), each with
+the reason `area note for <repo>/<folder>` and the judgment bundle it came
+from.
+
 Files inside a git repository also show in `git status` and `git diff`.
 Your workspace `AGENTS.md` and `.devin` folder are not in git, so
 `harness changes` is how you see those.
@@ -527,6 +689,15 @@ harness uninstall        # removes everything the harness added, for every insta
 
 Your own entries in agent settings files are never removed; backups stay
 under `~/.harness\backups` until you delete them.
+
+The learning loop applies each lesson and area note as its own small plan
+(`a-...`), so the last apply may be an agent's. `harness undo` refuses an
+agent plan: restoring its files would leave the item in effect, and the
+next self-update would write it back. It prints the command that works
+instead: to take one learned line, note or check out, use
+`harness learn review --revert <id>` (the digest and `harness changes`
+print the command for each item); to undo an install, name it with
+`harness undo --plan <id>`.
 
 ## 8. What to send back
 

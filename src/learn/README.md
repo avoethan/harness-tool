@@ -2,17 +2,21 @@
 
 A lesson is done when something fails without it. The loop turns mistakes
 that come back into enforcers, proves each enforcer on the original mistake,
-and asks the user only for what changes the agents' context. The loop itself
-is a bet (DESIGN 2.9); the instrumentation measures it with
+has a second agent review what cannot be proven (prose), applies each item as
+its own reversible plan, and leaves the user one weekly page to read. The
+loop itself is a bet (DESIGN 2.9); the instrumentation measures it with
 `repeat_corrections`.
 
 ## Commands
 
 ```
+harness learn cycle [--task <id>] [--repo <path>] [--since <date>] [--json]
+harness learn retro [--since <date|Nd>] [--json]
 harness learn --scan [--since <date>] [--token-cap <n>] [--json]
 harness learn --import-judgment <id> [--json]
 harness learn prove <lesson> [--fixture <file>] [--repo <path>] [--json]
-harness learn review [--approve <id>]... [--reject <id>]... [--expire <id>]... [--renew <id>]... [--json]
+harness learn review [--approve <id>]... [--reject <id>]... [--expire <id>]... [--renew <id>]... [--revert <id>]... [--json]
+harness learn digest [--since <7d|date>] [--mark-read] [--json]
 harness learn gc [--json]
 harness learn stats [--json]
 harness learn list [--json]
@@ -20,23 +24,151 @@ harness learn show <lesson>
 ```
 
 `scan` and `import-judgment` are also accepted as the first word
-(`harness learn scan`). `review` is the user's: the guard blocks
-`harness learn review` (and any `--approve`/`--reject`) from agent tool calls,
-and the `learn` skill hands the command over.
+(`harness learn scan`). `cycle`, `retro`, `--scan`, `--import-judgment`,
+`prove`, `gc`, `stats` and `digest` are allowed to agents; `review` is the user's: the
+guard blocks `harness learn review` (and any `--approve`/`--reject`/
+`--revert`) from agent tool calls, and the `learn` skill hands the command
+over.
 
 | Exit | Meaning |
 |---|---|
 | 0 | ok (prove: proven) |
-| 1 | prove: not proven; review: a decision was refused (budget, not proven, not pending); import: every item rejected or the file is unusable |
-| 2 | usage |
-| 4 | review: refused by a rail (a change in a team repository) |
+| 1 | prove: not proven; review: a decision was refused or held (budget, not proven, not pending, a branch); import: every item rejected or the file is unusable; cycle: an import error or a refused item |
+| 2 | usage (cycle: an unknown `--task`) |
+| 4 | review: refused by a rail (a change in a team repository); cycle or review: the applier refused a plan by a rail (must not happen) |
+
+## The cycle (`cycle.ts`)
+
+`harness learn cycle` is the end-of-ticket loop the task skill runs (step 7),
+at most twice per ticket:
+
+1. import every submitted learn and review answer (`listBundles`); the import
+   of a learn answer writes the review bundle for the prose it proposed, the
+   import of a review applies what it accepted (C-5); every import is stamped
+   with `markImported` (with the error when the whole result was refused);
+2. scan (the final round writes no judgment bundle: `noBundle`);
+3. prove every proposed code enforcer once per proposal; a proven tier-0
+   check is installed;
+4. apply reviewed tier-1 prose (`apply.ts`), then expire prose past its review
+   date and area notes that expired (src/understanding);
+5. write one review bundle for the prose that needs one (not in the final
+   round: it is listed as deferred);
+6. print what landed, expired or is held, the bundles waiting for an answer
+   (every kind), what waits for the user, and what is due (rediscovery, area
+   notes, the weekly digest).
+
+Rounds are counted per ticket (`--task`, which must name a brief; else the
+repository's current task; else the newest brief, Jira or pasted; else one
+count per day) in `~/.harness/learn/cycle.json`; round 2 and later are final, and so is
+any run after 6 cycles in the past hour, whatever ticket it names. A final
+run still imports, proves, applies and expires.
+
+## Signals (`signals.ts`)
+
+The pull request a ticket became is recorded beside its run
+(`~/.harness/runs/<repo>/<task>/pr.json`): by `harness pr open`, by
+`harness task link --pr <url>` (the agent, when the user gives it the
+address), or by `harness jira comment --pr <url>`. Each cycle fetches the
+review comments of the GitHub repositories those addresses name (read-only,
+`harness reviews fetch`'s reader; no token is one line) and records the
+comments on a linked pull request as corrections, keyed by host, owner,
+repository and number, each once (`~/.harness/learn/review-signals.json`
+holds the comment hashes). Nothing of a comment's text reaches the log. The
+report counts these under `signals`; `repeat_corrections` stays the hook's.
+
+## Retro (`retro.ts`)
+
+`harness learn retro [--since 14d]` writes a bundle (`kind: retro`,
+`rt<date>-<hex>`) of the tickets that reached the gate in the window: gate
+attempts and verdict, rail denials, landing, pull request, corrections by
+class, signals by source, minutes (never a title), the period's learning
+numbers, the lessons waiting for an enforcer with no proposal, every class
+seen, and what landed. The agent names at most 10 lessons, each by a lesson
+of the bundle or a class of it (a class becomes its lesson then, or reuses
+the pending lesson of that class; a class whose lesson was decided is
+refused), and the learn import's rules apply (`importItems`). One retro at a
+time and at most one a week; the cycle says "Retro due" when 3 tickets
+reached the gate in 14 days and none ran this week.
+
+## The second-agent review (`review.ts`)
+
+A proposed instruction line or skill text is read by another session or a
+subagent in a review bundle (`kind: review`, `~/.harness/judgment/rv<date>-<hex>/`):
+the proposal, the approved lines of the same destination (`neighbours`), the
+budgets, and four questions (contradiction, specificity, enforceability,
+scope) plus a verdict. The bundle records the hash of what it asks about
+(`review.of`); the import records a verdict only while the lesson is still
+proposed with that text, a replaced proposal clears the review, and a review
+bundle is answered once (an item without a usable answer is asked again).
+`accept` needs all four checks; it applies at once. `revise` sends the
+lesson back to the author once (the proposal is cleared and the next learn
+bundle carries `lastReview`, rungs limited to the same rung); a second
+`revise`, or a `reject`, holds it for the user (`heldReason`). The label
+compares the submit records of the author's and the reviewer's answers
+(`~/.harness/state/submits/`): `reviewed cold` (another session),
+`reviewed by a subagent` (same session, another transcript or agent id),
+`reviewed in the same session`, `reviewer session unknown`. It never blocks.
+
+## Applying (`apply.ts`)
+
+Prose reaches the agents' files only through the agent applier
+(src/lifecycle/agent-apply.ts): one `a-` plan per item, roles `always-on`
+(instruction lines) or `skill-ref` (skill text), rendered with and without
+the item, refused whole for any other file, and while the integrity check
+fails. The write is the commit point: the cycle's apply, its expiry, and the
+user's approve, renew, expire and revert render the intended state first and
+change the lesson only once the applier wrote it; otherwise the lesson keeps
+its status, carries `heldReason`, and the next cycle retries. Before the
+cycle applies reviewed prose it checks again: tier 1, the import's text
+rules, tombstones, duplicates (the same normalised words as prose in effect,
+or both six words or more sharing 80% of their word sets; the import refuses
+them too, and the learn bundle lists the prose in effect as `existing`), and
+the budgets (60 harness-owned always-on lines, 10
+learned lines, 8 skill-text notes and 4096 bytes of `references/lessons.md`).
+`learn.autoApply false` holds every item for the user. Learned checks are
+never rendered: they are live at the gate and the edit hook once installed.
+
+Every change is journalled in `~/.harness/learn/applied/<id>.json` (`add`,
+`expire`, `renew`, `revert`; what, the plan, the proof or review label, the
+provenance: bundle, item, session, review bundle). `--revert <id>` (a lesson
+id, a learned check's id or a journal id) takes the item out and records a
+tombstone (`~/.harness/learn/tombstones.json`, the hash of the normalised
+text or the rule, and for prose the normalised text); `--reject` and a
+check's `--expire` record one too. A new proposal with a tombstoned text or
+rule, or a line that repeats a tombstoned one by the duplicate rule, is
+refused at import and held at apply, and `learn prove` neither proves a
+lesson the user took back (reverted, rejected, expired) nor installs a check
+whose rule is tombstoned (it waits for the user). Only the user's `--approve <id>` of the lesson taken back brings it
+back and clears the tombstone (expired prose: `--renew`). A learned check id
+belongs to one lesson: an answer naming an id another lesson holds (its
+installed check, its proposal, or a promoted lesson's waiting code answer)
+is refused, and so is the user's bring-back of a lesson whose id another
+lesson took meanwhile. Of two older records naming one id only the earlier
+claim lands; the later one waits with the reject or revert that frees it,
+and a promotion whose code answer names a taken id keeps its prose and asks
+the judgment pass again. `harness changes` lists the items in effect.
+
+## The weekly digest (`digest.ts`)
+
+`harness learn digest` prints and writes `~/.harness/learn/digest-<date>.txt`
+(redacted): what was applied or taken out since the last read (or 7 days),
+with the label, provenance and the revert command; prose expiring within 14
+days with the renew command; learned checks that never fired in 182 days;
+what waits for the user; bundles waiting for an agent. Only `--mark-read`,
+typed by the user in their own terminal, marks it read
+(`~/.harness/learn/digest-state.json`): the guard denies the flag to agents,
+and the command refuses it without a terminal or in an agent's shell. Any
+other run (an agent's, with or without a pseudo-terminal) prints the page
+and leaves the clock, so `harness status` and the session start keep saying
+it is ready until the user read it (ready = something to read and no read in
+7 days).
 
 ## Capture (free, hook-only)
 
 `harness learn` reads `~/.harness/logs/events.jsonl` and nothing else: no
 prompt text, no transcripts (there are none in the log). Only whitelisted
 fields of each line are copied (`ts`, `event`, `sessionId`, `repo`, `task`,
-`agent`, `class`, `ids.{step,kind,rules,rail,mode,ci,outcome,ticket,verdict}`),
+`agent`, `class`, `ids.{step,kind,rules,rail,mode,ci,outcome,ticket,verdict,pr,source}`),
 so even a hand-edited line cannot bring text into a lesson.
 
 | Event | Written by | Class key |
@@ -47,6 +179,9 @@ so even a hand-edited line cannot bring text into a lesson.
 | `land.post_landing_red` | `harness land` | `land:post-landing-red` |
 | `land.reverted` | `harness land` | a follow-up of an earlier red landing of the same task, else `land:reverted` |
 | `guard.deny` | the PreToolUse guard | not a class; marks its session, so a class with an occurrence in it touched a rail |
+| `correction` with `ids.source: review` | `harness learn cycle` (`signals.ts`): a review comment on a pull request a ticket's `pr.json` names (however long before the link it was written; the hash keeps each one once) that one of the hook's class rules matches (never `other`; approvals and short notes skipped), once each | `correction:<class>`; tied to the ticket by `ids.ticket` (no top-level `task`, so a late comment does not stretch the ticket's wall time) |
+| `correction` with `ids.source: intake` | `harness intake answer` on a question the unattended intake answered, with another answer than the recommended one | `correction:assumption` (suggested rung: skill) |
+| `correction` with `ids.source: jira` | `harness jira fetch` (a ticket the harness worked was reopened) | `correction:reopened` (suggested rung: test) |
 
 Counting rules (chosen; the signal that would move them is the repeat rate
 per class):
@@ -74,7 +209,10 @@ event, `followUps`, `repos`, `touchedRail`, `proposal` (the enforcer plan),
 merged or deleted (R-32); gc only lists.
 
 Status: `captured` -> `proposed` -> `proven` -> `approved`, or `rejected`,
-`expired`.
+`expired`, `reverted`. Held is not a status: `heldReason` on a proposed or
+approved lesson. Also kept: `origin` (the judgment bundle, item and session
+of the current proposal), `review` (the second-agent review bound to it),
+`revisions`, `applied` (journal ids).
 
 ## The enforcer ladder (`ladder.ts`)
 
@@ -129,7 +267,7 @@ constraint.
 | ESLint rule | the repository's own ESLint (`--format json --stdin --stdin-filename`) reports the rule on the invalid samples only | `--fixture` or the judgment's samples; `--repo <path>` names the repository |
 | regression test | red on the commit before the fix (the test files from the fix laid over it in a temporary `git worktree`), green on the fix; the repository's `test` script at the fix commit, the test files as arguments; nothing installed, `node_modules` linked | the two commits |
 | gate step, or a check without a runnable sample | the class's `gate.fail` events: the step or rule failed on the original mistake when it happened (cited by event id) | the log |
-| skill text, instruction line | unprovable by the harness (it would need agent runs with and without the text); the lesson stays proposed with that reason and the review shows it | - |
+| skill text, instruction line | unprovable by the harness (it would need agent runs with and without the text); the cycle never proves it: a second agent reviews it instead, and the label travels with it | - |
 
 The proof records `result`, `method`, `detail`, `fixtureSource` and counts.
 A proof that fails keeps the lesson `proposed` with the reason.
@@ -137,30 +275,29 @@ A proof that fails keeps the lesson `proposed` with the reason.
 ## Approval tiers (`tiers.ts`)
 
 - **Tier 0**, automatic and logged: a proven lesson whose enforcer is a check
-  in the private harness folder, or an enforcer that already exists. `prove`
-  approves it at once: a learned check is written to
+  in the private harness folder, or an enforcer that already exists. The
+  proof approves it at once: a learned check is written to
   `~/.harness/ledger/checks/learned/<id>.json` (+ `<id>.yml` for ast-grep,
   with the statement as the message and the fix as the note) and its record
-  to `~/.harness/ledger/learned.json`. Nothing in any agent configuration
-  changes and nothing is re-signed.
-- **Tier 1**, the user's batched review: skill text and instruction lines
-  (and, personal setting only, test or CI changes in the repository, which the
-  judgment pass cannot produce today). `review --approve` records the decision
-  (`reviewBy` 60 days for an always-loaded line, 90 for skill text) and builds
-  a plan through `harness propose` (the renderer reads approved prose lessons:
-  instruction lines go into the always-on file's Never list with their review
-  date, skill text into the task skill's `references/lessons.md`); it prints
-  `harness apply --plan <id>`.
+  to `~/.harness/ledger/learned.json`, and the change is journalled. Nothing
+  in any agent configuration changes.
+- **Tier 1**: skill text and instruction lines land after a second-agent
+  review, applied by the cycle (`reviewBy` 60 days for an always-loaded line,
+  90 for skill text, set when it lands); the user may approve one in
+  `harness learn review` (labelled `reviewed by the user`), which writes it at
+  once. Test or CI changes in the personal repository are approved by the
+  user and write nothing (the change is in the repository already).
 - **Tier 2**, never automatic: rails, hooks and permissions, type changes.
   An explicit approval is recorded, and the harness writes nothing for it.
   Anything in a team repository is refused (exit 4) and routed to the team's
   own process (`harness propose --for-team <repo>`).
 
-**Line budget.** An instruction line is refused when the rendered always-on
-block (every always-on file of the configured setting and agents) would be
-over 60 harness-owned lines, or when learned lines would exceed 10 (chosen,
-no evidence; R-22 found 0-50 rules stable); the refusal names the oldest
-learned lines to expire first.
+**Budgets.** An instruction line is held when the rendered always-on block
+(every always-on file of the configured setting and agents) would be over 60
+harness-owned lines, or when learned lines would exceed 10; skill text when
+it would make more than 8 notes or 4096 bytes in `references/lessons.md`
+(chosen, no evidence; R-22 found 0-50 rules stable). The hold names the
+oldest lessons to expire first.
 
 ## How learned checks reach the gate (`learned.ts`)
 
@@ -177,13 +314,17 @@ a stamp of the learned files.
 ## Rot control (`gc.ts`)
 
 `harness learn gc` lists, it never deletes or rewrites: approved prose past
-its review date (renew or expire with `harness learn review --renew|--expire
-<id>`, the user's); approved prose whose class came back 2+ times after it
-landed (marked `promote`; the next scan asks the judgment pass for a rule or
-a regression test, which replaces the prose once proven); approved code
-checks that never fired in 182 days (review them); the learned-line count
-against the cap. It also updates each enforcer's fire count (gate failures of
-its class since it landed).
+its review date (the next cycle takes it out; the user renews it with
+`harness learn review --renew <id>`); approved prose whose class came back
+2+ times after it landed (marked `promote`; the next scan asks the judgment
+pass for a rule or a regression test; the answer waits beside the prose as
+`replacement`, the prose staying in effect, until the cycle proved it, took
+the prose out through the applier (journalled as an expiry) and landed the
+code);
+approved code checks that never fired in 182 days (the digest lists them as
+candidates to retire); the learned-line count against the cap. It also
+updates each enforcer's fire count (gate failures of its class since it
+landed).
 
 ## Metrics (`stats.ts`)
 
@@ -196,17 +337,26 @@ log on every run, so a new event counts without a re-scan.
 ## Files
 
 ```
-~/.harness/logs/events.jsonl                     input (never written by learn, except its own learn.* events)
+~/.harness/logs/events.jsonl                     input (learn writes only its own learn.* events and, once each, the review-comment corrections)
 ~/.harness/lessons/<id>.json                     lesson records
-~/.harness/judgment/lj<date>-<hex>/              bundle.json, prompt.md, result.json (the agent's answer, saved by `harness judgment submit`)
+~/.harness/judgment/lj<date>-<hex>/              bundle.json, prompt.md, result.json (the agent's answer, saved by `harness judgment submit`), status.json
+~/.harness/judgment/rv<date>-<hex>/              review bundles (answered.json once imported)
 ~/.harness/ledger/learned.json                   {version: 1, records: LearnedRecord[]}
 ~/.harness/ledger/checks/learned/<id>.json|.yml  learned check specs
-~/.harness/plans/<planId>.json                   the plan a tier-1 approval builds (harness propose)
+~/.harness/learn/cycle.json                      the cycle's rounds per ticket and its last 50 runs (counts)
+~/.harness/learn/review-signals.json             hashes of the review comments already recorded as corrections
+~/.harness/judgment/rt<date>-<hex>/              retro bundles
+~/.harness/learn/applied/<id>.json               the journal of applied changes
+~/.harness/learn/tombstones.json                 what the user took back
+~/.harness/learn/digest-<date>.txt               the weekly digest; digest-state.json: when it was last read
+~/.harness/plans/a-<stamp>.json                  one agent plan per applied item (backups and records as harness apply)
+~/.harness/state/submits/<bundle>.json           who submitted each answer (written by the PreToolUse hook)
 ```
 
 Instrumentation (names, ids, counts): `learn.scan`, `learn.prove`,
 `learn.approve`, `learn.reject`, `learn.expire`, `learn.import-judgment`,
-`learn.gc`, `learn.stats`. These are never read back as mistakes.
+`learn.cycle`, `learn.apply`, `learn.revert`, `learn.retro`, `learn.digest`, `learn.gc`,
+`learn.stats`. These are never read back as mistakes.
 
 ## A recorded run
 
@@ -227,8 +377,12 @@ landed. Wall time 1.2 s.
   the judgment pass to name what it was about; the agent has to work from
   file paths and counts, or from the code it can read.
 - The gate's evidence for a task is replaced by its next run, so the file
-  paths in a bundle are often gone by the weekly scan.
-- Prose (skill text, instruction lines) is not proven; the review shows that.
+  paths in a bundle are often gone by the end-of-ticket cycle.
+- Prose (skill text, instruction lines) is not proven; a second agent reviews
+  it and the label says who, but the review is not a boundary (SAFETY.md).
+- An agent-applied item waits while the files it would change have other
+  pending changes (a new ledger or inventory): `harness self-update` (the
+  user's) brings them in, then the next cycle applies the item.
 - The PostToolUse hook loads the merged ledger, but whether its ledger
   checks run at edit time depends on the hook's runner interface (see the
   hooks README); the gate's standards step does run learned checks.

@@ -35,7 +35,7 @@ test('the npm package holds the runtime and the docs, and no tests, fixtures or 
   const sources = files.filter((f) => f.endsWith('.ts') || (f.startsWith('src/') && !f.endsWith('/README.md')) || f.includes('node_modules/'));
   assert.deepEqual(sources, [], 'no TypeScript sources or node_modules (the component READMEs under src/ are docs)');
   assert.ok(files.includes('src/gate/README.md'), 'the component READMEs the README links are published');
-  for (const need of ['bin/harness', 'bin/harness.cmd', 'dist/src/cli.js', 'dist/src/hook.js', 'templates/skills/task/SKILL.md', 'templates/skills/setup/SKILL.md', 'templates/skills/learn/SKILL.md', 'selfcheck/devin-desktop.md', 'selfcheck/codex.md', 'docs/COMMANDS.md', 'README.md', 'LICENSE', 'package.json']) {
+  for (const need of ['bin/harness', 'bin/harness.cmd', 'dist/src/cli.js', 'dist/src/hook.js', 'templates/skills/task/SKILL.md', 'templates/skills/setup/SKILL.md', 'templates/skills/learn/SKILL.md', 'templates/skills/jira/SKILL.md', 'selfcheck/devin-desktop.md', 'selfcheck/codex.md', 'docs/COMMANDS.md', 'README.md', 'LICENSE', 'package.json']) {
     assert.ok(files.includes(need), `${need} is published`);
   }
   assert.ok(files.some((f) => f.startsWith('probes/__tests__/')), 'the probe library keeps its own cases (harness discover --self-test runs them)');

@@ -8,19 +8,24 @@
  * command is a git add/commit, to stay well under 2 s).
  *
  * Instrumentation carries the rail name and counts only, never command text.
+ *
+ * An allowed `harness judgment submit <id>` also records who submitted the
+ * bundle (session, agent, tool, transcript path, subagent id) for the review
+ * labels of D3 (src/judgment/submits.ts); the record never decides anything.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { HookInput, HookResult, Manifest } from '../types';
 import type { HookContext } from '../hook';
-import { resolveConfig } from '../lib/config';
+import { loadConfig, resolveConfig } from '../lib/config';
 import { readJsonOr } from '../lib/fsx';
 import { isTracked, nearestRepoRoot, rawGit, stagedFiles } from '../lib/git';
 import { instrument } from '../lib/log';
 import { agentHome, harnessHome, manifestPath, packageRoot, sharedSkillsHome, subPath, userHome } from '../lib/paths';
 import { getPhase } from '../lib/session';
 import { phaseForRepo } from '../intake/phase';
-import { evaluate, type GuardDecision, type GuardInput } from '../guard';
+import { argvToCommand, evaluate, type GuardDecision, type GuardInput } from '../guard';
+import { recordSubmit, submittedBundleId } from '../judgment/submits';
 
 /** Absolute roots the agent must never write. The package root is dropped when the task repo is the harness checkout itself. */
 export function protectedRootsFor(repoRoot: string | null): string[] {
@@ -91,7 +96,9 @@ export function buildGuardInput(input: HookInput, ctx: HookContext): GuardInput 
     toolName: String(input.tool_name ?? ''),
     toolInput: input.tool_input,
     env: process.env,
-    config: { db: resolved.config.db, mcp: resolved.config.mcp },
+    // jira.agentWrites is read from the machine config only: a repository's .harness/config.json (which a
+    // pull request could change) never widens who may send a Jira write.
+    config: { db: resolved.config.db, mcp: resolved.config.mcp, ...(machineAgentWrites() ? { jira: { agentWrites: machineAgentWrites()! } } : {}) },
     protectedRoots: protectedRootsFor(repoRoot),
     repoRoot,
     cwd,
@@ -116,12 +123,53 @@ export async function handle(input: HookInput, ctx: HookContext): Promise<HookRe
     decision = { decision: 'deny', rail: 'internal', reason: `The harness guard failed closed (${(e as Error).message.slice(0, 100)}); run \`harness doctor\`.` };
   }
   instrument({
-    event: decision.decision === 'deny' ? 'guard.deny' : 'guard.allow',
+    event: decision.decision === 'deny' ? 'guard.deny' : decision.decision === 'ask' ? 'guard.ask' : 'guard.allow',
     sessionId: ctx.sessionId,
     agent: ctx.agent,
     ids: { rail: decision.rail, tool: String(input.tool_name ?? '') },
     counts: { ms: Date.now() - started },
   });
   if (decision.decision === 'deny') return { exitCode: 2, stderr: decision.reason };
+  noteSubmit(input, ctx);
+  // `ask`: the agent's own permission prompt puts this one call to the user (the PreToolUse
+  // `permissionDecision: ask` every agent reads in the Claude shape); exit 0 carries the JSON.
+  if (decision.decision === 'ask') return { exitCode: 0, stdout: askOutput(decision.reason) };
+  // an explicit allow (the preview of a Jira write): the agent's own prefix ask rule does not prompt for it
+  if (decision.explicit) return { exitCode: 0, stdout: { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: decision.reason } } };
   return { exitCode: 0 };
+}
+
+function machineAgentWrites(): 'prompt' | 'user' | null {
+  const v = loadConfig()?.jira?.agentWrites;
+  return v === 'user' || v === 'prompt' ? v : null;
+}
+
+/** The PreToolUse JSON that asks the user to approve the call, in the shape Claude, Devin and Codex read. */
+export function askOutput(reason: string): Record<string, unknown> {
+  return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: reason } };
+}
+
+/** The command line of a shell tool call: a `command` string, an argv array (Codex), or `cmd`/`script` (Devin). */
+function commandOf(input: HookInput): string | null {
+  const ti = (input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {}) as Record<string, unknown>;
+  if (typeof ti.command === 'string') return ti.command;
+  return argvToCommand(ti.command) ?? argvToCommand(ti.cmd) ?? (typeof ti.cmd === 'string' ? ti.cmd : typeof ti.script === 'string' ? ti.script : null);
+}
+
+/** D3: after an allowed `harness judgment submit <id>` of an existing bundle, record who submitted it. Never fails the call. */
+export function noteSubmit(input: HookInput, ctx: HookContext): void {
+  try {
+    const cmd = commandOf(input);
+    const id = cmd ? submittedBundleId(cmd) : null;
+    if (!id || !fs.existsSync(path.join(harnessHome(), 'judgment', id, 'bundle.json'))) return;
+    recordSubmit(id, {
+      sessionId: ctx.sessionId,
+      agent: ctx.agent,
+      tool: String(input.tool_name ?? ''),
+      transcriptPath: typeof input.transcript_path === 'string' ? input.transcript_path : undefined,
+      agentId: typeof input.agent_id === 'string' ? input.agent_id : undefined,
+    });
+  } catch {
+    /* the record is evidence for a label; it never breaks the tool call */
+  }
 }

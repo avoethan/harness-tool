@@ -122,6 +122,8 @@ export function runAssess(opts: AssessOptions): AssessResult {
   // 7. classification, 8. report
   const classifications = classifyAll(ctx);
   const report = buildReport(ctx, { classifications, loaded: loaded.loaded, loadDetail: loaded.detail });
+  // what the report was made with, so a judgment stamp can be compared to a fresh report (src/assess/saved.ts)
+  report.includes = [...ctx.includes].sort();
   const markdown = renderMarkdown(report, ctx);
   return { report, markdown, ctx };
 }

@@ -19,6 +19,7 @@ code from a hook.
 | 6 tiers | `tiers.ts`, `prose.ts` | records, findings, conflicts (below) |
 | 7 emit | `emit.ts`, `checks.ts`, `dbcandidates.ts` | `~/.harness/ledger/`: `ledger.json`, `checks/<id>.json` (+ `<id>.yml` for ast-grep), `findings.json`, `db-candidates.json`, `inventory.json`, `discover.md` |
 | 8 judgment | `judgment.ts` | `--judgment` bundle; `--import-judgment <id>` |
+| cache | `repocache.ts` | per repository, steps 2 to 4 are kept under `~/.harness/ledger/cache/<repo>.json` keyed by HEAD, a hash of `git status --porcelain --untracked-files=all`, the root, the exec mode and the harness version (7 days at most); a run reuses them while the repository's git state is unchanged (the user's local notes stay constant, so they do not defeat it) and says so; `--fresh` runs the tools everywhere. Steps 1 and 5 to 7 run every time, so the tiers always come from a whole-workspace count. The re-discovery cadence (`cadence.ts`, `standards.rediscoverEvery`, default 1) asks for a discovery after every ticket that passed the gate; this is what keeps that run short |
 
 ## Tiers and thresholds
 

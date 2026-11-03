@@ -14,8 +14,17 @@
  * harness entry point (`dist/src/hook.js` or `dist/src/cli.js`) and the new
  * fragment does not carry it unchanged. Elements the manifest does not record
  * as harness-added (the user's own entries) are never touched.
+ *
+ * Retired rules: a rule an earlier version rendered and this one no longer
+ * does (0.13 denied all of `harness jira`; 0.14 denies only its write
+ * subcommands and allows the rest, and a deny beats an allow). Only the exact
+ * spellings that version wrote are dropped, and only when the manifest records
+ * them as harness-added. They stay whenever the user's own deny or ask rule
+ * names the same command, in this file (checked here) or anywhere the
+ * assessment found one (`userBacksRetired`, checked by the planner, which says
+ * so on the plan target): dropping them could take away a rule the user wants.
  */
-import type { SettingsEdit } from '../types';
+import type { Manifest, SafetyRule, SettingsEdit } from '../types';
 import { samePath } from './manifest';
 
 /** Same key spelling as apply's diffUnion (a segment with a dot is bracketed); kept here to avoid an import cycle. */
@@ -28,6 +37,30 @@ function joinKey(prefix: string, k: string): string {
 export const HARNESS_ENTRY_RE = /dist[\\/]+src[\\/]+(?:hook|cli)\.js(?![\w.])/;
 
 const J = (v: unknown): string => JSON.stringify(v);
+
+/** The commands of the retired rules: 0.13 denied all of `harness jira`. */
+const RETIRED_COMMANDS = new Set(['harness jira']);
+
+/** The retired rules exactly as the earlier version wrote them (Claude, Devin), as JSON. */
+export const RETIRED_HARNESS_RULES: ReadonlySet<string> = new Set(['Bash(harness jira)', 'Bash(harness jira *)', 'Exec(harness jira)'].map(J));
+
+/**
+ * The command a deny or ask rule names, in any spelling the user may write or
+ * the assessment reports: `Bash(harness jira *)`, `Bash(harness jira:*)`,
+ * `Exec(harness jira)`, Codex `harness jira (forbidden)`; null for another shape.
+ */
+export function ruleCommand(rule: string): string | null {
+  const s = rule.replace(/\s+/g, ' ').trim();
+  const m = /^(?:Bash|Exec) ?\((.*)\)$/.exec(s) ?? /^(.*) \((?:forbidden|prompt)\)$/.exec(s);
+  if (!m) return null;
+  return m[1].replace(/(?::\*| ?\*)$/, '').trim();
+}
+
+/** A rule (the user's or the harness's) that names a retired command. */
+export function namesRetiredCommand(rule: string): boolean {
+  const c = ruleCommand(rule);
+  return c !== null && RETIRED_COMMANDS.has(c);
+}
 
 function isObj(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === 'object' && !Array.isArray(v);
@@ -64,11 +97,14 @@ export interface PruneResult {
   replaced: Array<{ key: string; count: number }>;
 }
 
-/**
- * Drop stale harness-owned elements from the arrays the fragment is about to
- * union into. Returns a new object; `base` is not changed.
- */
-export function pruneStaleOwned(base: Record<string, unknown>, fragment: Record<string, unknown>, owned: Map<string, Set<string>>, prefix = ''): PruneResult {
+/** A rule in this file that names a retired command and that the manifest does not record as harness-added: the user's. */
+function userRetiredRule(v: unknown, owned: Map<string, Set<string>>, key: string): boolean {
+  if (Array.isArray(v)) return v.some((x) => typeof x === 'string' && namesRetiredCommand(x) && !owned.get(key)?.has(J(x)));
+  if (isObj(v)) return Object.entries(v).some(([k, x]) => userRetiredRule(x, owned, joinKey(key, k)));
+  return false;
+}
+
+function prune(base: Record<string, unknown>, fragment: Record<string, unknown>, owned: Map<string, Set<string>>, dropRetired: boolean, prefix: string): PruneResult {
   const out: Record<string, unknown> = { ...base };
   const replaced: PruneResult['replaced'] = [];
   for (const [k, fv] of Object.entries(fragment)) {
@@ -80,14 +116,14 @@ export function pruneStaleOwned(base: Record<string, unknown>, fragment: Record<
       const incoming = new Set(fv.map(J));
       const kept = bv.filter((x) => {
         const s = J(x);
-        return !(mine.has(s) && !incoming.has(s) && HARNESS_ENTRY_RE.test(s));
+        return !(mine.has(s) && !incoming.has(s) && (HARNESS_ENTRY_RE.test(s) || (dropRetired && RETIRED_HARNESS_RULES.has(s))));
       });
       if (kept.length !== bv.length) {
         out[k] = kept;
         replaced.push({ key, count: bv.length - kept.length });
       }
     } else if (isObj(bv) && isObj(fv)) {
-      const r = pruneStaleOwned(bv, fv, owned, key);
+      const r = prune(bv, fv, owned, dropRetired, key);
       if (r.replaced.length) {
         out[k] = r.base;
         replaced.push(...r.replaced);
@@ -95,4 +131,31 @@ export function pruneStaleOwned(base: Record<string, unknown>, fragment: Record<
     }
   }
   return { base: out, replaced };
+}
+
+/**
+ * Drop stale harness-owned elements from the arrays the fragment is about to
+ * union into. Returns a new object; `base` is not changed. `keepRetired`: the
+ * planner found a rule of the user's that names a retired command, so the
+ * retired rules stay (a rule of the user's in this file keeps them too).
+ */
+export function pruneStaleOwned(base: Record<string, unknown>, fragment: Record<string, unknown>, owned: Map<string, Set<string>>, keepRetired = false): PruneResult {
+  return prune(base, fragment, owned, !keepRetired && !userRetiredRule(base, owned, ''), '');
+}
+
+/** The rule (a deny or ask rule the assessment found) is one the harness wrote: recorded as harness-added in its settings file, or in a rules file the harness writes whole. */
+export function harnessWroteRule(r: SafetyRule, manifests: Array<Manifest | null | undefined>): boolean {
+  const src = r.source.replace(/#.*$/, '');
+  const json = J(r.text);
+  for (const m of manifests) {
+    if (!m) continue;
+    for (const set of ownedArrayElements(m.settingsEdits, src).values()) if (set.has(json)) return true;
+    if (!/\.jsonc?$/i.test(src) && m.files.some((f) => f.owner === 'generated' && f.afterSha !== '' && samePath(f.path, src))) return true;
+  }
+  return false;
+}
+
+/** A deny or ask rule of the user's (not one the harness wrote) names a retired command: the retired harness rules stay everywhere. */
+export function userBacksRetired(rules: SafetyRule[], manifests: Array<Manifest | null | undefined>): boolean {
+  return rules.some((r) => (r.kind === 'deny-rule' || r.kind === 'ask-rule') && namesRetiredCommand(r.text) && !harnessWroteRule(r, manifests));
 }

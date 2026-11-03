@@ -8,8 +8,8 @@ against the harness you installed.
 
 | Agent | Page | Time | Steps |
 |---|---|---|---|
-| Devin desktop (Devin Local) | [devin-desktop.md](devin-desktop.md) | about 20 minutes | 16 |
-| Codex CLI | [codex.md](codex.md) | about 15 minutes | 10 |
+| Devin desktop (Devin Local) | [devin-desktop.md](devin-desktop.md) | about 20 minutes | 17 |
+| Codex CLI | [codex.md](codex.md) | about 15 minutes | 11 |
 
 Claude Code needs no self-check: its hook behaviour was tested where the
 harness was built.

@@ -24,7 +24,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { ManifestFile, Setting, SettingsEdit } from '../types';
-import { exists, isDir, readTextOr, removeFile, writeTextAtomic } from '../lib/fsx';
+import { exists, isDir, readJsonOr, readTextOr, removeFile, writeTextAtomic } from '../lib/fsx';
 import { sha256, sha256File } from '../lib/hash';
 import { parseJsonc } from '../lib/jsonc';
 import { headSha, rawGit } from '../lib/git';
@@ -34,6 +34,8 @@ import { scanHiddenUnicode } from '../lib/unicode';
 import { splitKey, verifyWritten } from './apply';
 import { listPlanIds, listPlanStamps, loadPlanRecord, restoreFromBackup, savePlanRecord, type PlanRecord } from './backup';
 import { emptyManifest, loadManifest, manifestPathFor, pathKey, resignIntegrity, samePath, saveManifest } from './manifest';
+import { planFilePath } from './plans';
+import { loadLesson } from '../learn/store';
 import type { Manifest } from '../types';
 
 export interface UndoOptions {
@@ -104,7 +106,33 @@ export interface UninstallResult {
 // undo one plan
 // ---------------------------------------------------------------------------
 
-/** Undo a plan by id (its latest apply), or the most recent apply when no id is given. */
+/**
+ * Why `harness undo` refuses an agent plan (`a-`), or null. Restoring its
+ * backups would put the files back while the lesson or area note stays in
+ * effect in the store: the next agent item on the file is then held as
+ * "other pending changes" and the next self-update writes the line back.
+ * The learn review takes one item out through the applier instead (it
+ * re-renders without it, journals it and tombstones it), so undo names
+ * that command. `uninstall` still undoes every plan.
+ */
+export function agentPlanRefusal(planId: string): string | null {
+  if (!planId.startsWith('a-')) return null;
+  const plan = readJsonOr<{ notes?: string[] } | null>(planFilePath(planId), null);
+  const item = /^agent-applied: (.+)$/.exec(plan?.notes?.[0] ?? '')?.[1] ?? '';
+  const lesson = /^lesson (\S+)$/.exec(item)?.[1];
+  const note = /^understanding ([^\s()]+)$/.exec(item)?.[1];
+  let how: string;
+  if (lesson) {
+    const status = loadLesson(lesson)?.status;
+    const verb = status === 'expired' ? 'renew' : status === 'reverted' || status === 'rejected' ? 'approve' : 'revert';
+    how = `it wrote lesson ${lesson} (${status ?? 'no record'}); ${verb === 'revert' ? 'take it out' : 'bring it back'} with harness learn review --${verb} ${lesson}`;
+  } else if (note) how = `it wrote the area note ${note}; take it out with harness learn review --revert understanding:${note}`;
+  else how = 'harness changes lists what it put in effect, and harness learn review --revert <id> takes an item out';
+  const install = listPlanIds().find((p) => !p.planId.startsWith('a-'));
+  return `plan ${planId} is an agent plan (the learning loop or an area note): undoing its files would leave the item in effect; ${how}${install ? `. To undo an install, name it: harness undo --plan ${install.planId}` : ''}`;
+}
+
+/** Undo a plan by id (its latest apply), or the most recent apply when no id is given; an agent plan is refused. */
 export async function undoPlan(planId?: string, opts: UndoOptions = {}): Promise<UndoResult | { ok: false; error: string }> {
   let id = planId;
   if (!id) {
@@ -112,6 +140,8 @@ export async function undoPlan(planId?: string, opts: UndoOptions = {}): Promise
     if (!latest) return { ok: false, error: `nothing to undo: no applied plan has backups under ${backupsDir()}` };
     id = latest.planId;
   }
+  const agent = agentPlanRefusal(id);
+  if (agent) return { ok: false, error: agent };
   const rec = loadPlanRecord(id);
   if (!rec) return { ok: false, error: `no apply record for plan "${id}" under ${backupsDir()} (was it applied?)` };
   return undoRecord(rec, opts);

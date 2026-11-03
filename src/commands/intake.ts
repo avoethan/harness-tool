@@ -29,7 +29,10 @@ import { DEFAULT_BOOLEANS, flagBool, flagStr, flagValues, parseArgv } from '../l
 import { loadConfig, repoIdFor, resolveConfig } from '../lib/config';
 import { inboxHome } from '../lib/paths';
 import { fetchJiraTicket, fetchNextJiraKey } from '../intake/jira';
+import { knownFieldsFor } from '../jira/fetch';
+import { epicContextFor, epicContextLines } from '../jira/context';
 import { instrument } from '../lib/log';
+import { overturnedAssumption } from '../learn/signals';
 import { extractFacts, repoInfos } from '../intake/classify';
 import { evidenceLine, scout, scoutTerms } from '../intake/scout';
 import { nearestRepoRoot } from '../lib/git';
@@ -51,6 +54,7 @@ import {
   saveBrief,
   setCurrentTask,
   type BriefFile,
+  type BriefJira,
 } from '../intake/brief';
 
 export const meta: CommandMeta = {
@@ -131,6 +135,8 @@ export function renderBrief(b: BriefFile, local: string[] = snapshotLines(briefS
   if (b.repos.length) out.push(`Repos: ${b.repos.map((r) => repoName(b, r)).join(', ')} (current task set to ${b.id})`);
   else out.push('Repos: none mapped yet (see "To find out by running")');
   out.push(...local);
+  // The Epic block: computed now from the local Jira cache (never stored on the brief).
+  out.push(...epicContextLines(epicContextFor(b.jiraKey, b.jira)));
   out.push('');
   out.push(`Acceptance criteria (${b.criteria.length}):`);
   for (const c of b.criteria) {
@@ -258,7 +264,8 @@ export async function main(argv: string[]): Promise<number> {
       process.stdout.write(`Plan lint ok for ${b.id}: every criterion has a red-first or green-at-base check, or an open question.\n`);
       return 0;
     }
-    process.stdout.write(json ? JSON.stringify(b, null, 2) + '\n' : renderBrief(b));
+    const epicContext = json ? epicContextFor(b.jiraKey, b.jira) : null;
+    process.stdout.write(json ? JSON.stringify(epicContext ? { ...b, epicContext } : b, null, 2) + '\n' : renderBrief(b));
     return b.lint.length ? 1 : 0;
   }
 
@@ -314,7 +321,9 @@ export async function main(argv: string[]): Promise<number> {
     }
     saveBrief(res.brief);
     setCurrent(res.brief);
-    logBrief('intake.answer', res.brief, { answered: 1, dropped: res.dropped ? 1 : 0 });
+    // an unattended assumption overturned by another answer than the one taken is a correction (D10); never the text
+    const overturned = overturnedAssumption(res.brief.id, res.question, res.recorded);
+    logBrief('intake.answer', res.brief, { answered: 1, dropped: res.dropped ? 1 : 0, ...(overturned ? { overturned: 1 } : {}) });
     logLint(res.brief);
     if (json) process.stdout.write(JSON.stringify(res.brief, null, 2) + '\n');
     else {
@@ -362,14 +371,23 @@ export async function main(argv: string[]): Promise<number> {
     return 2;
   }
   let text: string;
+  let jiraMeta: BriefJira | undefined;
   if (jiraKey) {
     // Machine config only: a repository's own config must not be able to point the token at another host.
-    const got = await fetchJiraTicket(jiraKey, loadConfig()?.jira);
+    const jcfg = loadConfig()?.jira;
+    // The Epic Link, Team, Sprint and Story Points field ids: from the Jira cache, else one read of the field catalogue.
+    const known = await knownFieldsFor(jiraKey, jcfg);
+    if (!known.ok) {
+      process.stderr.write(`${known.message}\n`);
+      return known.exit;
+    }
+    const got = await fetchJiraTicket(jiraKey, jcfg, process.env, known.known);
     if (!got.ok) {
       process.stderr.write(`${got.message}\n`);
       return got.exit;
     }
     text = got.text;
+    jiraMeta = got.meta;
     const dest = path.join(inboxHome(), `${got.key}.txt`);
     try {
       fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -403,7 +421,7 @@ export async function main(argv: string[]): Promise<number> {
   }
   const repoFlags = flagValues(p, 'repo');
   const ctx = ctxFor(repoFlags[0] ?? repoFlag, flagBool(p, 'unattended') || process.env.HARNESS_UNATTENDED === '1', repoFlags.slice(1));
-  const b = buildBrief(text, { ...ctx, ...(jiraKey ? { jiraKey } : {}) });
+  const b = buildBrief(text, { ...ctx, ...(jiraKey ? { jiraKey } : {}), ...(jiraMeta ? { jira: jiraMeta } : {}) });
   saveBrief(b);
   setCurrent(b);
   // Local changes already in the repositories (the user's notes) are not the ticket's (src/intake/localchanges.ts).

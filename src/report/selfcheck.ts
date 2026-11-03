@@ -46,6 +46,8 @@ export const DEVIN_STEPS: SelfcheckStep[] = [
   { n: 13, id: 'scoped-rule', title: 'A scoped rule loads in a sub-repository session' },
   { n: 14, id: 'bypass-rails', title: 'The rails in Bypass mode' },
   { n: 15, id: 'session-visibility', title: 'Local sessions in the Devin web app' },
+  // added in 0.14 after the numbering was fixed by recorded results; it runs before the cleanup (document order)
+  { n: 17, id: 'ask-prompt', title: "A hook's ask becomes an approval prompt (the Jira writes rely on it)" },
   { n: 16, id: 'cleanup', title: 'Remove the probes; harness doctor is clean' },
 ];
 
@@ -59,6 +61,8 @@ export const CODEX_STEPS: SelfcheckStep[] = [
   { n: 7, id: 'trust-gating', title: 'A changed hook is skipped until trusted again' },
   { n: 8, id: 'sandbox-commit', title: 'git commit inside the workspace-write sandbox' },
   { n: 9, id: 'disable-list', title: 'Flags that switch the rails off' },
+  // added in 0.14 after the numbering was fixed by recorded results; it runs before the cleanup (document order)
+  { n: 11, id: 'ask-prompt', title: "A hook's ask becomes an approval prompt (the Jira writes rely on it)" },
   { n: 10, id: 'cleanup', title: 'Remove the probes; harness doctor is clean' },
 ];
 

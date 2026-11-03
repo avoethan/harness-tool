@@ -69,7 +69,7 @@ test('install --yes (personal): writes the harness, a second run is a no-op, und
     assert.ok(Buffer.byteLength(agents) <= ALWAYS_ON_MAX_BYTES, `AGENTS.md is ${Buffer.byteLength(agents)} bytes`);
     assert.match(agents, /`task` skill/);
     assert.match(fs.readFileSync(path.join(repo, 'CLAUDE.md'), 'utf8'), /^@AGENTS\.md$/m);
-    for (const s of ['task', 'learn', 'setup']) {
+    for (const s of ['task', 'learn', 'setup', 'jira']) {
       assert.ok(fs.existsSync(path.join(repo, '.claude', 'skills', s, 'SKILL.md')));
       assert.ok(fs.existsSync(path.join(repo, '.agents', 'skills', s, 'SKILL.md')));
     }
@@ -144,6 +144,43 @@ test('self-update replaces pristine generated files, keeps edited ones with a di
     assert.match(res.stdout, /Edited since the harness wrote it \(kept\): .*learn/);
     const integrity = JSON.parse(fs.readFileSync(path.join(h.harnessHome, 'integrity.json'), 'utf8'));
     assert.ok(Object.keys(integrity.files).length > 0);
+  } finally {
+    if (saved !== undefined) process.env.XDG_CONFIG_HOME = saved;
+    h.cleanup();
+  }
+});
+
+test('install --judgment is a two-step: it hands both bundles over and stops; after the agent imported its answer, install reuses the stamped assessment', async () => {
+  const saved = process.env.XDG_CONFIG_HOME;
+  delete process.env.XDG_CONFIG_HOME;
+  const h = tempHome('harness-install-judgment-');
+  try {
+    const repo = personalRepo(h.root);
+    const base = ['--setting', 'personal', '--workspace', repo, '--yes', '--no-exec', '--db-test', 'localhost,1433'];
+    const first = await cli(['install', ...base, '--judgment'], repo);
+    assert.equal(first.code, 0, first.stderr);
+    assert.match(first.stdout, /Judgment pass \(two steps; the setup skill drives step 1 in the agent chat\):/);
+    assert.match(first.stdout, /Step 2, you: run this install again without --judgment/);
+    assert.match(first.stdout, /harness discover --import-judgment j\d{8}-[0-9a-f]{6} --root "/, 'the discovery import is flag-first');
+    assert.doesNotMatch(first.stdout, /discover --root/);
+    const id = /harness assess --import-judgment ([a-f0-9]{12})/.exec(first.stdout)![1];
+    const bundle = JSON.parse(fs.readFileSync(path.join(h.harnessHome, 'judgment', id, 'bundle.json'), 'utf8')) as { items: Array<{ id: string; kind: string }> };
+    const gap = bundle.items.find((x) => x.kind === 'verification-gap')!;
+    const answer = path.join(h.root, 'answer.json');
+    fs.writeFileSync(answer, JSON.stringify({ version: 1, bundleId: id, items: [{ id: gap.id, decision: 'finding', check: 'J3', severity: 'info', message: 'The tests run only in CI.' }] }));
+    assert.equal((await cli(['judgment', 'submit', id, '--from', answer], repo)).code, 0);
+    const imp = await cli(['assess', '--import-judgment', id], repo);
+    assert.equal(imp.code, 0, imp.stderr);
+    const second = await cli(['install', ...base], repo);
+    assert.equal(second.code, 0, second.stderr);
+    assert.match(second.stdout, new RegExp(`Assessment: reused \\S+assess\\.json \\(judgment ${id} imported \\d{4}-\\d{2}-\\d{2}; \\d+ agent files unchanged\\)`));
+    assert.ok(planCount(second.stdout) > 10, 'the install goes on to the plan and applies it');
+    const report = JSON.parse(fs.readFileSync(path.join(h.harnessHome, 'assess', 'assess.json'), 'utf8')) as { judgment?: { id: string } };
+    assert.equal(report.judgment?.id, id, 'the stamped report is kept, not overwritten by the fresh one');
+    // --fresh-assess: assessed anew, and the output says why
+    const third = await cli(['install', ...base, '--fresh-assess'], repo);
+    assert.equal(third.code, 0, third.stderr);
+    assert.match(third.stdout, /Assessment: fresh \(a fresh assessment was asked for \(--fresh-assess\)\)/);
   } finally {
     if (saved !== undefined) process.env.XDG_CONFIG_HOME = saved;
     h.cleanup();

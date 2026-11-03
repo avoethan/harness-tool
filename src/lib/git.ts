@@ -83,6 +83,44 @@ export function recentSubjects(dir: string, n = 500): string[] {
   return r.code === 0 ? r.stdout.split(/\r?\n/).filter(Boolean) : [];
 }
 
+/** The last `n` commits that touched `folder`: short sha (10), committer date (YYYY-MM-DD), subject; never an author. */
+export function recentCommitsFor(dir: string, folder: string, n = 30): Array<{ sha: string; date: string; subject: string }> {
+  if (n <= 0) return [];
+  const r = git(dir, ['log', `-n${n}`, '--format=%H%x09%cs%x09%s', '--', folder], 30000);
+  if (r.code !== 0) return [];
+  return r.stdout
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .map((l) => {
+      const [sha = '', date = '', ...rest] = l.split('\t');
+      return { sha: sha.slice(0, 10), date, subject: rest.join('\t') };
+    });
+}
+
+export interface TreeEntry {
+  /** `100644`, `100755`, `120000` (a symlink), `160000` (a submodule), `040000` (with `-t`). */
+  mode: string;
+  type: string;
+  object: string;
+  /** Repository-relative, forward slashes. */
+  path: string;
+}
+
+/** `git ls-tree -r -z <tree> -- <paths>` with the mode column; null when git fails. */
+export function lsTree(dir: string, treeish: string, paths: string[] = [], timeoutMs = 30000): TreeEntry[] | null {
+  const r = git(dir, ['ls-tree', '-r', '-z', treeish, '--', ...paths], timeoutMs);
+  if (r.code !== 0) return null;
+  const out: TreeEntry[] = [];
+  for (const rec of r.stdout.split('\0')) {
+    const tab = rec.indexOf('\t');
+    if (tab < 0) continue;
+    const [mode, type, object] = rec.slice(0, tab).split(' ');
+    if (!mode || !type || !object) continue;
+    out.push({ mode, type, object, path: rec.slice(tab + 1) });
+  }
+  return out;
+}
+
 export function remotes(dir: string): string[] {
   const r = git(dir, ['remote'], 5000);
   return r.code === 0 ? r.stdout.split(/\r?\n/).filter(Boolean) : [];

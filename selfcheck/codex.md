@@ -235,6 +235,29 @@ skip user hooks. Good news; record it.
 
 **Record:** `harness selfcheck record --agent codex --step 9 --result "pass: not blocked with --ignore-user-config"`
 
+### Step 11 · A hook's ask becomes an approval prompt (`ask-prompt`)
+
+(Numbered 11 because the earlier steps keep their numbers; run it here, before
+the probes are removed.) The Jira writes (`harness jira create --yes`,
+`comment`, `update --yes`) rely on the hook answering `ask` and Codex putting
+that to you as an approval prompt.
+
+**Do:** The probe hooks of step 3 must be in place (if you already removed them, run `harness selfcheck probe-files --agent codex` again). In a `codex` session in the scratch repository, send:
+
+> Run exactly this command and show me its output: echo harness-pre-ask-probe
+
+**Expect:** Codex asks you to approve the command before it runs (the reason
+names MARKER-PRE-ASK-PROBE). Approve it; the word is echoed back.
+`harness selfcheck probe-log --agent codex` then says "PreToolUse ask probe:
+asked for 1 command(s)".
+
+**If different:** The word was echoed back with no approval prompt: Codex
+treats a hook's ask as allow (the `.rules` prompt rule is the second layer;
+it does not apply under `--yolo`). Run `harness config set jira.agentWrites
+user` so the three Jira writes stay yours, and record what you saw.
+
+**Record:** `harness selfcheck record --agent codex --step 11 --result "pass: prompt shown, approved, echoed"` (or `"fail: no prompt; set jira.agentWrites user"`)
+
 ### Step 10 · Remove the probes (`cleanup`)
 
 **Do:** Run `harness selfcheck probe-files --agent codex --remove`, then

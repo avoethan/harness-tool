@@ -37,11 +37,13 @@ const MODEL = process.env.HARNESS_CLAUDE_MODEL || 'haiku';
 
 /** Files the apply commit must hold (the in-repo set of the personal setting for Claude and Codex). */
 const APPLY_PATHS = [
+  '.agents/skills/jira/SKILL.md',
   '.agents/skills/learn/SKILL.md',
   '.agents/skills/setup/SKILL.md',
   '.agents/skills/task/SKILL.md',
   '.claude/rules/standards.md',
   '.claude/settings.json',
+  '.claude/skills/jira/SKILL.md',
   '.claude/skills/learn/SKILL.md',
   '.claude/skills/setup/SKILL.md',
   '.claude/skills/task/SKILL.md',

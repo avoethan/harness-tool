@@ -119,3 +119,11 @@ test('line budget: refuses over 60 harness-owned lines or over the learned-line 
   assert.equal(reviewByFor('instruction', new Date('2026-01-01T00:00:00Z')), '2026-03-02');
   assert.equal(reviewByFor('skill', new Date('2026-01-01T00:00:00Z')), '2026-04-01');
 });
+
+test('ladder: an overturned assumption suggests skill text, a reopened ticket a regression test', () => {
+  const ctx: LadderContext = { ledger: null, checksDir: '/nowhere' };
+  const a = chooseEnforcer({ key: 'correction:assumption', touchedRail: false, gateFails: 0, lessonId: 'l-correction-assumption-000000' }, ctx);
+  assert.deepEqual([a.needsJudgment?.suggested, a.needsJudgment?.rungs], ['skill', ['lint', 'test', 'skill', 'instruction']]);
+  const r = chooseEnforcer({ key: 'correction:reopened', touchedRail: false, gateFails: 0, lessonId: 'l-correction-reopened-000000' }, ctx);
+  assert.equal(r.needsJudgment?.suggested, 'test');
+});

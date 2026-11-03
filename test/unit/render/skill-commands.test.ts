@@ -52,7 +52,7 @@ function audit(label: string, line: string): string[] {
   return problems;
 }
 
-test('every harness command, subcommand and flag the task, learn and setup skills name exists in that command\'s usage', (t) => {
+test('every harness command, subcommand and flag the task, learn, setup and jira skills name exists in that command\'s usage', (t) => {
   // the audit itself catches each kind of mismatch
   assert.equal(audit('x', 'harness nosuch thing').length, 1);
   assert.equal(audit('x', 'harness gate --no-such-flag').length, 1);
@@ -60,13 +60,13 @@ test('every harness command, subcommand and flag the task, learn and setup skill
   assert.deepEqual(audit('x', 'harness verify drive --method GET --criterion AC1'), []);
   const problems: string[] = [];
   let checked = 0;
-  for (const skill of ['task', 'learn', 'setup']) {
+  for (const skill of ['task', 'learn', 'setup', 'jira']) {
     for (const line of namedCommands(skillText(skill))) {
       checked++;
       problems.push(...audit(skill, line));
     }
   }
-  t.diagnostic(`${checked} command lines named by the three skills`);
+  t.diagnostic(`${checked} command lines named by the four skills`);
   assert.ok(checked >= 30, `only ${checked} command lines found`);
   assert.deepEqual(problems, []);
 });

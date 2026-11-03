@@ -21,7 +21,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { Plan, PlanTarget, Setting, SettingsEdit } from '../types';
+import type { Plan, PlanTarget, RenderRole, Setting, SettingsEdit } from '../types';
 import { readTextOr, removeFile, writeTextAtomic, exists, isDir } from '../lib/fsx';
 import { sha256, sha256File } from '../lib/hash';
 import { parseJsonc, unionJson } from '../lib/jsonc';
@@ -55,6 +55,8 @@ export interface ApplyOptions {
   repoRoot?: string;
   /** Clock, for tests. */
   now?: Date;
+  /** Who asked: the agent applier (src/lifecycle/agent-apply.ts) marks its applies in the `apply` event. */
+  by?: 'agent';
 }
 
 export interface ApplyWritten {
@@ -65,6 +67,8 @@ export interface ApplyWritten {
   /** Empty for a delete. */
   afterSha: string;
   backup: string | null;
+  /** The rendered-file role of the target, when it had one. */
+  role?: RenderRole;
 }
 
 export interface ApplyNote {
@@ -240,7 +244,7 @@ export async function applyPlan(plan: Plan, opts: ApplyOptions = {}): Promise<Ap
       res.excluded.push({ path: t.path, rule: after });
     }
     createdDirs.push(...outcome.createdDirs);
-    const entry = { path: t.path, owner: t.owner, beforeSha: t.beforeSha, afterSha: outcome.afterSha, backup: backup?.backup ?? null };
+    const entry = { path: t.path, owner: t.owner, beforeSha: t.beforeSha, afterSha: outcome.afterSha, backup: backup?.backup ?? null, ...(t.role ? { role: t.role } : {}) };
     rec.files.push(entry);
     mergeEntry(cumulative, entry);
     for (const e of outcome.edits) {
@@ -273,7 +277,7 @@ export async function applyPlan(plan: Plan, opts: ApplyOptions = {}): Promise<Ap
   }
   instrument({
     event: 'apply',
-    ids: { plan: plan.id, setting: plan.setting },
+    ids: { plan: plan.id, setting: plan.setting, ...(opts.by ? { by: opts.by } : {}) },
     counts: { targets: targets.length, written: res.written.length, skipped: res.skipped.length, refused: res.refused.length },
   });
   return res;
@@ -376,17 +380,17 @@ function planDry(t: PlanTarget, cumulative: ReturnType<typeof emptyManifest>): {
   if (t.action === 'delete') {
     const d = deleteAllowed(t, cumulative);
     if (d) return { skip: d };
-    return { written: { path: t.path, action: t.action, owner: t.owner, beforeSha: t.beforeSha, afterSha: DELETED_SHA, backup: null }, edits: [] };
+    return { written: { path: t.path, action: t.action, owner: t.owner, beforeSha: t.beforeSha, afterSha: DELETED_SHA, backup: null, ...(t.role ? { role: t.role } : {}) }, edits: [] };
   }
   if (t.action === 'merge-json') {
     const m = mergeContent(t, ownedArrayElements(cumulative.settingsEdits, t.path));
     if ('refuse' in m) return { refuse: m.refuse };
-    return { written: { path: t.path, action: t.action, owner: t.owner, beforeSha: t.beforeSha, afterSha: sha256(m.text), backup: null }, edits: m.edits };
+    return { written: { path: t.path, action: t.action, owner: t.owner, beforeSha: t.beforeSha, afterSha: sha256(m.text), backup: null, ...(t.role ? { role: t.role } : {}) }, edits: m.edits };
   }
   const content = t.after as string;
   const hits = scanHiddenUnicode(content);
   if (hits.length) return { refuse: `content carries hidden Unicode at offset ${hits[0].offset}` };
-  return { written: { path: t.path, action: t.action, owner: t.owner, beforeSha: t.beforeSha, afterSha: sha256(content), backup: null }, edits: [] };
+  return { written: { path: t.path, action: t.action, owner: t.owner, beforeSha: t.beforeSha, afterSha: sha256(content), backup: null, ...(t.role ? { role: t.role } : {}) }, edits: [] };
 }
 
 function deleteAllowed(t: PlanTarget, cumulative: ReturnType<typeof emptyManifest>): string | null {
@@ -412,7 +416,7 @@ function writeTarget(t: PlanTarget, cumulative: ReturnType<typeof emptyManifest>
     if ('refuse' in m) return { refuse: m.refuse };
     text = m.text;
     edits = m.edits;
-    if (m.replaced) notes.push(`${t.path}: replaced ${m.replaced} harness entr${m.replaced === 1 ? 'y' : 'ies'} an earlier install wrote for another copy of the harness (your own entries are untouched)`);
+    if (m.replaced) notes.push(`${t.path}: replaced ${m.replaced} harness entr${m.replaced === 1 ? 'y' : 'ies'} an earlier install wrote for another copy or an older version of the harness (your own entries are untouched)`);
     if (m.hadComments) notes.push(`${t.path}: comments or trailing commas in the original were not preserved (the original is in the backup)`);
   } else {
     text = t.after as string;
@@ -459,8 +463,9 @@ export function mergeContent(t: PlanTarget, owned?: Map<string, Set<string>>): {
   }
   if (!base || typeof base !== 'object' || Array.isArray(base)) return { refuse: 'the existing file is not a JSON object' };
   const fragment = JSON.parse(t.after as string) as Record<string, unknown>;
-  // Harness entries an earlier install added that point at another copy of the harness are replaced, never duplicated.
-  const pruned = owned && owned.size ? pruneStaleOwned(base as Record<string, unknown>, fragment, owned) : { base: base as Record<string, unknown>, replaced: [] };
+  // Harness entries an earlier install added (another copy or version of the harness) that this render drops are replaced, never kept beside the new ones.
+  // Retired rules (0.13's deny of all of `harness jira`) go only when the planner said so (fail closed).
+  const pruned = owned && owned.size ? pruneStaleOwned(base as Record<string, unknown>, fragment, owned, t.pruneRetired !== true) : { base: base as Record<string, unknown>, replaced: [] };
   const merged = unionJson(pruned.base, fragment) as Record<string, unknown>;
   const edits = diffUnion(base as Record<string, unknown>, fragment, merged, '', t.path);
   return { text: JSON.stringify(merged, null, 2) + '\n', edits, hadComments, replaced: pruned.replaced.reduce((n, r) => n + r.count, 0) };

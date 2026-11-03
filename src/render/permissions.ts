@@ -82,7 +82,9 @@ export function permissionOptions(ctx: RenderContext, facts: RepoFacts[]): Permi
     // rules (Claude: deny beats allow), the guard's git and staging rails, the tamper step and the pre-commit gate still apply.
     verificationAllow: [...verificationArgv(facts, ctx.setting === 'team' ? posix(path.join(ctx.packageRoot, 'dist', 'src', 'cli.js')) : undefined), ...(ctx.setting === 'personal' ? [['git', 'add'], ['git', 'commit'], ['git', 'mv'], ['git', 'revert']] : [])],
     runsDir: path.join(ctx.harnessHome, 'runs'),
+    judgmentDir: path.join(ctx.harnessHome, 'judgment'),
     inboxDir: inboxHomeFor(ctx.harnessHome),
+    jiraAgentWrites: ctx.config?.jira?.agentWrites === 'user' ? 'user' : 'prompt',
   };
 }
 
@@ -176,7 +178,7 @@ export function renderPermissions(ctx: RenderContext, facts: RepoFacts[], safety
   const rules = buildPermissions(opts);
   const byRail = buildPermissionsByRail(opts);
   const promoted = safety.map(translateSafetyRule).filter((x): x is PromotedRule => !!x);
-  const claudeAsk: string[] = [];
+  const claudeAsk: string[] = [...rules.claude.ask];
   const extraCodex: string[] = [];
   for (const p of promoted) {
     if (p.kind === 'deny') {
@@ -256,14 +258,15 @@ function tomlArrayValues(line: string): string[] | null {
  * path added in place (a second `[sandbox_workspace_write]` header would make the file invalid).
  * A form the edit cannot change safely (a multi-line array, a dotted or inline table): a `note`.
  */
-export function codexSandboxEdit(existing: string | null, harnessHome: string): { text: string | null; block?: string; note?: string } {
+export function codexSandboxEdit(existing: string | null, roots: string | string[]): { text: string | null; block?: string; note?: string } {
   const cur = (existing ?? '').replace(/\r\n/g, '\n');
   const lines = cur.split('\n');
-  const val = JSON.stringify(harnessHome);
-  const manual = `add ${val} to \`[sandbox_workspace_write] writable_roots\` in ~/.codex/config.toml yourself, or \`harness gate\` cannot write its evidence inside the Codex sandbox`;
+  const want = typeof roots === 'string' ? [roots] : roots;
+  const vals0 = want.map((r) => JSON.stringify(r));
+  const manual = `add ${vals0.join(' and ')} to \`[sandbox_workspace_write] writable_roots\` in ~/.codex/config.toml yourself, or \`harness gate\` cannot write its evidence inside the Codex sandbox`;
   if (lines.some((l) => /^\s*sandbox_workspace_write\s*[.=]/.test(l))) return { text: null, note: `~/.codex/config.toml sets sandbox_workspace_write as a dotted key or an inline table: ${manual}` };
   const h = lines.findIndex((l) => /^\s*\[\s*sandbox_workspace_write\s*\]\s*(#.*)?$/.test(l));
-  if (h < 0) return { text: null, block: `[sandbox_workspace_write]\nwritable_roots = [${val}]` };
+  if (h < 0) return { text: null, block: `[sandbox_workspace_write]\nwritable_roots = [${vals0.join(', ')}]` };
   let end = lines.length;
   for (let i = h + 1; i < lines.length; i++) {
     if (/^\s*\[/.test(lines[i])) {
@@ -273,12 +276,14 @@ export function codexSandboxEdit(existing: string | null, harnessHome: string): 
   }
   const k = lines.findIndex((l, i) => i > h && i < end && /^\s*writable_roots\s*=/.test(l));
   let next: string[];
-  if (k < 0) next = [...lines.slice(0, h + 1), `writable_roots = [${val}]`, ...lines.slice(h + 1)];
+  if (k < 0) next = [...lines.slice(0, h + 1), `writable_roots = [${vals0.join(', ')}]`, ...lines.slice(h + 1)];
   else {
     const vals = tomlArrayValues(lines[k]);
     if (!vals) return { text: null, note: `~/.codex/config.toml lists writable_roots over several lines: ${manual}` };
-    if (vals.some((v) => v === harnessHome || v.replace(/\\/g, '/').replace(/\/+$/, '') === harnessHome.replace(/\\/g, '/').replace(/\/+$/, ''))) return { text: null };
-    const line = lines[k].replace(/\[(.*)\]/, (_m, inner: string) => (inner.trim() ? `[${inner.replace(/,?\s*$/, '')}, ${val}]` : `[${val}]`));
+    const norm = (v: string): string => v.replace(/\\/g, '/').replace(/\/+$/, '');
+    const missing = want.filter((r) => !vals.some((v) => v === r || norm(v) === norm(r))).map((r) => JSON.stringify(r));
+    if (!missing.length) return { text: null };
+    const line = lines[k].replace(/\[(.*)\]/, (_m, inner: string) => (inner.trim() ? `[${inner.replace(/,?\s*$/, '')}, ${missing.join(', ')}]` : `[${missing.join(', ')}]`));
     next = [...lines.slice(0, k), line, ...lines.slice(k + 1)];
   }
   const text = next.join('\n');
@@ -311,14 +316,15 @@ export function codexConfigFile(ctx: RenderContext, version: string): { file: Re
     if (t.block) parts.push(t.block);
     if (t.text !== null || t.block) hunks.push({ checkId: 'render.codex-trust', reason: "Codex loads a project's .codex/ hooks and rules only when the project is trusted", provenance: 'RESEARCH 7.3', contentHash: sha256(t.block ?? t.text ?? '') });
   }
-  const sb = codexSandboxEdit(outside, ctx.harnessHome);
+  // the inbox too: the agent saves pasted tickets and its judgment answers there
+  const sb = codexSandboxEdit(outside, [ctx.harnessHome, inboxHomeFor(ctx.harnessHome)]);
   if (sb.note) notes.push(`Codex: ${sb.note}.`);
   if (sb.text !== null) {
     outside = sb.text;
     inPlace = true;
   }
   if (sb.block) parts.push(sb.block);
-  if (sb.text !== null || sb.block) hunks.push({ checkId: 'render.codex-sandbox', reason: `Codex runs commands in a workspace-write sandbox; \`harness gate\` writes its evidence under ${homeRelative(ctx.harnessHome, ctx.userHome)}, so that folder is added to writable_roots`, provenance: `harness ${version}`, contentHash: sha256(sb.block ?? sb.text ?? '') });
+  if (sb.text !== null || sb.block) hunks.push({ checkId: 'render.codex-sandbox', reason: `Codex runs commands in a workspace-write sandbox; \`harness gate\` writes its evidence under ${homeRelative(ctx.harnessHome, ctx.userHome)}, and the agent writes pasted tickets and judgment answers in ${homeRelative(inboxHomeFor(ctx.harnessHome), ctx.userHome)}, so both folders are added to writable_roots`, provenance: `harness ${version}`, contentHash: sha256(sb.block ?? sb.text ?? '') });
   if (!hunks.length) return { file: null, notes };
   const body = parts.join('\n\n');
   if (!inPlace) return { file: { path: p, kind: 'block', block: { style: 'hash', position: 'end' }, content: body, role: 'toml', agent: 'codex', hunks }, notes };

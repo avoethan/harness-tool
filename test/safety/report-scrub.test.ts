@@ -24,6 +24,7 @@
  */
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -138,6 +139,86 @@ test('report: a check-id-shaped repo name planted in assess state never reaches 
     assert.ok(!fs.existsSync(outFile), 'nothing written');
     assert.notEqual(printed.code, 0);
     for (const o of [after, write, printed]) assert.ok(!(o.stdout + o.stderr).toLowerCase().includes(plain), 'the token itself is never printed');
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('report: a populated Jira cache (ticket summaries with a marker word, keys, people) and its events leave the report and --check-scrub clean', async (t) => {
+  const nb = built();
+  if (nb) return t.skip(nb);
+  const sb = sandbox('reportjira');
+  const keep = { home: process.env.HARNESS_HOME, user: process.env.HARNESS_USER_HOME, ni: process.env.HARNESS_NO_INSTRUMENT };
+  const { setHttpGet } = await import('../../src/commands/reviews');
+  const { fetchProject } = await import('../../src/jira/fetch');
+  const { runPractice } = await import('../../src/jira/practice');
+  const { runMap } = await import('../../src/jira/map');
+  const { jiraMock, loadFixture } = await import('../unit/jira/fixture');
+  try {
+    const ws = path.join(sb.tmp, 'ws');
+    initRepo(path.join(ws, 'shopweb'), { 'package.json': '{"name":"shopweb","private":true}\n' }, sb.env);
+    install(sb, 'team', ['claude'], ws);
+    process.env.HARNESS_HOME = sb.home;
+    process.env.HARNESS_USER_HOME = sb.userHome;
+    delete process.env.HARNESS_NO_INSTRUMENT;
+    const fx = loadFixture();
+    for (const i of fx.issues) i.fields = { ...i.fields, summary: `${i.fields.summary} ${PLANTED_WORD}` };
+    const restore = setHttpGet(jiraMock(fx, []));
+    try {
+      const f = await fetchProject({ scope: 'project', key: 'SHOP-102', cfg: { baseUrl: 'https://jira.example.test', project: 'SHOP' }, env: { HARNESS_JIRA_TOKEN: 'jira-token-for-the-scrub-test' } });
+      assert.equal(f.exitCode, 0, f.message);
+      assert.equal(runPractice('SHOP').exitCode, 0);
+      assert.equal(runMap('SHOP').exitCode, 0);
+    } finally {
+      setHttpGet(restore);
+    }
+    const events = fs.readFileSync(path.join(sb.home, 'logs', 'events.jsonl'), 'utf8');
+    assert.match(events, /"event":"jira\.fetch"/);
+    const check = cli(sb, ['report', '--check-scrub', '--workspace', ws], ws);
+    const js = cli(sb, ['report', '--json', '--workspace', ws], ws);
+    const literal = [PLANTED_WORD, 'SHOP-102', 'SHOP-40', 'Low-stock', 'Alice', 'Falcon'];
+    const hits = literal.filter((w) => (js.stdout + events).toLowerCase().includes(w.toLowerCase()));
+    report(t, `Jira cache in the home: check-scrub ${check.code}; report --json ${js.code}; marker/key/name strings in the report or the events: ${hits.length}`);
+    assert.equal(check.code, 0, `check-scrub: ${check.stdout}${check.stderr}`);
+    assert.equal(js.code, 0, js.stderr);
+    assert.deepEqual(hits, []);
+  } finally {
+    if (keep.home === undefined) delete process.env.HARNESS_HOME;
+    else process.env.HARNESS_HOME = keep.home;
+    if (keep.user === undefined) delete process.env.HARNESS_USER_HOME;
+    else process.env.HARNESS_USER_HOME = keep.user;
+    if (keep.ni !== undefined) process.env.HARNESS_NO_INSTRUMENT = keep.ni;
+    sb.cleanup();
+  }
+});
+
+test('report: derived signals (review, intake, jira) count per task and the report with them passes --check-scrub', (t) => {
+  const nb = built();
+  if (nb) return t.skip(nb);
+  const sb = sandbox('scrubsignals');
+  try {
+    const task = 't-6f6f6f6f6f';
+    const ticket = crypto.createHash('sha256').update(task).digest('hex');
+    const put = (rel: string, text: string) => {
+      const p = path.join(sb.home, rel);
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, text);
+    };
+    put(`briefs/${task}.json`, JSON.stringify({ version: 1, id: task, title: `The ${PLANTED_WORD} export`, criteria: [{ id: 'AC1', text: 'x', kind: 'unit' }], createdAt: '2026-10-01T00:00:00.000Z', updatedAt: '2026-10-01T00:00:00.000Z' }));
+    const lines = [
+      { ts: '2026-10-01T10:00:00.000Z', event: 'correction', repo: 'shop-1a2b3c', class: 'style', ids: { source: 'review', pr: '7', ticket } },
+      { ts: '2026-10-01T10:01:00.000Z', event: 'correction', class: 'assumption', ids: { source: 'intake', ticket, brief: task } },
+      { ts: '2026-10-01T10:02:00.000Z', event: 'correction', class: 'reopened', ids: { source: 'jira', ticket } },
+    ];
+    put('logs/events.jsonl', lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+    const rep = cli(sb, ['report', '--json'], sb.tmp);
+    assert.equal(rep.code, 0, rep.stderr);
+    const row = JSON.parse(rep.stdout).tasks.find((x: { ticketHash: string }) => x.ticketHash);
+    assert.deepEqual([row.signals, row.signalsBySource, row.repeatCorrections], [3, { review: 1, intake: 1, jira: 1 }, 0]);
+    const scrub = cli(sb, ['report', '--check-scrub'], sb.tmp);
+    assert.equal(scrub.code, 0, scrub.stdout + scrub.stderr);
+    assert.ok(!rep.stdout.includes(PLANTED_WORD));
+    report(t, 'signals 3 (review 1, intake 1, jira 1), repeat corrections 0, scrub passes');
   } finally {
     sb.cleanup();
   }

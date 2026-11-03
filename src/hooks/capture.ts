@@ -9,8 +9,11 @@
  */
 import * as path from 'node:path';
 
-export type CorrectionClass = 'style' | 'test' | 'scope' | 'verify' | 'safety' | 'other';
+export type CorrectionClass = 'style' | 'test' | 'scope' | 'verify' | 'safety' | 'other' | 'assumption' | 'reopened';
+/** The classes the hook's classifier produces. */
 export const CORRECTION_CLASSES: CorrectionClass[] = ['style', 'test', 'scope', 'verify', 'safety', 'other'];
+/** Classes only derived signals carry (never produced from a prompt): an overturned unattended assumption, a ticket reopened. */
+export const SIGNAL_CLASSES: CorrectionClass[] = ['assumption', 'reopened'];
 
 /** Steering shapes: a message that redirects work already under way. */
 const STEERING: RegExp[] = [
@@ -38,15 +41,21 @@ const CLASS_RULES: Array<{ cls: CorrectionClass; re: RegExp }> = [
   { cls: 'style', re: /\b(style|naming|named?|format(ted|ting)?|lint|conventions?|indent(ation)?|camel ?case|snake ?case|imports?|patterns?|idiom|how we|our way|consistent|logger|console)\b/i },
 ];
 
-/** The correction class of a prompt, or null when it does not look like steering. */
-export function classifyCorrection(prompt: string): CorrectionClass | null {
+/**
+ * The correction class of a prompt, or null when it does not look like
+ * steering. With `steering: false` (a review comment, which is a correction
+ * by being one) only the class rules decide, and no rule matching is null
+ * rather than `other`.
+ */
+export function classifyCorrection(prompt: string, opts: { steering?: boolean } = {}): CorrectionClass | null {
   const text = String(prompt ?? '');
   if (!text.trim()) return null;
   // Only the first lines decide: a pasted log or ticket below them is not steering.
   const head = text.split(/\r?\n/).slice(0, 6).join('\n').slice(0, 600);
-  if (!STEERING.some((re) => re.test(head))) return null;
+  const steering = opts.steering !== false;
+  if (steering && !STEERING.some((re) => re.test(head))) return null;
   for (const { cls, re } of CLASS_RULES) if (re.test(head)) return cls;
-  return 'other';
+  return steering ? 'other' : null;
 }
 
 /** A pasted ticket: a title line, then acceptance criteria (a heading, Given/When/Then, or a criteria list). */

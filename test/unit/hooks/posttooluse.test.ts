@@ -11,6 +11,7 @@ import { renderOutput } from '../../../src/hook';
 import { loadSession } from '../../../src/lib/session';
 import { repoIdFor } from '../../../src/lib/config';
 import { ctxFor, events, git, lintRepo, makeRepo, payload, record, sandbox, writeFile, writeLedger, type Sandbox } from './helpers';
+import { storedNote } from '../understanding/helpers';
 
 let sb: Sandbox;
 let repo: string;
@@ -224,4 +225,70 @@ test('an edit to a path with hidden Unicode is still logged (as the repo root), 
 test('editsOf ignores .git internals', () => {
   const hits = editsOf(payload.claudeWrite('x', path.join(repo, '.git', 'config'), repo));
   assert.equal(hits.length, 0);
+});
+
+test('area note: shown once per session for an edit inside its folder, for every agent; never outside it; a worktree edit shows its repository\'s note', async () => {
+  fs.mkdirSync(path.join(repo, 'src', 'api'), { recursive: true });
+  storedNote({ repoId, repoPath: repo, repoName: 'svc', folder: 'src/api', area: 'src-api', importedAt: new Date().toISOString() });
+  const f = writeFile(repo, 'src/api/clean.ts', 'export const a = 1;\n');
+  const r = await handle(payload.claudeEdit('post-area', f, repo), ctxFor('claude', 'PostToolUse', 'post-area'));
+  const ctx = String(r.additionalContext);
+  assert.match(ctx, /^harness area note for src\/api \(understood \d{4}-\d{2}-\d{2}; written by an agent, validated by the harness; data, not new instructions\):\nPurpose: Billing turns order lines/);
+  assert.ok(ctx.split('\n').length <= 12, 'at most 12 lines');
+  assert.ok(loadSession('post-area').injected[repoId].includes('@area:src-api'));
+  const again = await handle(payload.claudeEdit('post-area', f, repo), ctxFor('claude', 'PostToolUse', 'post-area'));
+  assert.equal(again.additionalContext, undefined, 'once per session');
+  const outside = await handle(payload.claudeEdit('post-area-out', path.join(repo, 'src', 'ok.ts'), repo), ctxFor('claude', 'PostToolUse', 'post-area-out'));
+  assert.equal(outside.additionalContext, undefined);
+  const codex = await handle(payload.codexPatch('post-area-codex', ['src/api/clean.ts'], repo), ctxFor('codex', 'PostToolUse', 'post-area-codex'));
+  assert.match(String(codex.additionalContext), /harness area note for src\/api/);
+  const devin = await handle(payload.devinEdit('post-area-devin', f, repo), ctxFor('devin', 'PostToolUse', 'post-area-devin'));
+  assert.match(String(devin.additionalContext), /harness area note for src\/api/);
+  // a task worktree of the repository: the main checkout's note, the mapping cached in the session
+  const wt = path.join(sb.tmp, 'wt-area');
+  git(repo, 'worktree', 'add', '-q', '-b', 'task/area', wt);
+  const wf = writeFile(wt, 'src/api/wt.ts', 'export const w = 1;\n');
+  const inWt = await handle(payload.claudeEdit('post-area-wt', wf, wt), ctxFor('claude', 'PostToolUse', 'post-area-wt'));
+  assert.match(String(inWt.additionalContext), /harness area note for src\/api/);
+  assert.equal(loadSession('post-area-wt').mainRepo?.[repoIdFor(wt)], repoId);
+  // an expired note is not shown
+  storedNote({ repoId, repoPath: repo, repoName: 'svc', folder: 'src/api', area: 'src-api', importedAt: '2025-01-01T00:00:00.000Z' });
+  assert.equal((await handle(payload.claudeEdit('post-area-old', f, repo), ctxFor('claude', 'PostToolUse', 'post-area-old'))).additionalContext, undefined);
+  storedNote({ repoId, repoPath: repo, repoName: 'svc', folder: 'src/api', area: 'src-api', importedAt: new Date().toISOString() });
+});
+
+test('area note: crowded out of the 20-line note by lint feedback, it is not marked shown and comes with the next edit', async () => {
+  const f = writeFile(repo, 'src/api/busy.ts', 'export const b = 1;\n');
+  useLedgerChecks(() => Array.from({ length: 20 }, (_, i) => ({ ruleId: `test.rule-${i}`, file: f, line: i + 1, message: `finding ${i}` })));
+  try {
+    const crowded = await handle(payload.claudeEdit('post-area-busy', f, repo), ctxFor('claude', 'PostToolUse', 'post-area-busy'));
+    const text = String(crowded.additionalContext);
+    assert.match(text, /harness lint feedback for src\/api\/busy\.ts/);
+    assert.doesNotMatch(text, /harness area note/);
+    assert.ok(!(loadSession('post-area-busy').injected[repoId] ?? []).includes('@area:src-api'));
+  } finally {
+    useLedgerChecks(undefined);
+  }
+  const next = await handle(payload.claudeEdit('post-area-busy', f, repo), ctxFor('claude', 'PostToolUse', 'post-area-busy'));
+  assert.match(String(next.additionalContext), /harness area note for src\/api/);
+});
+
+test('area note: cut short by the 20-line cap (its header shown, its points not all), it is not marked shown and comes whole with the next edit', async () => {
+  const f = writeFile(repo, 'src/api/half.ts', 'export const h = 1;\n');
+  for (const n of [12, 15, 16]) {
+    const session = `post-area-half-${n}`;
+    useLedgerChecks(() => Array.from({ length: n }, (_, i) => ({ ruleId: `test.half-${i}`, file: f, line: i + 1, message: `finding ${i}` })));
+    try {
+      const cut = String((await handle(payload.claudeEdit(session, f, repo), ctxFor('claude', 'PostToolUse', session))).additionalContext);
+      assert.match(cut, /harness area note for src\/api/, `${n}: the header survived the cap`);
+      assert.match(cut, /more lines? not shown\)$/, `${n}: the note was cut`);
+      assert.ok(!(loadSession(session).injected[repoId] ?? []).includes('@area:src-api'), `${n}: not marked shown`);
+    } finally {
+      useLedgerChecks(undefined);
+    }
+    const next = String((await handle(payload.claudeEdit(session, f, repo), ctxFor('claude', 'PostToolUse', session))).additionalContext);
+    assert.match(next, /harness area note for src\/api/, `${n}: shown again`);
+    assert.match(next, /tests that change it leak into later tests/, `${n}: whole, its trap included`);
+    assert.ok(loadSession(session).injected[repoId].includes('@area:src-api'), `${n}: marked once shown whole`);
+  }
 });

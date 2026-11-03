@@ -28,7 +28,7 @@ import * as path from 'node:path';
 import type { Report } from '../types';
 import { DEFAULT_IGNORE_DIRS, walkFiles } from '../lib/fsx';
 import { renderMarkdown } from './markdown';
-import { CHECK_ID_RE, CHECK_TYPES, CLASSES, FAMILIES, MODES, OUTCOMES, TIERS } from './build';
+import { CHECK_ID_RE, CHECK_TYPES, CLASSES, FAMILIES, MODES, OUTCOMES, SIGNAL_SOURCES, TIERS } from './build';
 import { CODEX_STEPS, DEVIN_STEPS } from './selfcheck';
 import { LANDING_WORDS, RAILS } from './digest';
 
@@ -121,6 +121,8 @@ export function vocabularySample(): Report {
       standardsFlagged: 1,
       clarificationsAsked: 1,
       repeatCorrections: 1,
+      signals: 1,
+      signalsBySource: Object.fromEntries(SIGNAL_SOURCES.map((k) => [k, 1])),
       steeringMessages: 1,
       ...(i % 2 ? { reworkRounds: 1 } : {}),
       outcome: o,

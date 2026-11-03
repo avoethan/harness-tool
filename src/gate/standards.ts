@@ -23,6 +23,8 @@ import { rawGit } from '../lib/git';
 import { sha256 } from '../lib/hash';
 import { capReasons, fail, pass, skip, type StepDef, type StepOutcome } from './steps';
 import { learnedStamp, withLearned } from '../learn/learned';
+import { loadConfig } from '../lib/config';
+import { foreignLedgerRoot, mainCheckoutOf } from '../lib/repos';
 
 const BLOCK_TIERS = new Set(['declared', 'counted-strong']);
 
@@ -34,6 +36,19 @@ export function isBlocking(r: Pick<LedgerRecord, 'tier' | 'check'>): boolean {
 export function loadLedger(): Ledger | null {
   const l = readJsonOr<Ledger | null>(ledgerPath(), null);
   return withLearned(l && l.version === 1 && Array.isArray(l.records) ? l : null);
+}
+
+/**
+ * The root the ledger on disk was built for when it is neither the installed
+ * workspace's nor, in the personal setting (the repository's config at the
+ * base commit), the repository's own, else null.
+ */
+export function foreignLedger(ctx: Pick<GateContext, 'root' | 'config'>): string | null {
+  return foreignLedgerRoot(readJsonOr<{ workspaceRoot?: unknown } | null>(ledgerPath(), null)?.workspaceRoot, loadConfig(), () => personalMain(ctx));
+}
+
+function personalMain(ctx: Pick<GateContext, 'root' | 'config'>): string | null {
+  return ctx.config.setting === 'personal' ? mainCheckoutOf(ctx.root) : null;
 }
 
 /** Commit subjects between the base and HEAD (oldest first); empty when the base is not a commit. */
@@ -92,6 +107,12 @@ function baseBaseline(ctx: GateContext, ledger: Ledger, files: string[], checksD
 }
 
 export function runStandards(ctx: GateContext, ledgerArg?: Ledger | null, opts: { checksDir?: string } = {}): StepOutcome {
+  // a ledger of another folder holds other standards (or none): never pass work against it
+  const foreign = ledgerArg === undefined ? foreignLedger(ctx) : null;
+  if (foreign) {
+    const main = personalMain(ctx);
+    return fail([`ledger built for ${foreign}; run ${main ? `harness install --setting personal in ${main}` : 'harness discover'}`]);
+  }
   const ledger = ledgerArg === undefined ? loadLedger() : ledgerArg;
   if (!ledger) return skip('no standards ledger yet (run `harness discover`)');
   const files = ctx
@@ -163,7 +184,7 @@ export const standardsStep: StepDef = {
     }
     // Some checks look at sibling files (a test beside a module), so test files are part of the input too.
     // ctx.base is part of the key: the baseline is recomputed from the base commit.
-    return [entriesDigest(ctx.entries, (p) => changed.has(p) || /(^|\/)(?:test|tests|__tests__)\//.test(p)), ledgerStamp, dirDigest(checksDir()), learnedStamp(), ctx.head ?? '-', ctx.base];
+    return [entriesDigest(ctx.entries, (p) => changed.has(p) || /(^|\/)(?:test|tests|__tests__)\//.test(p)), ledgerStamp, dirDigest(checksDir()), learnedStamp(), ctx.head ?? '-', ctx.base, loadConfig()?.workspaceRoot ?? '-'];
   },
   run: (ctx) => runStandards(ctx),
 };

@@ -47,9 +47,9 @@ test('record: steps by number, outcome from the first word, unknown steps refuse
   assert.match(r.stdout, /DIFFERENT/);
   r = await capture(() => main(['record', '--agent', 'devin', '--step', '15', '--result', 'titles only', '--outcome', 'noted']));
   assert.equal(r.code, 0);
-  r = await capture(() => main(['record', '--agent', 'devin', '--step', '17', '--result', 'pass']));
+  r = await capture(() => main(['record', '--agent', 'devin', '--step', '18', '--result', 'pass']));
   assert.equal(r.code, 2);
-  assert.match(r.stderr, /no step 17 in the devin self-check \(steps 1 to 16\)/);
+  assert.match(r.stderr, /no step 18 in the devin self-check \(steps 1 to 17\)/);
   r = await capture(() => main(['record', '--agent', 'claude', '--step', '1', '--result', 'pass']));
   assert.equal(r.code, 2);
   r = await capture(() => main(['record', '--agent', 'devin', '--step', '4']));
@@ -57,10 +57,10 @@ test('record: steps by number, outcome from the first word, unknown steps refuse
   const f = loadSelfcheck('devin')!;
   assert.deepEqual(Object.keys(f.steps).sort(), ['10', '15', '4']);
   assert.equal(f.steps['4'].result, 'pass: both markers');
-  assert.deepEqual(summarise('devin'), { steps: 16, recorded: 3, confirmed: ['markers'], different: ['stop-consecutive'] });
+  assert.deepEqual(summarise('devin'), { steps: 17, recorded: 3, confirmed: ['markers'], different: ['stop-consecutive'] });
   const list = await capture(() => main(['list', '--agent', 'devin']));
   assert.equal(list.code, 0);
-  assert.match(list.stdout, /devin self-check \(.*selfcheck\/devin-desktop\.md\): 3 of 16 step\(s\) recorded/);
+  assert.match(list.stdout, /devin self-check \(.*selfcheck\/devin-desktop\.md\): 3 of 17 step\(s\) recorded/);
   assert.match(list.stdout, / 4\. as expected +Markers in a session/);
   assert.match(list.stdout, /10\. DIFFERENT +Consecutive Stop blocks/);
   assert.match(list.stdout, / 1\. not run +Devin Local version/);
@@ -244,6 +244,13 @@ test('the PreToolUse block probe denies a harmless marker command, lets others t
   assert.match(deny.stderr ?? '', /MARKER-PRE-BLOCK-PROBE/);
   const other = await probeHook('PreToolUse', 'devin', JSON.stringify({ session_id: 's', tool_name: 'exec', tool_input: { command: 'echo hello' } }));
   assert.equal(other.code, 0);
+  assert.ok(!other.stdout);
+  // the ask probe: exit 0 with the ask JSON, so the agent's prompt (not a block) is what the self-check observes
+  const ask = await probeHook('PreToolUse', 'devin', JSON.stringify({ session_id: 's', tool_name: 'exec', tool_input: { command: 'echo harness-pre-ask-probe' } }));
+  assert.equal(ask.code, 0);
+  assert.match(ask.stdout ?? '', /"permissionDecision":"ask"/);
+  assert.match(ask.stdout ?? '', /MARKER-PRE-ASK-PROBE/);
   const s = summariseProbeLog(readProbeLog('devin'));
   assert.ok(s.preBlocks >= 1);
+  assert.equal(s.preAsks, 1);
 });

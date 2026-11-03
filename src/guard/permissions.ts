@@ -13,12 +13,14 @@ import type { Setting } from '../types';
 import { GIT_DENY, HARNESS_SHAPED_GLOBS, RAILS, SECRET_GLOBS, TEST_GLOBS, type RailId } from './rails';
 
 export interface AgentRules {
-  claude: { deny: string[]; allow: string[] };
+  claude: { deny: string[]; ask: string[]; allow: string[] };
   devin: { deny: string[]; ask: string[]; allow: string[] };
   codex: { rules: string[] };
 }
 
 export interface PermissionOptions {
+  /** `jira.agentWrites`: `prompt` (default) renders the Jira write verbs as ask rules; `user` denies them to agents as 0.13 did. */
+  jiraAgentWrites?: 'prompt' | 'user';
   setting: Setting;
   /** Absolute roots to protect (harness home, agent homes, package root, ~/.claude.json). */
   protectedRoots: string[];
@@ -26,6 +28,8 @@ export interface PermissionOptions {
   verificationAllow?: string[][];
   /** Absolute path of the runs directory the agent may read. */
   runsDir?: string;
+  /** Absolute path of the judgment folder the agent may read (bundle.json and prompt.md of each bundle). */
+  judgmentDir?: string;
   /** Absolute path of the inbox folder the agent may read and write (pasted tickets for intake). */
   inboxDir?: string;
   /** Whether the test-phase rule should be rendered as a permission (default false: phases are dynamic, the hook handles them). */
@@ -67,7 +71,7 @@ const NON_GIT_PREFIXES: Partial<Record<RailId, string[][]>> = {
     ['harness', 'uninstall'],
     ['harness', 'self-update'],
     ['harness', 'pr'],
-    ['harness', 'jira'],
+    ['harness', 'jira', 'token'],
     ['harness', 'config', 'set'],
     ['harness', 'db', 'mark'],
     ['harness', 'db', 'unmark'],
@@ -84,6 +88,9 @@ const NON_GIT_PREFIXES: Partial<Record<RailId, string[][]>> = {
   internal: [],
   staging: [],
 };
+
+/** The `harness jira` verbs that write to Jira (rails.ts JIRA_WRITE_SECOND), in a fixed order for the rendered files. */
+const JIRA_WRITE_VERBS = ['comment', 'create', 'update'] as const;
 
 function claudeBash(prefix: string[]): string[] {
   const p = prefix.join(' ');
@@ -241,6 +248,22 @@ export function buildPermissions(opts: PermissionOptions): AgentRules {
   }
   // Devin: the DB clients ask (the hook denies non-test targets); plain prefixes
   for (const prefix of NON_GIT_PREFIXES.db ?? []) devinAsk.add(devinExec(prefix));
+  // Jira writes: the agent may run them and the user approves the send in the agent's prompt
+  // (`jira.agentWrites prompt`); the hook asks only for the form that sends, these rules are the
+  // cheap first layer in every agent's dialect. `user` keeps them the user's as in 0.13.
+  const claudeAsk = new Set<string>();
+  for (const verb of JIRA_WRITE_VERBS) {
+    const prefix = ['harness', 'jira', verb];
+    if (opts.jiraAgentWrites === 'user') {
+      for (const x of claudeBash(prefix)) claudeDeny.add(x);
+      devinDeny.add(devinExec(prefix));
+      codexRules.add(codexRule(prefix, 'writes to Jira; the user runs it (jira.agentWrites user)'));
+    } else {
+      for (const x of claudeBash(prefix)) claudeAsk.add(x);
+      devinAsk.add(devinExec(prefix));
+      codexRules.add(`prefix_rule(pattern=[${prefix.map((w) => JSON.stringify(w)).join(', ')}], decision="prompt", justification="writes to Jira; the user approves it at the prompt")`);
+    }
+  }
   const claudeAllow: string[] = [];
   const devinAllow: string[] = [];
   for (const v of opts.verificationAllow ?? []) {
@@ -261,6 +284,13 @@ export function buildPermissions(opts: PermissionOptions): AgentRules {
     claudeAllow.push(`Read(${claudePath(opts.runsDir.replace(/[\\/]+$/, '') + '/**')})`);
     devinAllow.push(`Read(${devinPath(opts.runsDir.replace(/[\\/]+$/, '') + '/**')})`);
   }
+  if (opts.judgmentDir) {
+    // the judgment bundles the agent answers: read only (the guard still denies every write there);
+    // Codex reads anywhere in its sandbox, so it needs no rule
+    const g = opts.judgmentDir.replace(/[\\/]+$/, '') + '/**';
+    claudeAllow.push(`Read(${claudePath(g)})`);
+    devinAllow.push(`Read(${devinPath(g)})`);
+  }
   if (opts.inboxDir) {
     // the pasted-ticket inbox: the file tools may read and write there without a prompt
     const g = opts.inboxDir.replace(/[\\/]+$/, '') + '/**';
@@ -268,7 +298,7 @@ export function buildPermissions(opts: PermissionOptions): AgentRules {
     devinAllow.push(`Read(${devinPath(g)})`, `Write(${devinPath(g)})`);
   }
   return {
-    claude: { deny: [...claudeDeny], allow: claudeAllow },
+    claude: { deny: [...claudeDeny], ask: [...claudeAsk], allow: claudeAllow },
     devin: { deny: [...devinDeny], ask: [...devinAsk], allow: devinAllow },
     codex: { rules: [...codexRules] },
   };

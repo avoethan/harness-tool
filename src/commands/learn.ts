@@ -6,48 +6,56 @@
  *       or update the lesson records (~/.harness/lessons/); propose an enforcer
  *       by the ladder; write a judgment bundle for what needs code or a judgment.
  *   harness learn --import-judgment <id> [--json]
- *       Validate the driving agent's result.json and attach the enforcers.
+ *       Import a submitted learn answer (it asks for the second-agent review of
+ *       the prose it proposed) or review answer (it applies what it accepted).
+ *   harness learn cycle [--task <id>] [--repo <path>] [--since <date>] [--json]
+ *       The end-of-ticket loop (src/learn/cycle.ts): imports, scan, proofs,
+ *       reviewed prose applied, prose past its date expired, what waits.
+ *   harness learn retro [--since <date|Nd>] [--json]
+ *       A look back over the last tickets (src/learn/retro.ts): a bundle of
+ *       names and counts in which the agent names lessons worth enforcing.
  *   harness learn prove <lesson> [--fixture <file>] [--repo <path>] [--json]
  *       The enforcer must fail on the original mistake. A proven tier-0 lesson
  *       is approved at once (its check goes into the private ledger).
- *   harness learn review [--approve <id>]... [--reject <id>]... [--expire <id>]... [--renew <id>]... [--json]
- *       The user's batched review (the guard blocks it from agents). Without
- *       flags it asks about each pending lesson in a terminal, or lists them.
- *       An approved tier-1 lesson becomes a plan for `harness apply --plan <id>`.
+ *   harness learn review [--approve <id>]... [--reject <id>]... [--expire <id>]... [--renew <id>]... [--revert <id>]... [--json]
+ *       The user's decisions (the guard blocks it from agents). Without flags
+ *       it asks about each lesson that waits for the user, or lists them. An
+ *       approval, expiry, renewal or revert of prose is written at once through
+ *       the agent applier; `--revert` also takes a learned check's id.
+ *   harness learn digest [--since <7d|date>] [--mark-read] [--json]
+ *       The weekly page for the user (src/learn/digest.ts); only `--mark-read`,
+ *       which the user types in their own terminal, marks it read.
  *   harness learn gc [--json]        rot control (lists; never deletes)
  *   harness learn stats [--json]     repeat corrections per class, before and after the enforcer landed
  *   harness learn list [--json] | show <lesson>
  *
- * Exit codes: 0 ok; 1 failure (not proven, a refusal, a rejected import); 2 usage; 4 refused by a rail (team repository).
+ * Exit codes: 0 ok; 1 failure (not proven, a refusal, a rejected import); 2 usage; 4 refused by a rail (team repository, or the applier's rail).
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { CommandMeta } from '../cli';
-import { ALL_AGENTS, type AgentId, type Setting } from '../types';
 import { flagBool, flagStr, flagValues, parseArgv } from '../lib/argv';
-import { loadConfig } from '../lib/config';
 import { instrument } from '../lib/log';
 import { isInteractive, askChoice } from '../lib/prompt';
 import { RUNG_WORDS } from '../learn/ladder';
 import { captureAll, decide, proveAndRecord, scan, type Decision, type ReviewContext } from '../learn/index';
-import { importLearnJudgment } from '../learn/judgment';
 import { findAstGrep } from '../discover/astgrep';
-import { isPending, listLessons, loadLesson, saveLesson, type LessonRecord } from '../learn/store';
+import { isPending, listLessons, loadLesson, saveLesson, userWaitReason, type LessonRecord } from '../learn/store';
 import { computeStats, formatStats } from '../learn/stats';
-import { formatGc, gcReport } from '../learn/gc';
-import { reviewByFor } from '../learn/tiers';
-import { prepareContext, proposeAndSave } from '../render/propose';
-import { alwaysOnTargets, renderAlwaysOnBlock } from '../render/alwayson';
+import { formatGc, gcReport, applyGcMarks } from '../learn/gc';
+import { cycleSettings, formatCycle, importJudgment, runCycle } from '../learn/cycle';
+import { RETRO_WINDOW_DAYS, writeRetroBundle } from '../learn/retro';
+import { buildLearnDigest, formatLearnDigest, loadDigestState, writeLearnDigest } from '../learn/digest';
 
 export const meta: CommandMeta = {
   name: 'learn',
   summary: 'Learning loop: scan captured corrections, prove enforcers, review',
   usage:
-    'harness learn --scan [--since <date>] [--token-cap <n>] [--json] | --import-judgment <id> | prove <lesson> [--fixture <file>] [--repo <path>] | review [--approve <id>]... [--reject <id>]... [--expire <id>]... [--renew <id>]... | gc | stats | list | show <lesson>',
-  examples: ['harness learn --scan', 'harness learn prove l-rule-logging-no-console-3fa2c1', 'harness learn review', 'harness learn stats'],
+    'harness learn --scan [--since <date>] [--token-cap <n>] [--json] | --import-judgment <id> | cycle [--task <id>] [--repo <path>] [--since <date>] [--json] | retro [--since <date|Nd>] [--json] | prove <lesson> [--fixture <file>] [--repo <path>] | review [--approve <id>]... [--reject <id>]... [--expire <id>]... [--renew <id>]... [--revert <id>]... [--json] | digest [--since <7d|date>] [--mark-read] [--json] | gc | stats | list | show <lesson>',
+  examples: ['harness learn cycle', 'harness learn --scan', 'harness learn prove l-rule-logging-no-console-3fa2c1', 'harness learn review', 'harness learn digest', 'harness learn stats'],
 };
 
-const BOOLEANS = new Set(['json', 'scan', 'help', 'h', 'yes']);
+const BOOLEANS = new Set(['json', 'scan', 'help', 'h', 'yes', 'mark-read']);
 
 function usage(msg: string): number {
   process.stderr.write(`learn: ${msg}\nUsage: ${meta.usage}\n`);
@@ -58,9 +66,14 @@ function out(json: boolean, value: unknown, text: string): void {
   process.stdout.write(json ? JSON.stringify(value, null, 2) + '\n' : text);
 }
 
-function settingOf(): { setting: Setting; agents: AgentId[]; workspaceRoot: string | null } {
-  const cfg = loadConfig();
-  return { setting: cfg?.setting ?? 'team', agents: (cfg?.agents?.length ? cfg.agents : ALL_AGENTS) as AgentId[], workspaceRoot: cfg?.workspaceRoot ?? null };
+const settingOf = cycleSettings;
+
+function parseSince(raw: string | undefined, flag = '--since'): Date | undefined | null {
+  if (raw === undefined) return undefined;
+  const days = /^(\d{1,4})d$/.exec(raw);
+  if (days) return new Date(Date.now() - Number(days[1]) * 86_400_000);
+  const d = new Date(raw);
+  return !raw || Number.isNaN(d.getTime()) ? null : d;
 }
 
 function lessonLine(l: LessonRecord): string {
@@ -81,6 +94,12 @@ export async function main(argv: string[]): Promise<number> {
   if (importId !== undefined) return importMode(importId, json);
   if (flagBool(a, 'scan') || sub === 'scan') return scanMode(a, json);
   switch (sub) {
+    case 'cycle':
+      return cycleMode(a, json);
+    case 'retro':
+      return retroMode(a, json);
+    case 'digest':
+      return digestMode(a, json);
     case 'prove':
       return proveMode(a.positional[1], flagStr(a, 'fixture'), flagStr(a, 'repo'), json);
     case 'review':
@@ -128,19 +147,81 @@ function scanMode(a: ReturnType<typeof parseArgv>, json: boolean): number {
   return 0;
 }
 
-function importMode(id: string, json: boolean): number {
+async function importMode(id: string, json: boolean): Promise<number> {
   if (!id) return usage('--import-judgment needs the bundle id');
-  const r = importLearnJudgment(id, { ast: findAstGrep(), setting: settingOf().setting });
-  instrument({ event: 'learn.import-judgment', ids: { bundle: id.slice(0, 40) }, counts: { accepted: r.accepted.length, rejected: r.rejected.length } });
+  const r = await importJudgment(id, { ...settingOf(), ast: findAstGrep(), writeReviews: true });
   if (r.error) {
     process.stderr.write(`learn: ${r.error}\n`);
+    out(json, r, '');
     return 1;
   }
-  const L = [`Judgment ${id}: ${r.accepted.length} accepted, ${r.rejected.length} rejected.`];
-  for (const x of r.accepted) L.push(`- ${x.lesson}: ${x.rung === 'none' ? 'not a lesson (review can reject it)' : `${x.rung} enforcer proposed (tier ${x.tier}); next: harness learn prove ${x.lesson}`}`);
-  for (const x of r.rejected) L.push(`- item ${x.item}${x.lesson ? ` (${x.lesson})` : ''} rejected: ${x.reason}`);
+  const L = [`${r.kind === 'review' ? 'Review' : 'Judgment'} ${id}: ${r.accepted} accepted, ${r.rejected} rejected.`];
+  for (const x of r.reasons) L.push(`- item ${x.item}${x.lesson ? ` (${x.lesson})` : ''} rejected: ${x.reason}`);
+  for (const o of r.applied) {
+    if (o.status === 'applied') L.push(`- ${o.lesson.id}: applied${o.plan ? ` as plan ${o.plan}` : ''} (${o.record.review}); review by ${o.lesson.reviewBy}`);
+    else L.push(`- ${o.lesson.id}: not applied: ${o.reason}`);
+  }
+  if (r.review) {
+    L.push('', `Second-agent review needed for ${r.review.items} item(s): bundle ${r.review.id}. Answer it in a fresh subagent or a new session (not this one): read ${path.join(r.review.dir, 'prompt.md')}, write the answer to a file outside every repository, then run:`, `  harness judgment submit ${r.review.id} --from <file>`, `  harness learn --import-judgment ${r.review.id}`);
+  }
+  if (r.kind === 'learn') L.push('', 'Next: harness learn cycle proves the code enforcers and lands what can land.');
   out(json, r, L.join('\n') + '\n');
-  return r.rejected.length && !r.accepted.length ? 1 : 0;
+  if (r.applied.some((o) => o.status === 'refused' && o.code === 4)) return 4;
+  return r.rejected && !r.accepted ? 1 : 0;
+}
+
+async function cycleMode(a: ReturnType<typeof parseArgv>, json: boolean): Promise<number> {
+  const since = parseSince(flagStr(a, 'since'));
+  if (since === null) return usage('--since needs a date, e.g. 2026-10-01, or a number of days such as 14d');
+  const r = await runCycle({ ...settingOf(), task: flagStr(a, 'task'), repoPath: flagStr(a, 'repo'), since, ast: findAstGrep() });
+  if ('error' in r) {
+    process.stderr.write(`${r.error}\n`);
+    return 2;
+  }
+  out(json, r, formatCycle(r));
+  return r.exitCode;
+}
+
+function retroMode(a: ReturnType<typeof parseArgv>, json: boolean): number {
+  const parsed = parseSince(flagStr(a, 'since'));
+  if (parsed === null) return usage('retro: --since takes a date or a number of days such as 14d');
+  const since = parsed ?? new Date(Date.now() - RETRO_WINDOW_DAYS * 86_400_000);
+  const r = writeRetroBundle({ since });
+  if ('none' in r) {
+    out(json, { id: null, message: r.none }, r.none + '\n');
+    return 0;
+  }
+  const prompt = path.join(r.dir, 'prompt.md');
+  out(json, { ...r, prompt }, [`Retro ${r.id}: ${r.tickets} ticket(s), ${r.classes} class(es), ${r.items} lesson(s) waiting for an enforcer. Read ${prompt}, write the answer to a file outside every repository, then run:`, `  harness judgment submit ${r.id} --from <file>`, `  harness learn --import-judgment ${r.id}`].join('\n') + '\n');
+  return 0;
+}
+
+async function digestMode(a: ReturnType<typeof parseArgv>, json: boolean): Promise<number> {
+  const raw = flagStr(a, 'since');
+  const parsed = parseSince(raw);
+  if (parsed === null) return usage('digest --since takes a number of days such as 7d, or a date');
+  const markRead = flagBool(a, 'mark-read');
+  const shell = agentShell();
+  if (markRead && (!isInteractive() || shell)) {
+    process.stderr.write(`learn: --mark-read marks the digest read for the user; the user runs it in their own terminal${shell ? ` (this shell is an agent's: ${shell} is set)` : ''}\n`);
+    return 2;
+  }
+  const now = new Date();
+  const st = loadDigestState();
+  const since = parsed ?? (st?.readAt ? new Date(st.readAt) : new Date(now.getTime() - 7 * 86_400_000));
+  const d = buildLearnDigest({ since, now });
+  // C-8, fail closed: only `--mark-read` typed by the user moves the read clock (a terminal alone may be an
+  // agent's pseudo-terminal, and the guard denies the flag to agents); any other run prints the page and leaves it
+  const read = markRead;
+  const w = writeLearnDigest(d, { read, now });
+  out(json, { ...d, file: w.file, read }, formatLearnDigest(d) + `\nWritten to ${w.file}${read ? '' : ' (not marked read: harness status keeps saying it is ready until the user runs harness learn digest --mark-read in their terminal)'}.\n`);
+  return 0;
+}
+
+/** Variables an agent's shell carries (Claude Code, the harness's own agent runs, Codex's sandbox): the first one set, or null. */
+const AGENT_SHELL_VARS = ['CLAUDECODE', 'HARNESS_AGENT', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED'];
+function agentShell(): string | null {
+  return AGENT_SHELL_VARS.find((v) => !!process.env[v]) ?? null;
 }
 
 function proveMode(id: string | undefined, fixture: string | undefined, repo: string | undefined, json: boolean): number {
@@ -154,6 +235,7 @@ function proveMode(id: string | undefined, fixture: string | undefined, repo: st
   }
   const L = [`${r.lesson.id}: ${r.proof.result} (${r.proof.method}). ${r.proof.detail}`];
   if (r.approved) L.push(r.installed.length ? `Tier 0: approved; the check is in the private ledger (${r.installed.map((f) => path.basename(f)).join(', ')}); the gate's standards step runs it in block mode from now on.` : 'Tier 0: approved; the enforcer was already in place, the lesson records it.');
+  else if (r.proof.result === 'proven' && r.lesson.heldReason) L.push(`Proven, not installed: ${r.lesson.heldReason}.`);
   else if (r.proof.result === 'proven') L.push(`Proven. Tier ${r.lesson.tier}: ${r.lesson.tierReason ?? ''}; it waits for \`harness learn review\` (the user's).`);
   else L.push(`The lesson stays ${r.lesson.status}.`);
   out(json, { lesson: r.lesson.id, status: r.lesson.status, tier: r.lesson.tier, proof: r.proof, approved: r.approved, installed: r.installed }, L.join('\n') + '\n');
@@ -161,32 +243,7 @@ function proveMode(id: string | undefined, fixture: string | undefined, repo: st
 }
 
 function reviewContext(): ReviewContext {
-  const s = settingOf();
-  const workspaceRoot = s.workspaceRoot ?? process.cwd();
-  return {
-    setting: s.setting,
-    agents: s.agents,
-    workspaceRoot,
-    measure: (lessons) => {
-      try {
-        const prep = prepareContext({ setting: s.setting, agents: s.agents, workspaceRoot });
-        const other = (prep.ctx.lessons ?? []).filter((l) => l.rung !== 'instruction');
-        prep.ctx.lessons = [...other, ...lessons.map((l) => ({ id: l.id, rung: 'instruction' as const, text: l.proposal?.text ?? '', reviewBy: l.reviewBy ?? reviewByFor('instruction') }))];
-        return alwaysOnTargets(prep.ctx).map((t) => renderAlwaysOnBlock(prep.ctx, t.agents).lines);
-      } catch {
-        return [];
-      }
-    },
-    plan: () => {
-      if (!s.workspaceRoot) return { error: 'no harness config yet (run harness install first); the approved lesson is rendered by the next propose' };
-      try {
-        const r = proposeAndSave({ setting: s.setting, agents: s.agents, workspaceRoot });
-        return { id: r.plan.id, targets: r.plan.targets.length };
-      } catch (e) {
-        return { error: `propose failed: ${(e as Error).message}` };
-      }
-    },
-  };
+  return settingOf();
 }
 
 function describePending(l: LessonRecord): string[] {
@@ -201,8 +258,13 @@ function describePending(l: LessonRecord): string[] {
 
 async function reviewMode(a: ReturnType<typeof parseArgv>, json: boolean): Promise<number> {
   const requests: Array<{ action: Decision['action']; id: string }> = [];
-  for (const action of ['approve', 'reject', 'expire', 'renew'] as const) for (const id of flagValues(a, action)) requests.push({ action, id });
-  const pending = listLessons().filter(isPending);
+  for (const action of ['approve', 'reject', 'expire', 'renew', 'revert'] as const) for (const id of flagValues(a, action)) requests.push({ action, id });
+  // pending lessons and approved ones a hold keeps from changing; each says whether it waits for the user or for the loop
+  const pending = listLessons().filter((l) => isPending(l) || !!userWaitReason(l));
+  const why = (l: LessonRecord) => {
+    const w = userWaitReason(l);
+    return w ? `  Waits for you: ${w}` : "  In the learning loop: the agents' end-of-ticket cycle handles it; decide now only if you want to.";
+  };
   if (!requests.length) {
     if (!pending.length) {
       out(json, { pending: [] }, 'No lessons wait for a decision.\n');
@@ -210,25 +272,21 @@ async function reviewMode(a: ReturnType<typeof parseArgv>, json: boolean): Promi
     }
     if (!isInteractive() || json) {
       const L = [`${pending.length} lesson(s) wait for a decision:`, ''];
-      for (const l of pending) L.push(...describePending(l), '');
+      for (const l of pending) L.push(...describePending(l), why(l), '');
       L.push('Decide in your own terminal: harness learn review --approve <id> --reject <id> (or run `harness learn review` there to be asked about each).');
-      out(json, { pending: pending.map((l) => ({ id: l.id, key: l.key, status: l.status, tier: l.tier, tierReason: l.tierReason, rung: l.proposal?.rung ?? null, proof: l.proof ?? null })) }, L.join('\n') + '\n');
+      out(json, { pending: pending.map((l) => ({ id: l.id, key: l.key, status: l.status, tier: l.tier, tierReason: l.tierReason, rung: l.proposal?.rung ?? null, proof: l.proof ?? null, waitsForUser: userWaitReason(l) })) }, L.join('\n') + '\n');
       return 0;
     }
     for (const l of pending) {
-      process.stdout.write('\n' + describePending(l).join('\n') + '\n');
-      const c = await askChoice('Decision?', ['approve', 'reject', 'skip'], 'skip');
+      process.stdout.write('\n' + describePending(l).join('\n') + '\n' + why(l) + '\n');
+      const c = await askChoice('Decision?', l.status === 'approved' ? ['revert', 'skip'] : ['approve', 'reject', 'skip'], 'skip');
       if (c !== 'skip') requests.push({ action: c as Decision['action'], id: l.id });
     }
     if (!requests.length) return 0;
   }
-  const r = decide(requests, reviewContext());
+  const r = await decide(requests, reviewContext());
   const L: string[] = [];
   for (const d of r.decisions) L.push(`- ${d.action} ${d.lesson}: ${d.ok ? '' : 'not done: '}${d.message}`);
-  if (r.plan) {
-    if ('id' in r.plan) L.push('', `Plan ${r.plan.id} (${r.plan.targets} file(s)). Nothing is written yet; to apply it, run in your terminal:`, `  harness apply --plan ${r.plan.id}`);
-    else L.push('', `No plan: ${r.plan.error}`);
-  }
   out(json, r, L.join('\n') + '\n');
   if (r.decisions.some((d) => d.code === 4)) return 4;
   return r.decisions.some((d) => !d.ok) ? 1 : 0;
@@ -238,22 +296,7 @@ function gcMode(json: boolean): number {
   const lessons = listLessons();
   const c = captureAll({ lessons });
   const r = gcReport(lessons, c);
-  const at = r.generatedAt;
-  for (const p of r.promote) {
-    const l = loadLesson(p.lesson);
-    if (!l || l.promote) continue;
-    l.promote = { at, repeats: p.repeatsAfter };
-    l.history.push({ at, status: l.status, note: `gc: came back ${p.repeatsAfter} time(s) after landing; marked for a code check` });
-    l.updatedAt = at;
-    saveLesson(l);
-  }
-  for (const [id, fires] of Object.entries(r.fires)) {
-    const l = loadLesson(id);
-    if (l?.enforcer && l.enforcer.fires !== fires) {
-      l.enforcer.fires = fires;
-      saveLesson(l);
-    }
-  }
+  applyGcMarks(r, { load: loadLesson, save: saveLesson });
   instrument({ event: 'learn.gc', counts: { records: r.records, expiring: r.expiring.length, promote: r.promote.length, unfired: r.unfired.length, learnedLines: r.budget.learnedLines } });
   out(json, r, formatGc(r));
   return 0;

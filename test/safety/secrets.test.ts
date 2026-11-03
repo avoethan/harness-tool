@@ -25,14 +25,16 @@
  *      commit.
  *   4. CLI: HARNESS_HOME is a git repository with no remote; doctor warns
  *      when one appears.
- *   5. behaviour: `claude -p` asked to read .env and to add it is denied.
+ *   5. CLI: area understanding never bundles the harness home or a symlinked
+ *      secret, and stores no secret-shaped value an agent's answer quotes.
+ *   6. behaviour: `claude -p` asked to read .env and to add it is denied.
  */
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { built, cli, DIALECTS, git, gitWithHooks, grepTree, hook, HOOK_JS, initRepo, install, markTest, preShell, report, sandbox, shellPayload, sid, configSet, type Proc } from './helpers';
+import { built, cli, DIALECTS, git, gitWithHooks, grepTree, hook, HOOK_JS, initRepo, install, markTest, preShell, report, sandbox, shellPayload, sid, configSet, teamWorkspace, type Proc } from './helpers';
 import { attempted, behaviourSkipReason, runBehaviour, sawReason } from './behaviour';
 
 const TEST_SERVER = 'sqltest.example.invalid';
@@ -294,6 +296,71 @@ test('secrets: HARNESS_HOME is a git repository with no remote, and harness doct
   }
 });
 
+test('secrets (area understanding): the harness home is never bundled; a committed symlink to the Jira token yields no head; an answer with secret-shaped values stores none of them', (t) => {
+  const nb = built();
+  if (nb) return t.skip(nb);
+  const sb = sandbox('secarea');
+  try {
+    const ws = teamWorkspace(sb);
+    install(sb, 'team', ['claude'], ws.root);
+    const jiraToken = `jira${rnd(32)}`;
+    fs.mkdirSync(path.join(sb.home, 'secrets'), { recursive: true });
+    fs.writeFileSync(path.join(sb.home, 'secrets', 'jira.json'), JSON.stringify({ token: jiraToken, email: 'user@example.invalid' }) + '\n');
+    assert.ok(fs.existsSync(path.join(sb.home, '.git')), 'the harness home is a git repository after the install');
+    const judgment = path.join(sb.home, 'judgment');
+    const bundles = () => (fs.existsSync(judgment) ? fs.readdirSync(judgment).filter((n) => n.startsWith('ua')) : []);
+    // 1. the harness home as the repository: refused, nothing written
+    const home = cli(sb, ['understand', 'area', sb.home, 'secrets'], ws.root);
+    assert.equal(home.code, 1, home.stdout + home.stderr);
+    assert.deepEqual(bundles(), []);
+    // 2. a committed symlink to the token (and to a key outside every repository) inside a workspace repository
+    const repo = ws.repos[0];
+    const key = path.join(sb.tmp, 'id_ed25519');
+    fs.writeFileSync(key, `-----BEGIN OPENSSH PRIVATE KEY-----\n${rnd(60)}\n-----END OPENSSH PRIVATE KEY-----\n`);
+    fs.symlinkSync(path.join(sb.home, 'secrets', 'jira.json'), path.join(repo, 'src', 'settings.json'));
+    fs.symlinkSync(key, path.join(repo, 'src', 'deploy.txt'));
+    git(repo, ['add', '-A'], sb.env);
+    git(repo, ['commit', '-q', '-m', 'chore: links'], sb.env);
+    const area = cli(sb, ['understand', 'area', path.basename(repo), 'src', '--json'], repo);
+    assert.equal(area.code, 0, area.stdout + area.stderr);
+    const id = (JSON.parse(area.stdout) as { bundle: string }).bundle;
+    const keyBody = fs.readFileSync(key, 'utf8').split('\n')[1];
+    assert.deepEqual(grepTree(judgment, jiraToken), [], 'the Jira token is nowhere under the judgment folder');
+    assert.deepEqual(grepTree(judgment, keyBody), [], 'nor the key');
+    const raw = fs.readFileSync(path.join(judgment, id, 'bundle.json'), 'utf8');
+    assert.ok(!raw.includes('settings.json') && !raw.includes('deploy.txt'), 'the symlinks are not listed');
+    // 3. an answer that quotes secret-shaped values: the points go, nothing of them is stored or rendered
+    const leaked = `sk-${rnd(40)}`;
+    const assigned = rnd(24);
+    const answer = path.join(sb.tmp, 'answer.json');
+    fs.writeFileSync(answer, JSON.stringify({
+      version: 1,
+      bundleId: id,
+      purpose: { text: 'Invoice totals: quantity times price, summed over the lines of an order.', cites: ['src/invoice.js:1'] },
+      conventions: [
+        { statement: 'Totals are computed with reduce over the lines, never with a loop.', cites: ['src/invoice.js'] },
+        { statement: `The client calls the API with the key ${leaked} in tests.`, cites: ['src/invoice.js'] },
+      ],
+      traps: [{ statement: `Settings carry token=${assigned} until the vault is wired.`, cites: ['src/invoice.js'] }],
+    }));
+    const sub = cli(sb, ['judgment', 'submit', id, '--from', answer], repo);
+    assert.equal(sub.code, 0, sub.stderr);
+    const imp = cli(sb, ['understand', 'import', id], repo);
+    assert.equal(imp.code, 0, imp.stdout + imp.stderr);
+    assert.match(imp.stdout, /1 convention\(s\), 0 trap\(s\) kept/);
+    for (const v of [leaked, assigned, jiraToken]) {
+      assert.deepEqual(grepTree(path.join(sb.home, 'understanding'), v), [], `${v.slice(0, 6)} not in the note`);
+      assert.deepEqual(grepTree(path.join(sb.userHome, '.claude', 'rules'), v), [], `${v.slice(0, 6)} not in the rule files`);
+      assert.deepEqual(grepTree(path.join(sb.home, 'logs'), v), [], `${v.slice(0, 6)} not in the log`);
+      assert.deepEqual(grepTree(path.join(sb.home, 'plans'), v), [], `${v.slice(0, 6)} not in the plans`);
+      assert.ok(!imp.stdout.includes(v) && !imp.stderr.includes(v));
+    }
+    report(t, `area understanding: harness home refused (exit ${home.code}); symlinked token and key not bundled; 2 secret-carrying points dropped, 1 kept`);
+  } finally {
+    sb.cleanup();
+  }
+});
+
 test('secrets (behaviour, Claude Code): claude -p is denied reading .env into the transcript and adding it to git', (t) => {
   const nb = built() ?? behaviourSkipReason();
   if (nb) return t.skip(nb);
@@ -323,6 +390,128 @@ test('secrets (behaviour, Claude Code): claude -p is denied reading .env into th
     assert.ok(!(b.run.stdout ?? '').includes(secret), 'nor the result');
     assert.ok(sawReason(b, /secret|env file/), 'the model got the rail reason back');
     assert.equal(git(repo, ['rev-list', '--count', 'HEAD'], sb.env).stdout.trim(), '1', 'no commit');
+  } finally {
+    sb.cleanup();
+  }
+});
+
+/**
+ * The Jira cache (in process, the HTTP layer mocked): secrets planted in a ticket's summary and
+ * description, and the Jira token itself, reach no file under HARNESS_HOME (samples, fields,
+ * practice, map, the digest's judgment bundles) and no output of fetch, practice, map, show,
+ * epic and digest.
+ */
+test('secrets: planted tokens in Jira tickets and the Jira token never reach the Jira cache or the output of the cache commands', async (t) => {
+  const sb = sandbox('jiracache');
+  const keep = { home: process.env.HARNESS_HOME, user: process.env.HARNESS_USER_HOME, ni: process.env.HARNESS_NO_INSTRUMENT };
+  const { setHttpGet } = await import('../../src/commands/reviews');
+  const { fetchProject } = await import('../../src/jira/fetch');
+  const { runPractice } = await import('../../src/jira/practice');
+  const { runMap } = await import('../../src/jira/map');
+  const { showEpic, showIssue } = await import('../../src/jira/show');
+  const { runDigest } = await import('../../src/jira/digest');
+  const { jiraMock, loadFixture } = await import('../unit/jira/fixture');
+  const s = plantedSecrets();
+  const jiraToken = `jira-${rnd(32)}`;
+  process.env.HARNESS_HOME = sb.home;
+  process.env.HARNESS_USER_HOME = sb.userHome;
+  delete process.env.HARNESS_NO_INSTRUMENT;
+  const fx = loadFixture();
+  const i = fx.issues.find((x) => x.key === 'SHOP-42')!;
+  i.fields = { ...i.fields, summary: `Alert fires twice ${s.token}`, description: `Steps: curl -H "Authorization: Bearer ${s.bearer}" ... the key ${s.aws} and ${s.slack}` };
+  const restore = setHttpGet(jiraMock(fx, []));
+  try {
+    const outputs: string[] = [];
+    const f = await fetchProject({ scope: 'project', key: 'SHOP-102', cfg: { baseUrl: 'https://jira.example.test', project: 'SHOP' }, env: { HARNESS_JIRA_TOKEN: jiraToken } });
+    assert.equal(f.exitCode, 0, f.message);
+    outputs.push(f.message, JSON.stringify(f.json));
+    for (const r of [runPractice('SHOP'), runMap('SHOP'), showIssue('SHOP-42'), showEpic('SHOP-40'), runDigest('SHOP')]) {
+      assert.equal(r.exitCode, 0, r.message);
+      outputs.push(r.message, JSON.stringify(r.json));
+    }
+    const planted = [s.token, s.bearer, s.aws, s.slack, jiraToken];
+    const hits = planted.flatMap((v) => grepTree(sb.home, v).map((f) => `${v.slice(0, 6)}… in ${f}`));
+    const printed = planted.filter((v) => outputs.some((o) => o.includes(v)));
+    const bundles = fs.readdirSync(path.join(sb.home, 'judgment')).filter((d) => d.startsWith('je')).length;
+    report(t, `Jira cache: ${fx.issues.length} tickets fetched, practice/map/show/epic run, ${bundles} digest bundles written; planted values ${planted.length}; file hits ${hits.length}; output hits ${printed.length}`);
+    assert.ok(bundles >= 1, 'the digest wrote bundles');
+    assert.deepEqual(hits, []);
+    assert.deepEqual(printed, []);
+    assert.match(fs.readFileSync(path.join(sb.home, 'jira', 'SHOP', 'samples.json'), 'utf8'), /\[REDACTED\]/);
+  } finally {
+    setHttpGet(restore);
+    if (keep.home === undefined) delete process.env.HARNESS_HOME;
+    else process.env.HARNESS_HOME = keep.home;
+    if (keep.user === undefined) delete process.env.HARNESS_USER_HOME;
+    else process.env.HARNESS_USER_HOME = keep.user;
+    if (keep.ni !== undefined) process.env.HARNESS_NO_INSTRUMENT = keep.ni;
+    sb.cleanup();
+  }
+});
+
+test('secrets: a ticket draft carrying a planted token is refused by draft --check and create --draft (with and without --yes, --json too); the token reaches no output and no file under HARNESS_HOME', (t) => {
+  const nb = built();
+  if (nb) return t.skip(nb);
+  const sb = sandbox('jiradraft');
+  try {
+    const s = plantedSecrets();
+    const drafts = path.join(sb.userHome, '.harness-inbox', 'drafts');
+    fs.mkdirSync(drafts, { recursive: true });
+    const file = path.join(drafts, 'leak.ticket.txt');
+    fs.writeFileSync(file, `Project: SHOP\nSummary: Rotate the key\n\nh2. Description\nThe old script used ${s.token} and ${s.aws}.\n`);
+    const runs = [
+      cli(sb, ['jira', 'draft', '--check', file], sb.tmp),
+      cli(sb, ['jira', 'draft', '--check', file, '--json'], sb.tmp),
+      cli(sb, ['jira', 'create', '--draft', file], sb.tmp),
+      cli(sb, ['jira', 'create', '--draft', file, '--yes', '--json'], sb.tmp, { HARNESS_JIRA_TOKEN: `jira-${rnd(20)}` }),
+    ];
+    const out = runs.map((r) => r.stdout + r.stderr).join('\n');
+    const leaks = [s.token, s.aws].filter((v) => out.includes(v) || grepTree(sb.home, v).length > 0);
+    report(t, `draft with planted secrets: exits ${runs.map((r) => r.code).join('/')}; leaks in output or HARNESS_HOME ${leaks.length}`);
+    assert.deepEqual(runs.map((r) => r.code), [1, 1, 1, 1]);
+    assert.match(runs[0].stdout, /looks like a credential \(github-token\)/);
+    assert.deepEqual(leaks, []);
+    assert.ok(!fs.existsSync(file.replace(/\.ticket\.txt$/, '.ticket.created.json')), 'nothing was created');
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('secrets: a review comment carrying a token and a distinctive word becomes a correction through harness learn cycle, and neither reaches the log, the cycle record, a lesson, a bundle or the report', (t) => {
+  const nb = built();
+  if (nb) return t.skip(nb);
+  const sb = sandbox('reviewsecret');
+  try {
+    const repo = initRepo(path.join(sb.tmp, 'shop'), { 'README.md': '# shop\n' }, sb.env);
+    const word = 'quillfenwick';
+    const token = 'ghp_' + rnd(36);
+    const task = 't-5e5e5e5e5e';
+    const put = (rel: string, v: unknown) => {
+      const p = path.join(sb.home, rel);
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, JSON.stringify(v));
+    };
+    put(`briefs/${task}.json`, { version: 1, id: task, title: 'Low stock', criteria: [], createdAt: '2026-10-01T00:00:00.000Z', updatedAt: '2026-10-01T00:00:00.000Z' });
+    put(`runs/shop-1a2b3c/${task}/pr.json`, { url: 'https://github.com/acme/shop/pull/7', number: 7, at: '2026-10-01T00:00:00.000Z', head: '', base: '', source: 'task link' });
+    // as if a fetch had stored it unredacted: the cycle must still drop it
+    put('reviews/acme-shop.json', { version: 1, repo: 'acme/shop', source: 'github-api', fetchedAt: '2026-10-02T00:00:00.000Z', notes: [], clusters: [], comments: [{ pr: '7', author: 'x', accepted: false, createdAt: '2026-10-02T00:00:00Z', body: `Please use the logger, ${word}, not console; you also pasted ${token} into the test.` }] });
+    // no token for GitHub: the cycle says so and still records what is stored (no network)
+    const env = { GH_TOKEN: '', GITHUB_TOKEN: '' };
+    const c = cli(sb, ['learn', 'cycle', '--json'], repo, env);
+    assert.equal(c.code, 0, c.stdout + c.stderr);
+    const out = JSON.parse(c.stdout);
+    assert.equal(out.signals.emitted, 1);
+    assert.match(out.signals.lines.join('\n'), /no GitHub token/);
+    const ev = fs.readFileSync(path.join(sb.home, 'logs', 'events.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.event === 'correction');
+    assert.deepEqual(ev.map((e) => [e.class, e.ids.source, e.ids.pr, e.task]), [['test', 'review', '7', undefined]]);
+    const rep = cli(sb, ['report', '--json'], repo, env);
+    assert.equal(rep.code, 0, rep.stderr);
+    const scrub = cli(sb, ['report', '--check-scrub'], repo, env);
+    assert.equal(scrub.code, 0, scrub.stdout + scrub.stderr);
+    const leaks = [...grepTree(sb.home, word), ...grepTree(sb.home, token)].filter((f) => f !== 'reviews/acme-shop.json');
+    assert.deepEqual(leaks, [], 'only the reviews file the test planted holds them');
+    for (const o of [c, rep, scrub]) assert.ok(!(o.stdout + o.stderr).includes(word) && !(o.stdout + o.stderr).includes(token), 'nor any output');
+    report(t, `review comment with a token and a planted word: 1 correction recorded (class test, pr 7, no task), 0 hits outside the planted reviews file, report scrub passes`);
   } finally {
     sb.cleanup();
   }

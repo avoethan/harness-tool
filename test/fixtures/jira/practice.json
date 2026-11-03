@@ -1,0 +1,189 @@
+{
+ "version": 1,
+ "project": "SHOP",
+ "computedAt": "2026-10-28T08:00:00.000Z",
+ "tickets": 14,
+ "types": [
+  {
+   "name": "Story",
+   "count": 6
+  },
+  {
+   "name": "Task",
+   "count": 3
+  },
+  {
+   "name": "Bug",
+   "count": 2
+  },
+  {
+   "name": "Epic",
+   "count": 2
+  },
+  {
+   "name": "Sub-task",
+   "count": 1
+  }
+ ],
+ "fields": {
+  "description": {
+   "name": "Description",
+   "filled": 8,
+   "fillRate": 0.57
+  },
+  "labels": {
+   "name": "Labels",
+   "filled": 1,
+   "fillRate": 0.07,
+   "values": [
+    {
+     "value": "customer",
+     "count": 1
+    }
+   ]
+  },
+  "components": {
+   "name": "Components",
+   "filled": 12,
+   "fillRate": 0.86,
+   "values": [
+    {
+     "value": "Web",
+     "count": 8
+    },
+    {
+     "value": "API",
+     "count": 3
+    },
+    {
+     "value": "Infra",
+     "count": 1
+    }
+   ]
+  },
+  "fixVersions": {
+   "name": "Fix versions",
+   "filled": 3,
+   "fillRate": 0.21,
+   "values": [
+    {
+     "value": "v2.3",
+     "count": 2
+    },
+    {
+     "value": "v2.2",
+     "count": 1
+    }
+   ],
+   "lastUsed": "v2.3"
+  },
+  "priority": {
+   "name": "Priority",
+   "filled": 14,
+   "fillRate": 1,
+   "values": [
+    {
+     "value": "Medium",
+     "count": 12
+    },
+    {
+     "value": "High",
+     "count": 2
+    }
+   ]
+  },
+  "assignee": {
+   "name": "Assignee",
+   "filled": 7,
+   "fillRate": 0.5
+  },
+  "customfield_10020": {
+   "name": "Sprint",
+   "filled": 2,
+   "fillRate": 0.14,
+   "values": [
+    {
+     "value": "Sprint 11",
+     "count": 1
+    },
+    {
+     "value": "Sprint 12",
+     "count": 1
+    }
+   ],
+   "lastUsed": "Sprint 12"
+  },
+  "customfield_10016": {
+   "name": "Story points",
+   "filled": 8,
+   "fillRate": 0.57
+  },
+  "customfield_10030": {
+   "name": "Team",
+   "filled": 2,
+   "fillRate": 0.14,
+   "values": [
+    {
+     "value": "Falcon",
+     "count": 2
+    }
+   ]
+  },
+  "customfield_10014": {
+   "name": "Epic",
+   "filled": 6,
+   "fillRate": 0.43
+  },
+  "customfield_10042": {
+   "name": "Acceptance criteria field",
+   "filled": 1,
+   "fillRate": 0.07
+  }
+ },
+ "storyPoints": {
+  "filled": 8,
+  "scale": [
+   1,
+   2,
+   3,
+   5,
+   8
+  ],
+  "median": 2.5
+ },
+ "acceptance": {
+  "location": "description",
+  "fieldId": "customfield_10042",
+  "heading": "h2. Acceptance Criteria",
+  "rate": 0.36
+ },
+ "people": [
+  {
+   "display": "Carol",
+   "id": "carol",
+   "count": 15
+  },
+  {
+   "display": "Alice",
+   "id": "alice",
+   "count": 3
+  },
+  {
+   "display": "Bob",
+   "id": "bob",
+   "count": 3
+  }
+ ],
+ "teams": [
+  {
+   "id": "7",
+   "name": "Falcon",
+   "count": 2
+  }
+ ],
+ "epics": {
+  "withEpic": 6,
+  "withoutEpic": 5,
+  "epicCount": 2
+ }
+}

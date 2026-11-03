@@ -6,7 +6,14 @@
  * version renders, and
  *   - replace the ones still pristine (exactly what the harness wrote),
  *   - show a diff for the ones edited since (never written),
- *   - union any new settings entries (nothing existing is removed),
+ *   - create the skills the new version renders that the install does not
+ *     have yet (none on disk, no manifest entry, not rejected),
+ *   - union any new settings entries; the only things removed are harness
+ *     entries the manifest records as harness-added that point at another
+ *     copy of the harness, and the rules an older version wrote and this one
+ *     retired (0.13's deny of all of `harness jira`) unless a rule of the
+ *     user's names the same command (src/lifecycle/owned.ts); never the
+ *     user's own entries,
  *   - re-sign the integrity manifest, so the hooks trust the new hook files.
  *
  * The user's command (the guard blocks it from agent tool calls). The write
@@ -31,7 +38,9 @@ import { classifyEntry, loadManifest, manifestPathFor, resignIntegrity, samePath
 import { savePlan } from '../lifecycle/plans';
 import { renderHarness } from '../render/index';
 import { posix, showHidden, upsertBlock } from '../render/model';
-import { formatPlan, newPlanId, prepareContext } from '../render/propose';
+import { applyMovedState, formatPlan, loadRejections, newPlanId, prepareContext, renderedToTarget, type TargetBuilding } from '../render/propose';
+import { ownedArrayElements, pruneStaleOwned, userBacksRetired } from '../lifecycle/owned';
+import { runAssess } from '../assess/index';
 import { parseJsonc, unionJson } from '../lib/jsonc';
 
 export const meta: CommandMeta = {
@@ -43,6 +52,8 @@ export const meta: CommandMeta = {
 
 export interface UpdateReport {
   replaced: string[];
+  /** Skills the new version renders that the install does not have yet. */
+  created: string[];
   unioned: string[];
   editedSince: Array<{ path: string; diff: string }>;
   missing: string[];
@@ -71,8 +82,10 @@ export function buildUpdate(setting: Setting, repoRoot: string | null): { plan: 
   const agents = (repoCfg?.agents ?? cfg.agents) as AgentId[];
   const workspaceRoot = setting === 'personal' && repoRoot ? repoRoot : cfg.workspaceRoot;
   const prep = prepareContext({ setting, agents, workspaceRoot, config: cfg });
+  // the rules and notes earlier proposals moved out of the user's files render as the install wrote them
+  applyMovedState(prep.ctx, prep.harnessHome);
   const rendered = renderHarness(prep.ctx, { safety: [] });
-  const report: UpdateReport = { replaced: [], unioned: [], editedSince: [], missing: [], notRendered: [], unchanged: 0 };
+  const report: UpdateReport = { replaced: [], created: [], unioned: [], editedSince: [], missing: [], notRendered: [], unchanged: 0 };
   const targets: PlanTarget[] = [];
   for (const entry of m.files) {
     if (entry.afterSha === '') continue; // a file the harness deleted
@@ -97,12 +110,26 @@ export function buildUpdate(setting: Setting, repoRoot: string | null): { plan: 
       report.editedSince.push({ path: entry.path, diff: showHidden(unifiedDiff(posix(entry.path), cur, fresh)) });
       continue;
     }
-    const t: PlanTarget = { path: entry.path, owner: entry.owner, action: 'modify', beforeSha: cur === null ? null : sha256(cur), after: fresh, diff: showHidden(unifiedDiff(posix(entry.path), cur, fresh)), hunks: rf.hunks.map((h) => ({ ...h, reason: `self-update: ${h.reason}` })) };
+    const t: PlanTarget = { path: entry.path, owner: entry.owner, action: 'modify', beforeSha: cur === null ? null : sha256(cur), after: fresh, diff: showHidden(unifiedDiff(posix(entry.path), cur, fresh)), role: rf.role, hunks: rf.hunks.map((h) => ({ ...h, reason: `self-update: ${h.reason}` })) };
     if (rf.mode !== undefined) t.mode = rf.mode;
     targets.push(t);
     report.replaced.push(entry.path);
   }
-  // settings files: union the newly rendered fragment (new hook events or rules); never removes anything
+  // skills new in this version (the 0.14 jira skill on a 0.13 install): created as install would, unless the user rejected them
+  const tb: TargetBuilding = { manifests: [m], rejections: loadRejections(), suppressed: [], notes: [] };
+  for (const rf of rendered.files) {
+    if (rf.kind !== 'text' || (rf.role !== 'skill' && rf.role !== 'skill-ref')) continue;
+    if (m.files.some((e) => samePath(e.path, rf.path)) || readTextOr(rf.path, null) !== null) continue;
+    const t = renderedToTarget(tb, rf);
+    if (!t) continue;
+    t.hunks = t.hunks.map((h) => ({ ...h, reason: `self-update: ${h.reason}` }));
+    targets.push(t);
+    report.created.push(rf.path);
+  }
+  // settings files: union the newly rendered fragment (new hook events or rules); the only entries removed are
+  // harness-added ones (per the manifest) this version no longer renders, such as 0.13's deny of all of `harness jira`,
+  // and that one only when no deny or ask rule of the user's, anywhere the assessment looks, names `harness jira`
+  const keepRetired = userBacksRetired(runAssess({ workspace: workspaceRoot, setting, agents, userHome: prep.userHome, includes: cfg.include ?? [] }).report.safetyRules, [m, ...prep.manifests]);
   const settingsPaths = new Set([...m.settingsEdits.map((e) => path.resolve(e.path)), ...m.files.map((f) => path.resolve(f.path))]);
   for (const rf of rendered.files.filter((f) => f.kind === 'json' && settingsPaths.has(path.resolve(f.path)))) {
     const cur = readTextOr(rf.path, null);
@@ -111,12 +138,13 @@ export function buildUpdate(setting: Setting, repoRoot: string | null): { plan: 
       report.editedSince.push({ path: rf.path, diff: '(the file is not a JSON object the harness can read; fix it by hand)' });
       continue;
     }
-    const merged = unionJson(base, JSON.parse(rf.content));
+    const fragment = JSON.parse(rf.content) as Record<string, unknown>;
+    const merged = unionJson(pruneStaleOwned(base, fragment, ownedArrayElements(m.settingsEdits, rf.path), keepRetired).base, fragment);
     if (JSON.stringify(merged) === JSON.stringify(base)) {
       report.unchanged++;
       continue;
     }
-    targets.push({ path: rf.path, owner: cur === null ? 'generated' : 'user', action: 'merge-json', beforeSha: cur === null ? null : sha256(cur), after: rf.content, diff: unifiedDiff(posix(rf.path), cur, JSON.stringify(merged, null, 2) + '\n'), hunks: rf.hunks.map((h) => ({ ...h, reason: `self-update: ${h.reason}` })) });
+    targets.push({ path: rf.path, owner: cur === null ? 'generated' : 'user', action: 'merge-json', beforeSha: cur === null ? null : sha256(cur), after: rf.content, diff: unifiedDiff(posix(rf.path), cur, JSON.stringify(merged, null, 2) + '\n'), role: rf.role, hunks: rf.hunks.map((h) => ({ ...h, reason: `self-update: ${h.reason}` })), ...(keepRetired ? {} : { pruneRetired: true }) });
     report.unioned.push(rf.path);
   }
   const plan: Plan = {
@@ -167,7 +195,7 @@ export async function main(argv: string[]): Promise<number> {
   }
   const { plan, report } = r;
   if (!json) {
-    process.stdout.write(`Self-update (${setting} setting): ${report.replaced.length} pristine file(s) to replace, ${report.unioned.length} settings file(s) to extend, ${report.editedSince.length} edited since (kept), ${report.unchanged} unchanged.\n`);
+    process.stdout.write(`Self-update (${setting} setting): ${report.replaced.length} pristine file(s) to replace, ${report.created.length} new file(s) to create, ${report.unioned.length} settings file(s) to extend, ${report.editedSince.length} edited since (kept), ${report.unchanged} unchanged.\n`);
     for (const e of report.editedSince) process.stdout.write(`\nEdited since the harness wrote it (kept): ${e.path}\n${e.diff}\n`);
     if (plan.targets.length) process.stdout.write('\n' + formatPlan(plan, { diffs: true }));
   }
@@ -192,7 +220,7 @@ export async function main(argv: string[]): Promise<number> {
   const file = savePlan(plan);
   const res = await applyPlan(plan, { repoRoot: repoRoot ?? undefined });
   resignIntegrity('self-update');
-  instrument({ event: 'self-update', ids: { plan: plan.id, setting }, counts: { replaced: report.replaced.length, unioned: report.unioned.length, edited: report.editedSince.length } });
+  instrument({ event: 'self-update', ids: { plan: plan.id, setting }, counts: { replaced: report.replaced.length, created: report.created.length, unioned: report.unioned.length, edited: report.editedSince.length } });
   if (json) process.stdout.write(JSON.stringify({ plan: plan.id, file, report, result: res }, null, 2) + '\n');
   else process.stdout.write(formatApply(res) + '\n');
   if (res.ok) return 0;

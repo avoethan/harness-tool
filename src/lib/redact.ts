@@ -22,15 +22,33 @@ const VALUE_PATTERNS: Array<{ name: string; re: RegExp }> = [
   { name: 'generic-assignment', re: /\b(api[_-]?key|secret|token|password|passwd)\b\s*[:=]\s*["']?[A-Za-z0-9_\-./+=]{12,}["']?/i },
 ];
 
+/**
+ * A JSON-quoted secret key (`"token": "..."`), which the generic assignment
+ * above does not match; a value the harness already replaced (`[REDACTED]`,
+ * `[DROPPED]`) is not one. Ordinary JSON hits it too (a locale's
+ * `"password": "Password"`), so it is opt-in (`jsonKeys`): the area bundle
+ * heads and an agent's note text use it, the gate's added-line scan does not.
+ */
+const JSON_SECRET = { name: 'json-secret', re: /"(token|secret|password|api[_-]?key|passwd)"\s*:\s*"(?!\[(?:REDACTED|DROPPED)\]")[^"]{8,}"/i };
+
+export interface SecretScan {
+  /** Also match a JSON-quoted secret key with any 8+ character value. */
+  jsonKeys?: boolean;
+}
+
+function patternsFor(o: SecretScan): Array<{ name: string; re: RegExp }> {
+  return o.jsonKeys ? [...VALUE_PATTERNS, JSON_SECRET] : VALUE_PATTERNS;
+}
+
 export interface SecretHit {
   name: string;
   index: number;
   sample: string;
 }
 
-export function findSecrets(text: string): SecretHit[] {
+export function findSecrets(text: string, o: SecretScan = {}): SecretHit[] {
   const hits: SecretHit[] = [];
-  for (const { name, re } of VALUE_PATTERNS) {
+  for (const { name, re } of patternsFor(o)) {
     const g = new RegExp(re.source, re.flags.includes('g') ? re.flags : re.flags + 'g');
     let m: RegExpExecArray | null;
     while ((m = g.exec(text))) {
@@ -41,9 +59,9 @@ export function findSecrets(text: string): SecretHit[] {
   return hits.sort((a, b) => a.index - b.index);
 }
 
-export function redactText(text: string): string {
+export function redactText(text: string, o: SecretScan = {}): string {
   let out = text;
-  for (const { re } of VALUE_PATTERNS) {
+  for (const { re } of patternsFor(o)) {
     const g = new RegExp(re.source, re.flags.includes('g') ? re.flags : re.flags + 'g');
     out = out.replace(g, '[REDACTED]');
   }
@@ -78,4 +96,17 @@ export const SECRET_FILE_RE = /(^|[\\/])(\.env(\..+)?|[^\\/]*\.(pem|key|p12|pfx|
 
 export function isSecretFile(p: string): boolean {
   return SECRET_FILE_RE.test(p.replace(/\\/g, '/'));
+}
+
+/** Auth and token files beyond the list above (the guard's secret rail reads both; re-exported by src/guard/rails.ts). */
+export const SECRET_EXTRA_RE = /(^|[\\/])(\.harness[\\/]secrets[\\/].*|\.claude\.json|auth\.json|\.git-credentials|\.docker[\\/]config\.json|\.kube[\\/]config|token(s)?\.json|\.htpasswd|\.boto|\.s3cfg|\.pgpass|\.my\.cnf|\.aws[\\/]credentials|\.azure[\\/]accessTokens\.json|\.config[\\/]gh[\\/]hosts\.yml|\.config[\\/]devin[\\/]auth[^\\/]*|known_hosts\.old|.*\.ovpn|.*\.keystore|.*\.asc|.*\.gpg|.*\.ppk)$/i;
+
+/**
+ * A path that names key material, an env file or a token file by its name
+ * (either list). Callers that read files for an agent check the
+ * repository-relative path and the real path both.
+ */
+export function isSecretPath(p: string): boolean {
+  const s = p.replace(/\\/g, '/');
+  return isSecretFile(s) || SECRET_EXTRA_RE.test(s);
 }

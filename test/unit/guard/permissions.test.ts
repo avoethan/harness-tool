@@ -7,7 +7,7 @@ const ROOTS = ['/home/u/.harness', '/home/u/.claude', '/home/u/.codex', '/home/u
 
 const CLAUDE_RULE_RE = /^(Bash|Edit|Write|Read|MultiEdit|NotebookEdit)\([^()]+\)$|^mcp__\*$/;
 const DEVIN_RULE_RE = /^(Exec|Write|Read)\([^()]+\)$|^mcp__\*$/;
-const CODEX_RULE_RE = /^prefix_rule\(pattern=\[("[^"]+"(, )?)+\], decision="(forbidden|allow)"(, justification="[^"]*")?\)$/;
+const CODEX_RULE_RE = /^prefix_rule\(pattern=\[("[^"]+"(, )?)+\], decision="(forbidden|allow|prompt)"(, justification="[^"]*")?\)$/;
 
 test('every rail has at least one rule per agent (team setting)', () => {
   const by = buildPermissionsByRail({ setting: 'team', protectedRoots: ROOTS });
@@ -42,13 +42,33 @@ test('harness pr is denied in the rendered rules of all three agents, in both se
   }
 });
 
-test('harness jira is denied in the rendered rules of all three agents, in both settings; intake --jira stays unlisted', () => {
+test('harness jira token is denied and comment, create, update ask in the rendered rules of all three agents, in both settings (deny with jira.agentWrites user); the read and draft verbs and intake --jira stay unlisted', () => {
   for (const setting of ['team', 'personal'] as const) {
-    const p = buildPermissions({ setting, protectedRoots: ROOTS, verificationAllow: [['harness', 'gate']], runsDir: '/home/u/.harness/runs' });
-    assert.ok(p.claude.deny.includes('Bash(harness jira)') && p.claude.deny.includes('Bash(harness jira *)'), `claude ${setting}`);
-    assert.ok(p.devin.deny.includes('Exec(harness jira)'), `devin ${setting}`);
-    assert.ok(p.codex.rules.some((r) => r.includes('["harness", "jira"]') && r.includes('forbidden')), `codex ${setting}`);
-    assert.ok(!p.claude.deny.some((d) => d.includes('harness intake')), `intake is not denied (${setting})`);
+    const p = buildPermissions({ setting, protectedRoots: ROOTS, verificationAllow: [['harness', 'gate'], ['harness', 'jira', 'draft'], ['harness', 'jira', 'fetch']], runsDir: '/home/u/.harness/runs' });
+    for (const w of ['token']) {
+      assert.ok(p.claude.deny.includes(`Bash(harness jira ${w})`) && p.claude.deny.includes(`Bash(harness jira ${w} *)`), `claude ${setting} ${w}`);
+      assert.ok(p.devin.deny.includes(`Exec(harness jira ${w})`), `devin ${setting} ${w}`);
+      assert.ok(p.codex.rules.some((r) => r.includes(`["harness", "jira", "${w}"]`) && r.includes('forbidden')), `codex ${setting} ${w}`);
+    }
+    for (const w of ['comment', 'create', 'update']) {
+      assert.ok(p.claude.ask.includes(`Bash(harness jira ${w})`) && p.claude.ask.includes(`Bash(harness jira ${w} *)`), `claude ask ${setting} ${w}`);
+      assert.ok(!p.claude.deny.some((d) => d.includes(`harness jira ${w}`)), `claude: no deny for jira ${w} (${setting})`);
+      assert.ok(p.devin.ask.includes(`Exec(harness jira ${w})`) && !p.devin.deny.includes(`Exec(harness jira ${w})`), `devin ask ${setting} ${w}`);
+      assert.ok(p.codex.rules.some((r) => r.includes(`["harness", "jira", "${w}"]`) && r.includes('decision="prompt"')), `codex prompt ${setting} ${w}`);
+      assert.ok(!p.codex.rules.some((r) => r.includes(`["harness", "jira", "${w}"]`) && r.includes('forbidden')), `codex: no forbidden for jira ${w} (${setting})`);
+      assert.ok(!p.claude.allow.some((a) => a.startsWith(`Bash(harness jira ${w}`)), `no allow for jira ${w} (${setting})`);
+    }
+    const user = buildPermissions({ setting, protectedRoots: ROOTS, verificationAllow: [['harness', 'gate']], runsDir: '/home/u/.harness/runs', jiraAgentWrites: 'user' });
+    for (const w of ['comment', 'create', 'update', 'token']) {
+      assert.ok(user.claude.deny.includes(`Bash(harness jira ${w})`) && user.claude.deny.includes(`Bash(harness jira ${w} *)`), `user: claude deny ${setting} ${w}`);
+      assert.ok(user.devin.deny.includes(`Exec(harness jira ${w})`), `user: devin deny ${setting} ${w}`);
+      assert.ok(user.codex.rules.some((r) => r.includes(`["harness", "jira", "${w}"]`) && r.includes('forbidden')), `user: codex forbidden ${setting} ${w}`);
+      assert.ok(!user.claude.ask.some((a) => a.includes(`harness jira ${w}`)), `user: no ask ${setting} ${w}`);
+    }
+    assert.ok(!p.claude.deny.includes('Bash(harness jira)') && !p.claude.deny.includes('Bash(harness jira *)'), `the whole jira command is no longer denied (${setting})`);
+    assert.ok(!p.devin.deny.includes('Exec(harness jira)'), `devin: the whole jira command is no longer denied (${setting})`);
+    assert.ok(!p.claude.deny.some((d) => d.includes('harness intake') || d.includes('harness jira fetch') || d.includes('harness jira show') || d.includes('harness jira draft')), `intake and the jira read/draft verbs are not denied (${setting})`);
+    assert.ok(p.claude.allow.includes('Bash(harness jira draft *)') && p.claude.allow.includes('Bash(harness jira fetch *)'), `the allow-listed jira verbs render (${setting})`);
   }
 });
 
@@ -129,4 +149,22 @@ test('rules never contain setup-specific tokens and are deterministic', () => {
   const b = JSON.stringify(buildPermissions({ setting: 'team', protectedRoots: ROOTS }));
   assert.equal(a, b);
   assert.doesNotMatch(a, /undefined|null/);
+});
+
+test('jira.agentWrites user in the config reaches the rendered rules of every agent (deny), and prompt (the default) renders ask/prompt rules', async () => {
+  const { context } = await import('../render/helpers');
+  const { renderPermissions } = await import('../../../src/render/permissions');
+  const { allRepoFacts } = await import('../../../src/render/model');
+  const { defaultConfig } = await import('../../../src/lib/config');
+  for (const setting of ['team', 'personal'] as const) {
+    const ctx = context(setting, ['claude', 'devin', 'codex']);
+    const user = renderPermissions({ ...ctx, config: { ...defaultConfig({ setting, workspaceRoot: ctx.workspaceRoot }), jira: { agentWrites: 'user' } } }, allRepoFacts(ctx));
+    assert.ok(user.rules.claude.deny.includes('Bash(harness jira create *)') && !user.claudeAsk.some((a) => a.includes('harness jira create')), `${setting}: user -> deny`);
+    assert.ok(user.rules.devin.deny.includes('Exec(harness jira comment)') && !user.rules.devin.ask.includes('Exec(harness jira comment)'), `${setting}: devin user -> deny`);
+    assert.ok(user.codexRules.includes('["harness", "jira", "update"], decision="forbidden"'), `${setting}: codex user -> forbidden`);
+    const prompt = renderPermissions({ ...ctx, config: defaultConfig({ setting, workspaceRoot: ctx.workspaceRoot }) }, allRepoFacts(ctx));
+    assert.ok(prompt.claudeAsk.includes('Bash(harness jira create *)') && !prompt.rules.claude.deny.includes('Bash(harness jira create *)'), `${setting}: default -> ask`);
+    assert.ok(prompt.rules.devin.ask.includes('Exec(harness jira comment)'), `${setting}: devin default -> ask`);
+    assert.ok(prompt.codexRules.includes('["harness", "jira", "update"], decision="prompt"'), `${setting}: codex default -> prompt`);
+  }
 });

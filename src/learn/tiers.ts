@@ -4,8 +4,10 @@
  *   tier 0  automatic, logged: a check in the private harness folder that only
  *           adds a check, or an enforcer that already exists (the lesson only
  *           records and proves it)
- *   tier 1  the batched review (`harness learn review`): CI, skill text, any
- *           always-loaded line; an approval becomes a plan for `harness apply`
+ *   tier 1  skill text and any always-loaded line: the learning cycle applies
+ *           it once a second agent reviewed it (or the user approves it in
+ *           `harness learn review`); a test or CI change (personal) waits for
+ *           the user
  *   tier 2  never automatic: architecture, hooks and permissions, safety
  *           rails, anything in a team repository (refused outright; routed
  *           to the team's own process)
@@ -14,6 +16,8 @@
  * (markers included). A tier-1 instruction line is refused when the rendered
  * block would go over, or when learned lines would exceed LEARNED_LINE_CAP;
  * the refusal names the lines to trim (the oldest learned lines first).
+ * Skill text has its own budget: at most LEARNED_SKILL_CAP notes and
+ * LEARNED_SKILL_BYTES of rendered `references/lessons.md`.
  */
 import type { Setting } from '../types';
 import type { EnforcerPlan, LessonRecord } from './store';
@@ -47,6 +51,10 @@ export function tierFor(p: EnforcerPlan, ctx: { setting: Setting }): TierDecisio
 export const ALWAYS_ON_LINE_LIMIT = 60;
 /** At most this many learned instruction lines at once (chosen; no evidence; R-22 found 0-50 rules stable). */
 export const LEARNED_LINE_CAP = 10;
+/** At most this many skill-text lessons in the task skill's `references/lessons.md` (chosen, like the line cap). */
+export const LEARNED_SKILL_CAP = 8;
+/** At most this many bytes of rendered `references/lessons.md`, which every task reads at intake. */
+export const LEARNED_SKILL_BYTES = 4096;
 
 /** Days until a prose lesson must be reviewed: always-loaded lines 60, skill text 90 (DESIGN 2.9: 60-90). */
 export const REVIEW_DAYS = { instruction: 60, skill: 90 } as const;
@@ -92,6 +100,46 @@ export function checkLineBudget(
     out.ok = false;
     out.reason = `the always-on block would be ${lines} harness-owned lines (limit ${maxLines})`;
     out.trim = trim.slice(0, Math.max(1, lines - maxLines));
+  }
+  return out;
+}
+
+export interface SkillBudgetCheck {
+  ok: boolean;
+  notes: number;
+  cap: number;
+  /** Bytes of the rendered `references/lessons.md` with the candidate. */
+  bytes: number;
+  maxBytes: number;
+  reason?: string;
+  /** Skill lessons to expire first to make room (oldest first). */
+  trim: string[];
+}
+
+/**
+ * Decide whether the skill-text lessons fit (the candidate included):
+ * `renderedBytes` is the size of the rendered lessons file with all of them.
+ */
+export function checkSkillBudget(
+  skill: Array<Pick<LessonRecord, 'id' | 'landedAt' | 'capturedAt'>>,
+  renderedBytes: number,
+  opts: { cap?: number; maxBytes?: number; candidate?: string } = {},
+): SkillBudgetCheck {
+  const cap = opts.cap ?? LEARNED_SKILL_CAP;
+  const maxBytes = opts.maxBytes ?? LEARNED_SKILL_BYTES;
+  const trim = skill
+    .filter((l) => l.id !== opts.candidate)
+    .sort((a, b) => (a.landedAt ?? a.capturedAt).localeCompare(b.landedAt ?? b.capturedAt))
+    .map((l) => l.id);
+  const out: SkillBudgetCheck = { ok: true, notes: skill.length, cap, bytes: renderedBytes, maxBytes, trim: [] };
+  if (skill.length > cap) {
+    out.ok = false;
+    out.reason = `${skill.length} skill-text lessons would exceed the cap of ${cap}`;
+    out.trim = trim.slice(0, skill.length - cap);
+  } else if (renderedBytes > maxBytes) {
+    out.ok = false;
+    out.reason = `the task skill's lessons file would be ${renderedBytes} bytes (limit ${maxBytes})`;
+    out.trim = trim.slice(0, 1);
   }
   return out;
 }

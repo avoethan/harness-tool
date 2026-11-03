@@ -34,7 +34,7 @@ harness/
   src/guard/                      safety-rail library (pure functions over a parsed command)
   src/discover/  src/assess/  src/lifecycle/  src/render/  src/gate/
   src/verify/    src/intake/  src/land/       src/learn/   src/report/  src/runctl/
-  src/pr/        src/jira/    (the user-run writes to GitHub and Jira; the guard's admin rail denies `harness pr` and `harness jira` to every agent)
+  src/pr/        src/jira/    (the user-run writes to GitHub and Jira, and the read-only Jira cache; the admin rail denies `harness pr` and `harness jira comment|create|update|token` to every agent)
   templates/                      skills (SKILL.md), always-on files, per-agent config fragments
   probes/                         ast-grep probe library (YAML rules with valid/invalid tests)
   selfcheck/                      the self-check pages the user follows on the work machine (Devin desktop, Codex)
@@ -145,6 +145,9 @@ committed harness files (`AGENTS.md`, `CLAUDE.md`, `.claude/`, `.codex/`,
                               t-<10 hex of the ticket sha256>, ledger tasks keep their own id; never the raw ticket text in logs
   locks/<repoId>/             task-ledger lock for a repo that is not a git repo (git repos lock in <git common dir>/harness-locks/)
   state/<sessionId>.json      per-session: agent, edits[], injected{repo:[ruleIds]}, phase, attempts, status
+  state/submits/<id>.json     who handed a judgment answer over ({version:1, sessionId, agent, at, tool, transcriptPath?, agentId?,
+                              also[]}), written by the PreToolUse hook on an allowed `harness judgment submit <id>`; a review's
+                              label compares the author's and the reviewer's records (src/judgment/submits.ts); none means unknown
   state/dedupe/               hook dedupe markers (short-lived)
   state/heartbeat-<agent>.json  written by the SessionStart hook ({agent, at, sessionId}); doctor reads it to tell Codex hooks are trusted
   ledger/db-candidates.json   {version:1, generatedAt, candidates:[{server, database?, sources?}]} from discovery; `harness db` asks about each
@@ -164,9 +167,27 @@ committed harness files (`AGENTS.md`, `CLAUDE.md`, `.claude/`, `.codex/`,
   selfcheck/probe-<agent>.json  probe files written at user level by `harness selfcheck probe-files` (hashes, byte backups in selfcheck/backup/)
   selfcheck/probe/            probe hook log (<agent>-log.jsonl: names, booleans, counts) and the Devin Stop-probe mode
   proposals/<repoId>/         team proposals (diff + write-up), never applied
-  judgment/<id>/              bundle.json, prompt.md, result.json (the agent's answer, saved only by `harness judgment submit <id> --from <file>`:
-                              the rail denies agent file tools here); judgment/imported.json lists results discover re-counts on every run;
-                              learn's bundles are judgment/lj<date>-<hex>/ (imported by `harness learn --import-judgment`)
+  judgment/<id>/              bundle.json (with its `kind`), prompt.md, result.json (the agent's answer, saved only by
+                              `harness judgment submit <id> --from <file>`: the rail denies agent file tools here); judgment/imported.json
+                              lists results discover re-counts on every run. The id names the kind (src/judgment/kinds.ts): j<date>-<hex>
+                              discover, 12 hex assess, lj learn, rv review, rt retro (imported by `harness learn --import-judgment`
+                              or the cycle), je/jp Jira epic/project, ua area
+  judgment/<id>/status.json   {version:1, kind, createdAt, submittedAt?, importedAt?, accepted?, rejected?, error?}: where the bundle
+                              stands (pending: no result.json; submitted; imported), read by `harness judgment list` and the cycle
+  learn/cycle.json            the cycle's rounds per ticket and its recent runs (the two-round and hourly bound; src/learn/cycle.ts)
+  learn/applied/<ap-id>.json  the journal of every change the loop or the user applied (add, expire, renew, revert: plan id, review
+                              label, provenance), read by `harness changes` and the digest
+  learn/tombstones.json       what the user took back (revert, reject, a check's expire), by content hash: never proposed again
+  learn/review-signals.json   hashes of the review comments already recorded as corrections (each comment once; src/learn/signals.ts)
+  learn/digest-state.json     when a digest was ready and whether the user read it; learn/digest-<date>.txt the page
+  understanding/<repoId>/<area>.json  an area note (UnderstandingNote in src/types.ts): purpose, conventions and traps with their
+                              citations, the folder's tree record, provenance, expiry, the files its last apply wrote;
+                              understanding/kept.json the note files the last render kept back (edited since the harness wrote them)
+  jira/<PROJECT>/             the read-only Jira cache (src/jira/cache.ts): samples.json (tickets), fields.json (field catalogue and
+                              createmeta), practice.json and map.json (+ .txt), signals.json (reopened tickets already recorded),
+                              created.json (the tickets `harness jira create --draft` made)
+  jira/<PROJECT>/understanding/  agent-written, harness-checked: epics/<fileId>.json and project.json (each + .prev.json), project.txt,
+                              notes.txt (the user's, created once), pending.json (bundles waiting), journal.jsonl (every import)
   cache/<repoId>/             tsbuildinfo (the gate's incremental typecheck), coverage-base-<sha>.json, baseline-<sha>.json (steps' results at the base commit), stop-tree.json
   featuremap/<repoId>/        overlay.json (hand-written recipes keyed by route id / migration id; written by verify,
                               read by the gate's map-drift step)
@@ -181,7 +202,8 @@ The pasted-ticket inbox is another sibling, `~/.harness-inbox/` (`inboxHome()`):
 agent to save a pasted ticket there before `harness intake --from <file>`, and the install allows the agents'
 file tools on it (Claude `Read/Edit/Write(…/.harness-inbox/**)`, Devin `Read/Write(...)`), because a write
 outside the workspace otherwise needs an approval that a headless or print-mode session cannot give (Devin CLI
-ends the run at the first such prompt; found 2026-10-20). Apply creates the folder; uninstall leaves it.
+ends the run at the first such prompt; found 2026-10-20). Apply creates the folder; uninstall leaves it. Ticket
+drafts live in its `drafts/` folder (`<name>.ticket.txt`, and `<name>.ticket.created.json` once the user created it).
 
 Task worktrees live in a sibling of the state folder, `~/.harness-worktrees/<repoId>/<taskId>/`
 (`<HARNESS_HOME>-worktrees`, `worktreesHome()` in src/lib/paths.ts): worktrees on branch task/<taskId> (the runner,
@@ -212,7 +234,12 @@ The personal apply commit leaves out paths inside `.git` (the clone's own git
 hooks) and runs with the repository's git hooks off, as the pause commit does.
 The harness never learns from its own output: propose leaves out ledger
 records whose only file evidence is a file the harness wrote, and safety
-rules that are its own permission rules.
+rules that are its own permission rules. `PlanTarget.role` and
+`ManifestFile.role` record what a rendered file is; the agent applier
+(src/lifecycle/agent-apply.ts), the only path by which an agent-callable
+command changes rendered files, accepts only the always-on, skill-ref,
+scoped and understanding roles, lands only its item's own change, and
+refuses a plan with any other target whole.
 
 ## 6. Conventions
 

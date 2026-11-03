@@ -135,13 +135,28 @@ export function removeEntry(m: Manifest, p: string): boolean {
   return m.files.length !== before;
 }
 
+/**
+ * The original value of an array key, with what the user added since the
+ * harness last wrote it folded in (elements in the new `before` that neither
+ * the harness's last `after` nor the original held). Those are the user's:
+ * they must never count as harness-added, which would let the next install
+ * prune them or uninstall remove them.
+ */
+function withUserAdditions(original: unknown, lastWrote: unknown, now: unknown): unknown {
+  if (!Array.isArray(now) || !Array.isArray(lastWrote)) return original;
+  const known = new Set([...lastWrote, ...(Array.isArray(original) ? original : [])].map((x) => JSON.stringify(x)));
+  const added = now.filter((x) => !known.has(JSON.stringify(x)));
+  if (!added.length || (original !== undefined && !Array.isArray(original))) return original;
+  return [...(Array.isArray(original) ? original : []), ...added];
+}
+
 export function addSettingsEdit(m: Manifest, e: SettingsEdit): void {
   const idx = m.settingsEdits.findIndex((x) => samePath(x.path, e.path) && x.key === e.key);
   if (idx < 0) m.settingsEdits.push(e);
   else {
-    // Same key edited again: keep the original "before", take the new "after".
+    // Same key edited again: keep the original "before" (plus what the user added in between), take the new "after".
     const prev = m.settingsEdits[idx];
-    m.settingsEdits[idx] = { ...e, before: prev.before };
+    m.settingsEdits[idx] = { ...e, before: withUserAdditions(prev.before, prev.after, e.before) };
   }
 }
 

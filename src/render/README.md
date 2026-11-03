@@ -105,9 +105,16 @@ files are `merge-json` unions. Before the union, an array element the
 manifest records as harness-added that names a harness entry point
 (`dist/src/hook.js`, `dist/src/cli.js`) and is not in the new fragment is
 dropped: an install from another copy of the harness replaces the earlier
-copy's hook entries and allow rules instead of adding a second set; the
-user's own entries are never touched (`src/lifecycle/owned.ts`; apply and
-the preview here do the same). The safety inventory is listed in the notes,
+copy's hook entries and allow rules instead of adding a second set. A retired
+rule (0.13's `Bash(harness jira)`, `Bash(harness jira *)`, `Exec(harness jira)`,
+exactly as 0.13 wrote them) goes the same way on an install or `self-update`
+over 0.13, unless a deny or ask rule of the user's names `harness jira`
+(found by the assessment anywhere, or in the same file): then the plan target
+does not carry `pruneRetired` and apply keeps them. A retired rule the harness
+wrote is never listed or translated as one of the user's safety rules. The
+user's own entries are never touched (`src/lifecycle/owned.ts`; apply and the
+preview here do the same), and an element the user added to an array between
+two applies is recorded as theirs (`addSettingsEdit`). The safety inventory is listed in the notes,
 each rule with the rail that now enforces it (or "kept as written" when none
 does), and attached to a settings target as `safety` hunks.
 
@@ -118,8 +125,19 @@ and never proposed again while the content is the same.
 The harness never learns from its own output: ledger records whose only file
 evidence is a file the harness wrote, safety rules that are the harness's own
 permission rules, and lines inside its marker blocks are left out. With
-`archive/moved.json` remembering what earlier proposals moved, a second run
-on an installed machine proposes nothing.
+`archive/moved.json` remembering what earlier proposals moved (every render
+of an installed harness reads it through `applyMovedState`, self-update
+included), a second run on an installed machine proposes nothing.
+
+Every rendered target carries the role of its file (`always-on`, `skill`,
+`skill-ref`, `scoped`, `settings`, `hooks`, `rules`, `toml`, `git-hook`,
+`ci`, `repo-config`, `tasks`, `gitignore`, `prettierignore`,
+`claude-pointer`, `understanding`), and apply records it in the manifest.
+The agent applier (`src/lifecycle/agent-apply.ts`) builds its plans from
+the same render through `renderedToTarget` and keeps only `always-on`,
+`skill-ref`, `scoped` and `understanding`; a plan with any other role, a
+`merge-json`, a settings or rules file or a path in the harness folder is
+refused whole.
 
 ## Commands
 

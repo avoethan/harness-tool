@@ -16,7 +16,10 @@
  *   verificationEvidence    E2E artefact files in the task's run folders
  *   standardsFlagged        ledger rule ids the standards step named (block or warn)
  *   clarificationsAsked     questions answered plus questions open in the brief
- *   repeatCorrections       corrections of a class already corrected in the same task
+ *   repeatCorrections       corrections of a class already corrected in the same task (the hook's; derived
+ *                           signals, which carry ids.source, are not counted here)
+ *   signals                 derived signals tied to the task by source: review (PR review comments),
+ *                           intake (an overturned unattended assumption), jira (reopened); present when any
  *   steeringMessages        per session mapped to the task: prompts minus one
  *   reworkRounds, outcome   from the user's work log when it has the ticket; else the outcome is derived
  */
@@ -43,6 +46,8 @@ export const MODES: CheckMode[] = ['block', 'warn', 'judgment'];
 export const CHECK_TYPES: CheckType[] = ['config', 'eslint', 'ast-grep', 'semgrep', 'dependency-cruiser', 'knip', 'sql-lint', 'regex', 'commitlint', 'judgment'];
 export const CLASSES: Classification[] = ['KEEP', 'CONVERT', 'TRIM', 'FIX', 'SPLIT', 'QUARANTINE'];
 export const OUTCOMES = ['merged', 'abandoned', 'reverted', 'gate-pass', 'blocked', 'capped', 'open', 'other'] as const;
+/** Sources of the derived `correction` events (`ids.source`), counted under `signals`, never in repeatCorrections. */
+export const SIGNAL_SOURCES = ['review', 'intake', 'jira'] as const;
 export type ReportOutcome = (typeof OUTCOMES)[number];
 /**
  * Assess check ids: `R01`..`R31` (an optional letter suffix such as `R30a` is allowed). Only this shape
@@ -196,12 +201,17 @@ export function taskRow(acc: TaskAcc, st: HarnessState, sessionTask: Map<string,
   // Corrections: those the hook tied to this task, plus untied ones from sessions mapped to it.
   const taskHash = sha256(acc.id);
   const byClass: Record<string, number> = {};
+  const bySource: Record<string, number> = {};
   for (const ev of inPeriodEvents) {
     if (ev.event !== 'correction') continue;
     const t = ev.ids?.ticket;
     const mine = t === taskHash || ((!t || t === 'none') && ev.sessionId && sessionTask.get(ev.sessionId) === acc.id);
-    if (mine) inc(byClass, ev.class ?? 'other');
+    if (!mine) continue;
+    const src = ev.ids?.source;
+    if (src && (SIGNAL_SOURCES as readonly string[]).includes(src)) inc(bySource, src);
+    else inc(byClass, ev.class ?? 'other');
   }
+  const signals = Object.values(bySource).reduce((n, c) => n + c, 0);
   const repeat = Object.values(byClass).reduce((n, c) => n + Math.max(0, c - 1), 0);
   let steering = 0;
   for (const sid of acc.sessions) steering += Math.max(0, (prompts.get(sid) ?? 0) - 1);
@@ -220,6 +230,7 @@ export function taskRow(acc: TaskAcc, st: HarnessState, sessionTask: Map<string,
     standardsFlagged: rules.size,
     clarificationsAsked: acc.brief ? (acc.brief.clarifications?.length ?? 0) + (acc.brief.questionDetails?.length ?? 0) : 0,
     repeatCorrections: repeat,
+    ...(signals ? { signals, signalsBySource: bySource } : {}),
     steeringMessages: steering,
     outcome: pick(OUTCOMES, outcome, 'other'),
     gateRuns,

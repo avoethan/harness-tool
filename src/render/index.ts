@@ -11,10 +11,11 @@ import * as path from 'node:path';
 import type { AgentId, SafetyRule } from '../types';
 import { readTextOr } from '../lib/fsx';
 import { sha256 } from '../lib/hash';
-import { allRepoFacts, homeRelative, type RenderContext, type RenderedFile } from './model';
-import { alwaysOnTargets, renderAlwaysOnFile } from './alwayson';
+import { allRepoFacts, clip, homeRelative, type RenderContext, type RenderedFile } from './model';
+import { alwaysOnTargets, learnedNeverLine, renderAlwaysOnFile } from './alwayson';
 import { renderSkills, SKILL_NAMES } from './skills';
 import { renderScoped } from './scoped';
+import { renderUnderstanding } from './understanding';
 import { hookFilePath, hooksFragment } from './hooks';
 import { agentDirs, claudeSettingsFragment, codexConfigFile, codexRulesPath, devinSettingsFragment, renderPermissions, type RenderedPermissions } from './permissions';
 import { prettierIgnoreFile, renderPersonal } from './personal';
@@ -60,6 +61,7 @@ export function renderHarness(ctx: RenderContext, opts: RenderOptions = {}): Ren
           provenance: `ledger + inventory + templates (harness ${ctx.harnessVersion})`,
           contentHash: sha256(f.block.body),
         },
+        ...learnedLineHunks(ctx, f.block.body),
       ],
     });
   }
@@ -67,6 +69,7 @@ export function renderHarness(ctx: RenderContext, opts: RenderOptions = {}): Ren
   // 2. skills, 3. scoped rules
   files.push(...renderSkills(ctx));
   files.push(...renderScoped(ctx));
+  files.push(...renderUnderstanding(ctx));
 
   // 4. hooks and permissions per agent
   const perms = renderPermissions(ctx, facts, opts.safety ?? []);
@@ -107,6 +110,17 @@ export function renderHarness(ctx: RenderContext, opts: RenderOptions = {}): Ren
   return { files, notes, permissions: perms, over };
 }
 
+/** D2: one `LEARN` hunk per learned Never line in the block, so `harness changes` attributes each line to its lesson. */
+function learnedLineHunks(ctx: RenderContext, body: string): RenderedFile['hunks'] {
+  const out: RenderedFile['hunks'] = [];
+  for (const l of (ctx.lessons ?? []).filter((x) => x.rung === 'instruction')) {
+    const line = learnedNeverLine(l);
+    if (!body.split('\n').includes(line)) continue;
+    out.push({ checkId: 'LEARN', reason: `learned instruction line ${l.id}: "${clip(l.text, 80)}"${l.reviewBy ? ` (review by ${l.reviewBy})` : ''}`, provenance: l.provenance ?? `lesson ${l.id}`, contentHash: sha256(line) });
+  }
+  return out;
+}
+
 function jsonFile(p: string, frag: Record<string, unknown>, role: RenderedFile['role'], agent: AgentId, ctx: RenderContext, what: string): RenderedFile {
   const content = JSON.stringify(frag);
   const hunks: RenderedFile['hunks'] = [
@@ -124,7 +138,9 @@ function devinPointers(ctx: RenderContext, agents: AgentId[]): string[] {
   const claudeMd = path.join(agentDirs(ctx).claudeHome, 'CLAUDE.md');
   const skills = path.join(agentDirs(ctx).claudeHome, 'skills');
   const parts: string[] = [];
-  if (fs.existsSync(claudeMd)) parts.push(`\`${homeRelative(claudeMd, ctx.userHome)}\``);
+  // Claude is one of the agents, so the harness renders CLAUDE.md: the pointer does not wait for the file to exist
+  // (else the first agent-applied item after an install would see a different Devin file than the install wrote).
+  parts.push(`\`${homeRelative(claudeMd, ctx.userHome)}\``);
   if (userSkills(skills).length) parts.push(`\`${homeRelative(skills, ctx.userHome)}/\``);
   if (!parts.length) return [];
   return [`Devin does not load ${parts.join(' or ')} (Claude Code config reading is off so hooks do not run twice); read them when a task needs the user's own notes.`];

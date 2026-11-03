@@ -12,6 +12,7 @@ import { parseCsv, readWorklog } from '../../../src/report/worklog';
 import { main } from '../../../src/commands/report';
 import { buildFixture, H1, H2, T1 } from './fixture';
 import type { Report } from '../../../src/types';
+import { sha256 } from '../../../src/lib/hash';
 
 let h: TempHome;
 let report: Report;
@@ -73,7 +74,7 @@ test('per task rows keyed by ticket hash with the known counts; hook and adhoc r
 test('learning loop, caps, self-checks, work log rows and the period', () => {
   assert.deepEqual(report.learning, { captured: 4, proven: 2, approved: 1, expired: 1 });
   assert.deepEqual(report.caps, { tasksAtGateCap: 1, stopReleasesAtCap: 1 });
-  assert.deepEqual(report.selfcheck, { devin: { steps: 16, recorded: 2, confirmed: ['markers'], different: ['stop-timeout'] } });
+  assert.deepEqual(report.selfcheck, { devin: { steps: 17, recorded: 2, confirmed: ['markers'], different: ['stop-timeout'] } });
   assert.equal(report.worklogRows, 1);
   assert.deepEqual(report.period, { from: '2026-09-01', to: '2026-10-05' });
   assert.equal(report.harnessVersion, '0.1.0');
@@ -113,11 +114,11 @@ test('Markdown: plain language, one table per section, no ticket text', () => {
     const tables = block.split('\n').filter((l) => /^\| --- \|/.test(l)).length;
     assert.equal(tables, 1, `one table in section ${block.split('\n')[0]}`);
   }
-  assert.match(md, /\| Ticket \| Criteria \| Checks run \| Failed then fixed \| Already failing at base \| Gate verdict \| Gate runs \| Verification evidence \| Standards flagged \| Clarifications asked \| Repeat corrections \| Steering messages \| Rework rounds \| Outcome \|/);
-  assert.match(md, new RegExp(`\\| ${H1.slice(0, 12)} \\| 3 \\| 6 \\| 1 \\| 0 \\| PASS \\| 2 \\| 2 \\| 0 \\| 2 \\| 1 \\| 3 \\| 2 \\| merged \\|`));
-  assert.match(md, new RegExp(`\\| ${H2.slice(0, 12)} \\| 2 \\| 3 \\| 0 \\| 0 \\| FAIL \\| 1 \\| 0 \\| 2 \\| 0 \\| 0 \\| 1 \\| not logged \\| stopped at the attempt cap \\|`));
+  assert.match(md, /\| Ticket \| Criteria \| Checks run \| Failed then fixed \| Already failing at base \| Gate verdict \| Gate runs \| Verification evidence \| Standards flagged \| Clarifications asked \| Repeat corrections \| Signals \| Steering messages \| Rework rounds \| Outcome \|/);
+  assert.match(md, new RegExp(`\\| ${H1.slice(0, 12)} \\| 3 \\| 6 \\| 1 \\| 0 \\| PASS \\| 2 \\| 2 \\| 0 \\| 2 \\| 1 \\| 0 \\| 3 \\| 2 \\| merged \\|`));
+  assert.match(md, new RegExp(`\\| ${H2.slice(0, 12)} \\| 2 \\| 3 \\| 0 \\| 0 \\| FAIL \\| 1 \\| 0 \\| 2 \\| 0 \\| 0 \\| 0 \\| 1 \\| not logged \\| stopped at the attempt cap \\|`));
   assert.match(md, /\| declared \| 1 \|\n\| counted-strong \| 1 \|/);
-  assert.match(md, /\| Ticket \| Criteria .*\n\| --- \| ---: \| ---: \| ---: \| ---: \| --- \| ---: \| ---: \| ---: \| ---: \| ---: \| ---: \| --- \| --- \|/, 'numbers right, text left');
+  assert.match(md, /\| Ticket \| Criteria .*\n\| --- \| ---: \| ---: \| ---: \| ---: \| --- \| ---: \| ---: \| ---: \| ---: \| ---: \| ---: \| ---: \| --- \| --- \|/, 'numbers right, text left');
   assert.match(md, /\| total \| 5 \|/);
   assert.match(md, /Covers 2026-09-01 to 2026-10-05/);
   assert.doesNotMatch(md, /quokkaledger|Zanzibar|alpha-service/i);
@@ -221,4 +222,23 @@ test('CLI: report row prints a work-log row with what the harness measured; --ap
   const text = fs.readFileSync(log, 'utf8').trim().split('\n');
   assert.equal(text.length, 2);
   assert.ok(text[0].startsWith('ticket_hash,'));
+});
+
+test('signals: derived corrections tied to the task count by source; repeat corrections keep counting only the hook\'s; the report still scrubs', async () => {
+  const before = report.tasks.find((t) => t.ticketHash === H1)!;
+  assert.equal(before.signals, undefined, 'no signal, no field');
+  const ticket = sha256(T1);
+  const lines = [
+    ...[1, 2, 3].map((i) => ({ ts: `2026-10-03T0${i}:00:00.000Z`, event: 'correction', repo: 'alpha-service-1a2b3c', class: 'style', ids: { source: 'review', pr: '7', ticket } })),
+    { ts: '2026-10-01T10:30:00.000Z', event: 'correction', class: 'assumption', ids: { source: 'intake', ticket, brief: T1 } },
+  ];
+  fs.appendFileSync(path.join(h.harnessHome, 'logs', 'events.jsonl'), lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+  const r = buildReport(collectState(), { harnessVersion: '0.1.0', now: new Date('2026-10-19T00:00:00.000Z'), selfcheck: summariseAll() });
+  const row = r.tasks.find((t) => t.ticketHash === H1)!;
+  assert.equal(row.repeatCorrections, before.repeatCorrections, 'repeat corrections unchanged by derived events');
+  assert.equal(row.signals, 4);
+  assert.deepEqual(row.signalsBySource, { review: 3, intake: 1 });
+  assert.match(renderMarkdown(r), /\| Repeat corrections \| Signals \|/);
+  const scrub = await capture(() => main(['--check-scrub']));
+  assert.equal(scrub.code, 0, scrub.stdout + scrub.stderr);
 });

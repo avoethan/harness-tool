@@ -2,11 +2,23 @@
  * `harness discover`: work out a workspace's standards with evidence and
  * write the ledger, the checks, the findings and the report under
  * ~/.harness/ledger/. Read-only for the workspace.
+ *
+ * The ledger is the workspace's, and the gate blocks on it: once a config
+ * names the installed workspace, another root is refused (exit 4; the root
+ * of a personal repository whose ledger it already is is not another), and a
+ * `--max-files` run writes its report and findings only, never the ledger or
+ * the checks, so no run can narrow the standards the gate holds work to.
+ * The agent may run the judgment forms (`--judgment`, `--import-judgment`)
+ * without a prompt for that reason.
  */
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { CommandMeta } from '../cli';
 import { flagBool, flagStr, parseArgv } from '../lib/argv';
 import { loadConfig } from '../lib/config';
+import { readJsonOr } from '../lib/fsx';
+import { ledgerPath } from '../lib/paths';
+import { personalRepoOf } from '../lib/repos';
 import { runDiscover } from '../discover/index';
 import { loadProbeLibrary, selfTest } from '../discover/probes';
 import { findAstGrep } from '../discover/astgrep';
@@ -15,11 +27,25 @@ export const meta: CommandMeta = {
   name: 'discover',
   summary: 'Work out the standards of a workspace with evidence (writes the ledger)',
   usage:
-    'harness discover [--root <workspace>] [--max-files <n>] [--no-exec] [--judgment | --import-judgment <id>] [--json] [--quiet]\n       harness discover --self-test [--json]',
-  examples: ['harness discover', 'harness discover --root ~/work/services --judgment', 'harness discover --import-judgment j20261019-ab12cd', 'harness discover --self-test'],
+    'harness discover [--root <workspace>] [--max-files <n>] [--no-exec] [--fresh] [--judgment | --import-judgment <id>] [--json] [--quiet]\n       harness discover --self-test [--json]',
+  examples: ['harness discover', 'harness discover --judgment --root ~/work/services', 'harness discover --import-judgment j20261019-ab12cd', 'harness discover --self-test'],
 };
 
-const BOOLEANS = new Set(['json', 'quiet', 'q', 'help', 'h', 'judgment', 'self-test', 'exec']);
+const BOOLEANS = new Set(['json', 'quiet', 'q', 'help', 'h', 'judgment', 'self-test', 'exec', 'fresh']);
+
+/** `root` is the main checkout of a personal-setting repository and the ledger on disk is built for it. */
+function ownPersonalLedger(root: string): boolean {
+  const ledgerRoot = readJsonOr<{ workspaceRoot?: unknown } | null>(ledgerPath(), null)?.workspaceRoot;
+  return typeof ledgerRoot === 'string' && personalRepoOf(root) === real(root) && real(ledgerRoot) === real(root);
+}
+
+function real(p: string): string {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+}
 
 export async function main(argv: string[]): Promise<number> {
   const a = parseArgv(argv, BOOLEANS);
@@ -50,6 +76,15 @@ export async function main(argv: string[]): Promise<number> {
     process.stderr.write('discover: --max-files needs a positive whole number\n');
     return 2;
   }
+  // After the install the ledger is the installed workspace's: another root would replace it. A personal
+  // repository's own ledger is refreshed at its root (a 0.13 personal install kept an earlier config's root).
+  if (cfg?.workspaceRoot && real(root) !== real(cfg.workspaceRoot) && !ownPersonalLedger(root)) {
+    const personal = personalRepoOf(root);
+    const fix = personal ? `for this personal repository run harness install --setting personal in ${personal}` : 'run with that root or change it with harness install --workspace';
+    process.stderr.write(`discover: ${root} is not this machine's configured workspace (${cfg.workspaceRoot} in the harness config); ${fix}\n`);
+    return 4;
+  }
+  const reportOnly = !!cfg?.workspaceRoot && maxFiles !== undefined;
   if (flagBool(a, 'judgment') && flagStr(a, 'import-judgment')) {
     process.stderr.write('discover: use either --judgment or --import-judgment <id>, not both\n');
     return 2;
@@ -63,6 +98,8 @@ export async function main(argv: string[]): Promise<number> {
       exec: a.flags.exec !== false,
       judgment: flagBool(a, 'judgment'),
       importJudgment: flagStr(a, 'import-judgment') || undefined,
+      reportOnly,
+      fresh: flagBool(a, 'fresh'),
       progress: quiet ? undefined : (l) => process.stdout.write(l + '\n'),
     });
   } catch (e) {
@@ -86,6 +123,7 @@ export async function main(argv: string[]): Promise<number> {
           scanners: l.scanners,
           dbCandidates: result.dbCandidates.length,
           judgment: result.judgment,
+          ledgerWritten: !reportOnly,
           paths: result.paths,
           durationMs: result.durationMs,
         },
@@ -103,7 +141,9 @@ export async function main(argv: string[]): Promise<number> {
     for (const s of l.scanners) if (!s.available) out(`discover: scanner missing: ${s.name} (${s.note ?? ''})`);
     if (l.skipped.length) out(`discover: ${l.skipped.length} file(s) skipped (listed in findings.json)`);
     out(`discover: database candidates: ${result.dbCandidates.length}${result.dbCandidates.length ? ' (mark the test ones with `harness db mark` in a terminal)' : ''}`);
-    if (result.judgment?.bundle) out(`discover: judgment bundle ${result.judgment.bundle.id}: the agent reads ${path.join(result.judgment.bundle.dir, 'prompt.md')} writes its answer outside the harness folder and runs \`harness judgment submit ${result.judgment.bundle.id} --from <file>\`; then run \`harness discover --import-judgment ${result.judgment.bundle.id}\``);
+    if (result.reused.length) out(`discover: ${result.reused.length} of ${result.ws.repos.length} repositories unchanged since the last discovery: their eslint/tsc, dependency-cruiser, knip and git-log results were reused (harness discover --fresh runs them again)`);
+    if (reportOnly) out('discover: --max-files after the install: the ledger and its checks are left as they were; only findings.json and discover.md were written');
+    if (result.judgment?.bundle) out(`discover: judgment bundle ${result.judgment.bundle.id}: the agent reads ${path.join(result.judgment.bundle.dir, 'prompt.md')} writes its answer outside the harness folder and runs \`harness judgment submit ${result.judgment.bundle.id} --from <file>\`; then run \`harness discover --import-judgment ${result.judgment.bundle.id} --root ${JSON.stringify(result.ws.root)}\``);
     if (result.judgment?.imported) out(`discover: judgment ${result.judgment.imported.id}: ${result.judgment.imported.proven.length} proven, ${result.judgment.imported.accepted.length - result.judgment.imported.proven.length} unproven, ${result.judgment.imported.rejected.length} rejected`);
     if (result.paths) out(`discover: report ${result.paths.report}`);
   }

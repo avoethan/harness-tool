@@ -1,5 +1,5 @@
 /**
- * Guard entry point: `evaluate(input)` -> allow | deny.
+ * Guard entry point: `evaluate(input)` -> allow | deny | ask (ask: the agent's own prompt puts the call to the user).
  *
  * Pure apart from the optional callbacks the caller supplies (staged files,
  * tracked-path check, realpath). Never throws: any internal error becomes a
@@ -18,6 +18,7 @@
  *   database clients                      -> db
  */
 import * as path from 'node:path';
+import { parseArgv } from '../lib/argv';
 import type { AgentId, DbConfig, Setting } from '../types';
 import { isSecretFile } from '../lib/redact';
 import { parseCommand, segmentText, expandShortFlags, normalizeProg, type ParsedCommand, type Segment, type Dialect, type Token } from './parse';
@@ -68,6 +69,10 @@ import {
   HARNESS_CLI_PATH_RE,
   HARNESS_ADMIN_SUBS,
   HARNESS_ADMIN_SECOND,
+  JIRA_AGENT_SECOND,
+  JIRA_WRITE_SECOND,
+  JIRA_BOOLEANS,
+  jiraWriteSends,
   HARNESS_ADMIN_SECOND_FLAGS,
   HARNESS_ADMIN_FLAGS,
   ENV_DUMP_RES,
@@ -82,7 +87,7 @@ export interface GuardInput {
   toolInput: unknown;
   /** The hook process environment (inherited from the agent). */
   env: NodeJS.ProcessEnv;
-  config: { db: DbConfig; mcp: { allowedServers: Record<string, string[]> } };
+  config: { db: DbConfig; mcp: { allowedServers: Record<string, string[]> }; jira?: { agentWrites?: 'prompt' | 'user' } };
   /** Absolute paths the agent may never write: harness home, agent config homes, the package root, ~/.claude.json. */
   protectedRoots: string[];
   repoRoot?: string | null;
@@ -108,10 +113,13 @@ export interface GuardInput {
 }
 
 export interface GuardDecision {
-  decision: 'allow' | 'deny';
+  /** `ask`: the agent's own permission prompt puts the call to the user (PreToolUse `permissionDecision: ask`). */
+  decision: 'allow' | 'deny' | 'ask';
   rail: RailId | string;
   reason: string;
   matched?: string;
+  /** An allow the hook states as a PreToolUse `permissionDecision: allow`, so the agent's own prefix rule does not prompt for it. */
+  explicit?: boolean;
 }
 
 const ALLOW: GuardDecision = { decision: 'allow', rail: 'none', reason: 'no rail matched' };
@@ -122,6 +130,10 @@ const ALLOW: GuardDecision = { decision: 'allow', rail: 'none', reason: 'no rail
 
 interface Ctx {
   input: GuardInput;
+  /** An `ask` a segment raised; returned when no segment of the command is denied (deny beats ask beats allow). */
+  pendingAsk?: GuardDecision;
+  /** A preview form of a Jira write was seen: the allow is stated explicitly. */
+  explicitAllow?: boolean;
   setting: Setting;
   cwd: string;
   home: string;
@@ -381,6 +393,10 @@ function deny(rail: RailId | string, reason: string, matched?: string): GuardDec
   return { decision: 'deny', rail, reason, matched };
 }
 
+function ask(rail: RailId | string, reason: string, matched?: string): GuardDecision {
+  return { decision: 'ask', rail, reason, matched };
+}
+
 // ---------------------------------------------------------------------------
 // Public entry
 // ---------------------------------------------------------------------------
@@ -525,7 +541,12 @@ export function evaluateCommandText(command: string, ctx: Ctx): GuardDecision {
     }
     const r = evaluateParsed(parsed, ctx, ctx.cwd);
     if (r.decision === 'deny') return r;
+    const red = harnessRedirectCheck(parsed, command, ctx);
+    if (red) return red;
   }
+  if (ctx.pendingAsk) return ctx.pendingAsk;
+  // the preview of a Jira write sends nothing: say so, or the rendered ask rule for the verb would prompt
+  if (ctx.explicitAllow) return { decision: 'allow', rail: 'harness-admin', reason: 'a preview of a Jira write: nothing is sent (the form that sends asks the user)', explicit: true };
   return ALLOW;
 }
 
@@ -584,13 +605,31 @@ function evaluateParsed(parsed: ParsedCommand, ctx: Ctx, startCwd: string): Guar
       const ri = evaluateParsed(seg.inner, ctx, cwd);
       if (ri.decision === 'deny') return ri;
     }
-    if ((seg.prog === 'cd' || seg.prog === 'pushd' || seg.prog === 'set-location' || seg.prog === 'sl' || seg.prog === 'chdir') && seg.args.length) {
-      const target = seg.args.find((a) => !a.startsWith('-') && !(seg.dialect === 'cmd' && /^\/[a-zA-Z]$/.test(a))) ?? '';
-      const r2 = resolvePath(target, ctx, cwd);
-      if (r2.abs) cwd = r2.abs;
-    }
+    cwd = cwdAfter(seg, ctx, cwd);
   }
   return ALLOW;
+}
+
+/** The working directory after a segment: a `cd` to a readable target moves it. */
+function cwdAfter(seg: Segment, ctx: Ctx, cwd: string): string {
+  if ((seg.prog === 'cd' || seg.prog === 'pushd' || seg.prog === 'set-location' || seg.prog === 'sl' || seg.prog === 'chdir') && seg.args.length) {
+    const target = seg.args.find((a) => !a.startsWith('-') && !(seg.dialect === 'cmd' && /^\/[a-zA-Z]$/.test(a))) ?? '';
+    const r2 = resolvePath(target, ctx, cwd);
+    if (r2.abs) return r2.abs;
+  }
+  return cwd;
+}
+
+/** Every segment of a command with the directory it runs in: top level, command substitutions and inner commands. */
+function allSegments(parsed: ParsedCommand, ctx: Ctx, startCwd: string, out: Array<{ seg: Segment; cwd: string }> = []): Array<{ seg: Segment; cwd: string }> {
+  let cwd = startCwd;
+  for (const seg of parsed.segments) {
+    out.push({ seg, cwd });
+    for (const sub of seg.subshells) allSegments(sub, ctx, cwd, out);
+    if (seg.inner) allSegments(seg.inner, ctx, cwd, out);
+    cwd = cwdAfter(seg, ctx, cwd);
+  }
+  return out;
 }
 
 const STDIN_OPAQUE = new Set(['shell reads its script from stdin', 'PowerShell reads its command from stdin', 'cmd reads its commands from stdin', 'interpreter reads code from stdin', 'Invoke-Expression reads from stdin']);
@@ -654,7 +693,7 @@ function evaluateSegment(seg: Segment, parsed: ParsedCommand, ctx: Ctx, cwd: str
   if (nested) return nested;
 
   // --- harness admin commands ---------------------------------------------
-  const admin = harnessAdminCheck(seg);
+  const admin = harnessAdminCheck(seg, ctx, cwd);
   if (admin) return admin;
 
   // --- git ----------------------------------------------------------------
@@ -698,25 +737,248 @@ function dbCheck(seg: Segment, ctx: Ctx, parsed?: ParsedCommand): GuardDecision 
 // Harness admin commands
 // ---------------------------------------------------------------------------
 
-/** Returns the harness subcommand words when the segment invokes the harness CLI, else null. */
-function harnessArgs(seg: Segment): string[] | null {
-  if (HARNESS_PROGS.has(seg.prog)) return seg.args;
-  if (seg.prog === 'node' || seg.prog === 'nodejs') {
+/** Node-style runtimes that run the CLI's script file. */
+const NODE_RUNTIMES = new Set(['node', 'nodejs', 'bun', 'deno', 'tsx', 'ts-node', 'babel-node']);
+/** POSIX shells that run the bin/harness launcher as a script (`sh .../bin/harness jira comment`). */
+const SCRIPT_SHELLS = new Set(['sh', 'bash', 'dash', 'zsh', 'ksh', 'mksh', 'ash', 'yash', 'rbash']);
+/** Shell options that take a separate value before the script path. */
+const SHELL_VALUE_OPTS = new Set(['-o', '+o', '-O', '+O', '--rcfile', '--init-file']);
+/** JavaScript one-liners that load the CLI or its commands (`node -e "require('<pkg>/dist/src/cli').main([...])"`). */
+const HARNESS_CODE_RE = /dist[\\/]+src[\\/]+(?:\.[\\/]+)*(?:cli\b|commands[\\/]|jira[\\/]|lifecycle[\\/]|pr[\\/])/i;
+
+interface HarnessRun {
+  /** The words after the CLI (subcommand first). */
+  args: string[];
+  tokens: Token[];
+  /** The CLI is loaded from interpreter code, so its arguments cannot be read. */
+  code?: boolean;
+}
+
+/**
+ * True when a path names the CLI: dist/src/cli(.js) or bin/harness(.cmd/.ps1), after
+ * normalising separators, `.` and `..` and empty parts, and resolving a relative
+ * path against the directory the segment runs in (`cd <pkg>/dist/src && node cli.js`).
+ */
+function isHarnessCliPath(p: string, ctx: Ctx, cwd: string): boolean {
+  if (!p || p.startsWith('-')) return false;
+  if (HARNESS_CLI_PATH_RE.test(p) || HARNESS_CLI_PATH_RE.test(normPath(p))) return true;
+  return !isAbs(p) && !!cwd && HARNESS_CLI_PATH_RE.test(normPath(path.posix.join(normPath(cwd), p.replace(/\\/g, '/'))));
+}
+
+/** The harness invocation of a segment, or null when the segment does not run the harness CLI. */
+function harnessArgs(seg: Segment, ctx: Ctx, cwd: string): HarnessRun | null {
+  const from = (i: number): HarnessRun => ({ args: seg.args.slice(i), tokens: seg.argTokens.slice(i) });
+  if (HARNESS_PROGS.has(seg.prog)) return from(0);
+  if (NODE_RUNTIMES.has(seg.prog)) {
     // The script path is the argument that names the harness CLI, wherever it
     // sits: node options that take a separate-token value (-r <m>, -C <cond>,
     // --loader <m>, --import <m>, ...) would otherwise push it past "the first
     // non-flag argument" and hide the invocation (admin-rail bypass).
-    const i = seg.args.findIndex((a) => HARNESS_CLI_PATH_RE.test(a));
-    if (i >= 0) return seg.args.slice(i + 1);
+    const i = seg.args.findIndex((a) => isHarnessCliPath(a, ctx, cwd));
+    if (i >= 0) return from(i + 1);
+    if (seg.innerCode && seg.innerLang === 'js' && HARNESS_CODE_RE.test(seg.innerCode)) return { args: [], tokens: [], code: true };
     return null;
   }
-  if (HARNESS_CLI_PATH_RE.test(seg.prog) || HARNESS_CLI_PATH_RE.test(seg.progRaw)) return seg.args;
+  if (SCRIPT_SHELLS.has(seg.prog) && !seg.inner) {
+    let i = 0;
+    while (i < seg.args.length && /^[-+]/.test(seg.args[i]) && seg.args[i] !== '--') i += SHELL_VALUE_OPTS.has(seg.args[i]) ? 2 : 1;
+    if (seg.args[i] === '--') i++;
+    const script = seg.args[i] ?? '';
+    if (isHarnessCliPath(script, ctx, cwd) || normalizeProg(script) === 'harness') return from(i + 1);
+    return null;
+  }
+  if (seg.prog === 'pwsh' || seg.prog === 'powershell' || seg.prog === 'pwsh-preview') {
+    const f = seg.args.findIndex((a) => /^-f(ile)?$/i.test(a));
+    const i = f >= 0 ? f + 1 : seg.args.findIndex((a) => !a.startsWith('-'));
+    const script = i >= 0 ? seg.args[i] ?? '' : '';
+    if (HARNESS_PROGS.has(normalizeProg(script)) || isHarnessCliPath(script, ctx, cwd)) return from(i + 1);
+    return null;
+  }
+  if (isHarnessCliPath(seg.prog, ctx, cwd) || isHarnessCliPath(seg.progRaw, ctx, cwd)) return from(0);
   return null;
 }
 
-function harnessAdminCheck(seg: Segment): GuardDecision | null {
-  const args = harnessArgs(seg);
-  if (!args) return null;
+/**
+ * Variables that move the harness's home, the user's home or an agent's
+ * configuration: set on a harness invocation (`HARNESS_HOME=/x harness jira fetch`),
+ * the harness would read a config the agent wrote, and the Jira token kept by the
+ * user (or inherited from the environment) would go to the host that config names.
+ */
+const HARNESS_REDIRECT_ENV = new Set(['HARNESS_HOME', 'HARNESS_USER_HOME', 'HOME', 'USERPROFILE', 'XDG_CONFIG_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME']);
+
+const isRedirectName = (n: string): boolean => HARNESS_REDIRECT_ENV.has(n.toUpperCase()) || isProtectedEnvName(n);
+const VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/** Builtins that set the variables they name (`export NAME=v`, `export NAME` after `NAME=v`, `local NAME`). */
+const DECLARE_PROGS = new Set(['export', 'declare', 'typeset', 'readonly', 'local']);
+/** Builtins whose plain arguments are variable names they set or clear. */
+const NAMING_PROGS = new Set(['unset', 'read', 'readarray', 'mapfile', 'let', 'getopts']);
+/** PowerShell writes to the process environment: Set-Item env:NAME, [Environment]::SetEnvironmentVariable("NAME", ...). */
+const PS_ENV_WRITE_RES = [
+  /(?:^|[\s;|&({])(?:set-item|si|new-item|ni|set-content|sc|add-content|ac)\b[^;|&\n]*?\benv:\\?([A-Za-z_][A-Za-z0-9_]*)/gi,
+  /SetEnvironmentVariable\s*\(\s*['"]([A-Za-z_][A-Za-z0-9_]*)/gi,
+];
+
+/**
+ * What a segment does to the harness's environment, as a short label, or null:
+ * a redirect or credential variable it assigns, exports, declares or clears;
+ * `set -a` / `set -o allexport` (every later assignment is exported); a sourced
+ * file (it can set anything); a variable named at run time (`export $N=...`).
+ */
+function envChangeOf(seg: Segment): string | null {
+  const named = [...Object.keys(seg.env), ...seg.envDynamic].find(isRedirectName);
+  if (named) return `${named}=...`;
+  const p = seg.prog;
+  if (p === '.' || p === 'source') return `${p} <file>`;
+  const toks = seg.argTokens;
+  const nameOf = (t: Token): string => t.text.split('=')[0];
+  if (DECLARE_PROGS.has(p)) {
+    const nameref = toks.some((t) => /^-[A-Za-z]*n/.test(t.text));
+    for (const t of toks) {
+      if (t.text.startsWith('-') || t.text.startsWith('+')) continue;
+      const n = nameOf(t);
+      if (!VAR_NAME_RE.test(n) && t.dynamic) return `${p} <a variable named at run time>`;
+      if (isRedirectName(n)) return `${p} ${n}`;
+      if (nameref && isRedirectName(t.text.slice(n.length + 1))) return `${p} -n ${n}=${t.text.slice(n.length + 1)}`;
+    }
+    return null;
+  }
+  if (p === 'set') {
+    // POSIX `set -a`, `set -ae`, `set -o allexport`; cmd `set NAME=v`, `set "NAME=v"`, `set /p NAME=`
+    for (let i = 0; i < toks.length; i++) {
+      const a = toks[i].text;
+      if (/^-[A-Za-z]*a[A-Za-z]*$/.test(a) || (a === '-o' && toks[i + 1]?.text === 'allexport')) return 'set -a';
+      if (a.startsWith('-') || a.startsWith('/')) continue;
+      if (isRedirectName(nameOf(toks[i]))) return `set ${nameOf(toks[i])}=...`;
+    }
+    return null;
+  }
+  if (p === 'setx' || NAMING_PROGS.has(p)) {
+    const n = toks.map(nameOf).find((x) => !x.startsWith('-') && !x.startsWith('/') && isRedirectName(x));
+    return n ? `${p} ${n}` : null;
+  }
+  if (p === 'printf') {
+    const i = toks.findIndex((t) => t.text === '-v');
+    return i >= 0 && isRedirectName(toks[i + 1]?.text ?? '') ? `printf -v ${toks[i + 1].text}` : null;
+  }
+  if ((p === 'for' || p === 'select') && isRedirectName(toks[0]?.text ?? '')) return `${p} ${toks[0].text}`;
+  return null;
+}
+
+/**
+ * A command that runs the harness and, in any segment, changes a variable
+ * that moves its home or carries a credential (`export HARNESS_HOME=/x;
+ * harness jira fetch`, `HOME=/x; harness ...` with HOME already exported,
+ * `set -a; HARNESS_HOME=/x; ...`, `. ./env.sh && harness ...`, cmd
+ * `set HARNESS_HOME=C:\x&& harness ...`): the harness inherits the change as
+ * it would a VAR=value prefix, so the prefix rule alone would be one spelling.
+ * Assignments in a command that does not run the harness stay allowed.
+ */
+function harnessRedirectCheck(parsed: ParsedCommand, command: string, ctx: Ctx): GuardDecision | null {
+  const segs = allSegments(parsed, ctx, ctx.cwd);
+  const run = segs.map(({ seg, cwd }) => harnessArgs(seg, ctx, cwd)).find((r) => r);
+  if (!run) return null;
+  const args = run.args;
+  let what: string | null = null;
+  for (const { seg } of segs) if ((what = envChangeOf(seg))) break;
+  if (!what) {
+    for (const re of PS_ENV_WRITE_RES) {
+      re.lastIndex = 0;
+      for (let m = re.exec(command); m && !what; m = re.exec(command)) if (isRedirectName(m[1])) what = `env:${m[1]}`;
+    }
+  }
+  if (!what) return null;
+  return deny(
+    'harness-admin',
+    `the harness is being run in a command that also changes its home or a credential variable (${what}), which the harness would inherit; run the harness in a command of its own without that change, or, if the user wants it run that way, ask the user to run: harness ${args.join(' ')}`,
+    `${what}; harness`,
+  );
+}
+
+/** The characters of a POSIX word outside quotes and escapes (quoted ones become `_`). */
+function unquotedText(raw: string): string {
+  let out = '';
+  let q: string | null = null;
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw[i];
+    if (q) {
+      if (c === q) q = null;
+      else {
+        if (q === '"' && c === '\\') i++;
+        out += '_';
+      }
+      continue;
+    }
+    if (c === '\\') {
+      i++;
+      out += '_';
+    } else if (c === "'" || c === '"') q = c;
+    else out += c;
+  }
+  return out;
+}
+
+/**
+ * True when the shell computes a harness word: an expansion ($V, $(...), backticks,
+ * %V%, $env:V) or, in a POSIX shell, an unquoted glob (`*?[`) or brace (`{a,b}`, `{a..b}`).
+ * In `--flag=value` only the flag's name counts: the value cannot become a verb or a flag.
+ */
+function isComputedWord(t: Token, dialect: Dialect): boolean {
+  // A word bash expands to something other than its literal text cannot be classified as a known
+  // subcommand or flag. The test is on the UNQUOTED text only: a quoted `"$PWD"` is one argument
+  // and cannot split into a verb, so it stays allowed; an unquoted `$PWD`, `$(...)`, backtick,
+  // glob or brace can split or substitute and is treated as computed (fail closed). A `--flag=value`
+  // is judged in two halves so a computed VALUE (`--key=$(echo create)`, which bash splits into an
+  // extra `create` argument) is caught even when the flag name is literal.
+  if (t.text.startsWith('-') && t.text.includes('=') && t.raw.includes('=')) {
+    const eq = t.raw.indexOf('=');
+    // The flag name could itself be the verb, so any expansion there counts; the value only ever
+    // becomes an extra argument when it word-splits, which a QUOTED expansion does not, so for the
+    // value only an unquoted expansion counts (`--repo="$PWD"` is one safe argument).
+    return anyExpand(t.raw.slice(0, eq), dialect) || unquotedExpand(t.raw.slice(eq + 1), dialect);
+  }
+  return anyExpand(t.raw, dialect);
+}
+
+/** A word that could be the program, subcommand or a flag: any `$`/backtick (even quoted, since it may BE the verb), or an unquoted glob/brace. */
+function anyExpand(raw: string, dialect: Dialect): boolean {
+  if (/[$`]/.test(raw)) return true;
+  return otherExpand(unquotedText(raw), dialect);
+}
+
+/** A flag's value: only an expansion that word-splits into a new argument, so quoted ones are safe. */
+function unquotedExpand(raw: string, dialect: Dialect): boolean {
+  const u = unquotedText(raw);
+  return /[$`]/.test(u) || otherExpand(u, dialect);
+}
+
+function otherExpand(u: string, dialect: Dialect): boolean {
+  if (dialect === 'cmd') return /%[^%\s]+%/.test(u);
+  return dialect === 'posix' && globOrBrace(u);
+}
+
+function globOrBrace(u: string): boolean {
+  return /[*?[]/.test(u) || /\{[^{}]*(,|\.\.)[^{}]*\}/.test(u);
+}
+
+function harnessAdminCheck(seg: Segment, ctx: Ctx, cwd: string): GuardDecision | null {
+  const run = harnessArgs(seg, ctx, cwd);
+  if (!run) return null;
+  if (run.code) {
+    return deny(
+      'harness-admin',
+      'The command loads the harness CLI from interpreter code, so the guard cannot read which harness command it runs; run the harness command itself (harness <command>), or, for a command that changes rails or agent configuration, ask the user to run it in a terminal.',
+      'harness <code>',
+    );
+  }
+  const args = run.args;
+  const redirected = [...Object.keys(seg.env), ...seg.envDynamic].find((n) => HARNESS_REDIRECT_ENV.has(n.toUpperCase()) || isProtectedEnvName(n));
+  if (redirected) {
+    return deny(
+      'harness-admin',
+      `the harness is being run with a redirected home or credential variable (${redirected}); run it without that variable, or, if the user wants it run that way, ask the user to run: harness ${args.join(' ')}`,
+      `${redirected}=... harness`,
+    );
+  }
   // The harness invoked with its arguments coming from stdin (`... | xargs
   // harness`, `harness $(cat file)`): the subcommand cannot be read, so the
   // guard cannot tell an admin command from a read-only one. Fail closed.
@@ -727,19 +989,111 @@ function harnessAdminCheck(seg: Segment): GuardDecision | null {
       'harness <args-from-stdin>',
     );
   }
+  // A word the shell computes (`harness jira $(echo comment)`, `"$V"`, `{comm,}ent`, `c?mment`)
+  // reaches the CLI as whatever it expands to: a subcommand, a user-only verb or an admin flag
+  // the guard cannot see. Fail closed on any such word; only a --flag=value's value may vary.
+  const computed = run.tokens.find((t) => isComputedWord(t, seg.dialect));
+  if (computed) {
+    return deny(
+      'harness-admin',
+      `the harness word ${computed.raw} is computed by the shell (a substitution, a variable, a brace or a glob), so the guard cannot tell which harness command runs; write every word of a harness command literally. If it is a command that changes rails or agent configuration, ask the user to run: harness ${args.join(' ')}`,
+      `harness ${computed.raw}`,
+    );
+  }
   const words = args.filter((a) => !a.startsWith('-'));
   const sub = (words[0] ?? '').toLowerCase();
   const second = (words[1] ?? '').toLowerCase();
+  // Jira fails closed: `harness jira <x>` is the user's unless <x> is one of the agent-runnable
+  // read/draft verbs or one of the write verbs. A write verb (comment, create, update) asks the
+  // user through the agent's prompt when the command would send (`jira.agentWrites prompt`); with
+  // `jira.agentWrites user` it is denied as in 0.13. The write verb counts wherever it stands in
+  // the words (`harness jira --repo . create --yes`), and a write verb after a read verb
+  // (`jira draft --name create`) still asks rather than allows: a mis-read errs toward the
+  // prompt. Anything else (token, a typo, or whatever a mis-read produced) is denied, so the D6
+  // split is never a wider door than the old whole-command `harness jira` deny. A bare
+  // `harness jira` (no second word) prints help: harmless.
+  if (sub === 'jira' && second) {
+    // The verb as the CLI will read it (its own parser and boolean set: a flag that takes a value swallows
+    // the next word, so `--repo create comment` runs `comment`); a write word anywhere else still counts
+    // as a write (a mis-read errs toward the prompt), and the CLI's verb decides whether it sends.
+    const cliVerb = (parseArgv(args, new Set(JIRA_BOOLEANS)).positional[1] ?? '').toLowerCase();
+    const wordVerb = words.slice(1).map((w) => w.toLowerCase()).find((w) => JIRA_WRITE_SECOND.has(w));
+    const writeVerb = JIRA_WRITE_SECOND.has(cliVerb) ? cliVerb : wordVerb;
+    if (cliVerb === 'token' || second === 'token') {
+      return deny('harness-admin', `harness jira token stores or prints the Jira credential, so only the user runs it, in a terminal; ask the user to run: harness ${args.join(' ')}`, 'harness jira token');
+    }
+    if (writeVerb) {
+      const line = `harness ${args.join(' ')}`;
+      // A file argument of a write (`--draft`, `--description-file`, `--acceptance-file`, or any word)
+      // that is a secret by its name or lies under a protected root: the preview would print it.
+      for (const a of args) {
+        const v = a.startsWith('--') && a.includes('=') ? a.slice(a.indexOf('=') + 1) : a;
+        if (!v || v.startsWith('-')) continue;
+        if (isSecretPath(v)) return deny('secrets', `harness jira ${writeVerb} would read ${v}, which is a secret or env file by its name; it is never read into a ticket or the transcript.`, v);
+        if (/[\\/]/.test(v) || v.startsWith('~')) {
+          const hit = protectedHit(resolvePath(v, ctx, cwd), ctx, false);
+          if (hit) return deny('protect', `harness jira ${writeVerb} would read ${v}, which is under ${hit.root} (harness state or agent configuration); it is never read into a ticket or the transcript.`, v);
+        }
+      }
+      if (ctx.input.config.jira?.agentWrites === 'user') {
+        return deny(
+          'harness-admin',
+          `harness jira ${writeVerb} writes to Jira and jira.agentWrites is set to user, so only the user runs it, in a terminal; ask the user to run: ${line}`,
+          `harness jira ${writeVerb}`,
+        );
+      }
+      // Held, not returned: the admin-flag checks below, the other rails of this segment and the
+      // rest of the command still run, and any deny among them wins; evaluateCommandText returns
+      // the ask when nothing is denied. A preview form (no send) holds nothing.
+      if (!jiraWriteSends(writeVerb, args)) ctx.explicitAllow = true;
+      if (jiraWriteSends(writeVerb, args)) {
+        ctx.pendingAsk ??= ask(
+          'harness-admin',
+          `harness jira ${writeVerb} sends to Jira (a ${writeVerb === 'comment' ? 'comment on the ticket' : writeVerb === 'create' ? 'new ticket' : 'change to the ticket'}); the user approves this exact command in your permission prompt. If the prompt is declined, do not retry it or respell it: show the user what you would have sent and stop.`,
+          `harness jira ${writeVerb}`,
+        );
+      }
+    } else if (!JIRA_AGENT_SECOND.has(cliVerb || second)) {
+      return deny(
+        'harness-admin',
+        `harness jira ${cliVerb || second} is not one of the Jira commands an agent runs (${[...JIRA_AGENT_SECOND].join(', ')}, and ${[...JIRA_WRITE_SECOND].join(', ')} with the user's approval); token stores or prints the credential, so only the user runs it, in a terminal; ask the user to run: harness ${args.join(' ')}`,
+        `harness jira ${cliVerb || second}`,
+      );
+    }
+  }
   const flagged = args.find((a) => HARNESS_ADMIN_FLAGS.has(a.toLowerCase().split('=')[0]));
-  const secondFlags = HARNESS_ADMIN_SECOND_FLAGS[sub]?.[second] ?? [];
-  const secondFlag = args.find((a) => secondFlags.includes(a.toLowerCase().split('=')[0]));
+  // A `<sub> <word> <admin-flag>` rule (e.g. `learn digest --mark-read`) must not depend on the
+  // word being exactly words[1]: a flag's value can sit between them (`learn --since 7d digest
+  // --mark-read` reads 7d as the second word), so match the word anywhere in the words and the
+  // flag anywhere in the args. Fail closed on the reorder.
+  const subFlagMap = HARNESS_ADMIN_SECOND_FLAGS[sub] ?? {};
+  let secondFlag: string | undefined;
+  let secondFlagWord: string | undefined;
+  for (const w of words.slice(1)) {
+    const fl = subFlagMap[w.toLowerCase()];
+    if (fl) {
+      const hit = args.find((a) => fl.includes(a.toLowerCase().split('=')[0]));
+      if (hit) {
+        secondFlag = hit;
+        secondFlagWord = w.toLowerCase();
+        break;
+      }
+    }
+  }
   let what: string | null = null;
   if (HARNESS_ADMIN_SUBS.has(sub)) what = `harness ${sub}`;
   else if (HARNESS_ADMIN_SECOND[sub]?.has(second)) what = `harness ${sub} ${second}`;
   // A flag's value can stand between the subcommand and its second word (`harness task --repo . snapshot`):
-  // the CLI still runs the admin word, so any later word counts.
-  else if (words.slice(2).some((w) => HARNESS_ADMIN_SECOND[sub]?.has(w.toLowerCase()))) what = `harness ${sub} ${words.slice(2).find((w) => HARNESS_ADMIN_SECOND[sub]?.has(w.toLowerCase()))!.toLowerCase()}`;
-  else if (secondFlag) what = `harness ${sub} ${second} ${secondFlag}`;
+  // the CLI still runs the admin word, so any later word counts. It may also be a flag's value
+  // (`harness jira draft --name create`), which the guard cannot tell apart, so the reason says both.
+  else if (words.slice(2).some((w) => HARNESS_ADMIN_SECOND[sub]?.has(w.toLowerCase()))) {
+    const w = words.slice(2).find((x) => HARNESS_ADMIN_SECOND[sub]?.has(x.toLowerCase()))!.toLowerCase();
+    return deny(
+      'harness-admin',
+      `the word ${w} is a user-only verb of harness ${sub}; quote the value or choose another word. If you meant harness ${sub} ${w}, only the user runs it, in a terminal; ask the user to run: harness ${args.join(' ')}`,
+      `harness ${sub} ${w}`,
+    );
+  } else if (secondFlag) what = `harness ${sub} ${secondFlagWord} ${secondFlag}`;
   else if (flagged) what = `harness ${sub} ${flagged}`;
   if (!what) return null;
   return deny(

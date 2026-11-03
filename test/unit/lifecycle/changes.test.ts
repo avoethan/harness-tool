@@ -5,7 +5,10 @@ import * as path from 'node:path';
 import { applyPlan } from '../../../src/lifecycle/apply';
 import { undoPlan } from '../../../src/lifecycle/undo';
 import { savePlan } from '../../../src/lifecycle/plans';
-import { changeDiff, collectChanges, formatChanges } from '../../../src/lifecycle/changes';
+import { changeDiff, collectAgentItems, collectChanges, formatAgentItems, formatChanges } from '../../../src/lifecycle/changes';
+import { applyPending } from '../../../src/learn/apply';
+import { saveLesson } from '../../../src/learn/store';
+import { installHarness, proseLesson, reviewed } from '../learn/helpers';
 import { main as changesMain } from '../../../src/commands/changes';
 import { capture } from '../commands/capture';
 import { plan, target, tempHome, write, type TempHome } from './helpers';
@@ -94,4 +97,48 @@ test('reasons: consecutive lines with the same reason read as one range; the why
   assert.match(whyBetter({ checkId: 'render.skill.task', reason: 'task skill' })!, /step-by-step order of work/);
   assert.match(whyBetter({ checkId: 'X99', reason: 'QUARANTINE -> quarantine: odd' })!, /set aside for you to review/);
   assert.equal(whyBetter({ checkId: 'X99', reason: 'something else' }), undefined);
+});
+
+test('agent-authored items in effect: each applied lesson with where, label, provenance and the command that takes it out; how it stands now; the Jira understanding line', async () => {
+  const own = tempHome('harness-changes-agent-');
+  try {
+    await installHarness(own.workspace);
+    const claudeMd = path.join(own.userHome, '.claude', 'CLAUDE.md');
+    const l = reviewed(proseLesson('correction:other', 'instruction', 'Never call the payments sandbox from a unit test; use the fake client instead.'));
+    saveLesson(l);
+    const applied = await applyPending({ setting: 'team', agents: ['claude'], workspaceRoot: own.workspace });
+    assert.equal(applied[0].status, 'applied');
+    const plan = (applied[0] as { plan: string }).plan;
+    // an area note an agent plan wrote, and a Jira understanding of one project
+    const jira = path.join(own.harnessHome, 'jira', 'SHOP', 'understanding');
+    write(path.join(jira, 'epics', 'SHOP-40.json'), '{}');
+    write(path.join(jira, 'epics', 'SHOP-40.prev.json'), '{}');
+    write(path.join(jira, 'project.json'), JSON.stringify({ importedAt: '2026-10-28T09:00:00.000Z' }));
+    let r = collectAgentItems();
+    assert.deepEqual(r.items.map((i) => [i.kind, i.id, i.plan, i.now, i.revert]), [['instruction', l.id, plan, 'as-left', `harness learn review --revert ${l.id}`]]);
+    assert.deepEqual(r.items[0].where, ['~/.claude/CLAUDE.md']);
+    assert.equal(r.items[0].review, 'reviewed cold');
+    assert.equal(r.items[0].provenance, 'bundle lj20261029-a1b2c3 item 1, session s-author, review rv20261029-a1b2c3');
+    assert.deepEqual(r.jira.map((j) => j.line), ['Jira understanding for SHOP: 1 epic, project summary imported 2026-10-28; replace with harness jira digest --all']);
+    let text = formatAgentItems(r);
+    assert.match(text, /^Agent-authored items in effect \(1\):\n  instruction l-correction-other-[0-9a-f]{6}: Never call the payments sandbox/);
+    assert.match(text, /applied \d{4}-\d\d-\d\d by the harness: tier 1, unproven, labelled, reviewed cold; from bundle lj20261029-a1b2c3 item 1/);
+    assert.match(text, /now: as the harness left it\n    take it out: harness learn review --revert l-correction-other-/);
+    // a hand edit after the apply shows
+    fs.appendFileSync(claudeMd, '\nmy own line\n');
+    r = collectAgentItems();
+    assert.equal(r.items[0].now, 'edited-since');
+    // the command: JSON carries the rows, the text the section
+    const json = await capture(() => changesMain(['--json']));
+    const out = JSON.parse(json.stdout);
+    assert.equal(out.agentItems[0].id, l.id);
+    assert.equal(out.jiraUnderstanding[0].project, 'SHOP');
+    const human = await capture(() => changesMain([]));
+    assert.match(human.stdout, /Agent-authored items in effect \(1\):/);
+    // the plan's reasons attribute the line to its lesson
+    const c = collectChanges().files.find((f) => f.path === claudeMd)!;
+    assert.ok(c.reasons.some((x) => x.checkId === 'LEARN' && x.from.startsWith(`lesson ${l.id}; bundle lj20261029-a1b2c3 item 1`)), JSON.stringify(c.reasons));
+  } finally {
+    own.cleanup();
+  }
 });

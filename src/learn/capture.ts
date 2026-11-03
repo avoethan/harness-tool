@@ -5,7 +5,9 @@
  * so nothing else in a line (even a hand-edited one) reaches a lesson.
  *
  * Sources (DESIGN 2.9, 2.12):
- *   correction              {class}                  UserPromptSubmit hook
+ *   correction              {class}                  UserPromptSubmit hook; also derived (ids.source):
+ *                                                    review (PR review comments, src/learn/signals.ts),
+ *                                                    intake (an overturned unattended assumption), jira (reopened)
  *   gate.fail               {ids.step, ids.rules}    harness gate
  *   land.post_landing_red   {repo, task}             harness land
  *   land.reverted           {repo, task}             harness land
@@ -27,6 +29,7 @@ import type { InstrumentationEvent } from '../types';
 import { logsDir } from '../lib/paths';
 import { sha256 } from '../lib/hash';
 import { classKey, keyTouchesRail, stepKind } from './classes';
+import { listLessons, type LessonRecord } from './store';
 
 export const MISTAKE_EVENTS = new Set(['correction', 'gate.fail', 'land.post_landing_red', 'land.reverted']);
 export const LINK_WINDOW_MS = 4 * 60 * 60 * 1000;
@@ -107,7 +110,7 @@ export function parseEvents(text: string, opts: { since?: Date } = {}): { events
     seen.set(h, n + 1);
     const ids: Record<string, string> = {};
     if (raw.ids && typeof raw.ids === 'object') {
-      for (const k of ['step', 'kind', 'rules', 'rail', 'mode', 'ci', 'outcome', 'ticket', 'verdict']) {
+      for (const k of ['step', 'kind', 'rules', 'rail', 'mode', 'ci', 'outcome', 'ticket', 'verdict', 'pr', 'source']) {
         const v = str((raw.ids as Record<string, unknown>)[k]);
         if (v) ids[k] = v;
       }
@@ -254,4 +257,19 @@ export const MIN_OCCURRENCES = 2;
 
 export function isActive(g: Pick<ClassGroup, 'occurrences' | 'rail'>): boolean {
   return g.occurrences.length >= MIN_OCCURRENCES || (g.rail && g.occurrences.length >= 1);
+}
+
+/** Map of alias class keys (a learned rule id firing at the gate) to the lesson key they count for. */
+export function aliasMap(lessons: LessonRecord[]): Map<string, string> {
+  const m = new Map<string, string>();
+  for (const l of lessons) for (const a of l.aliases ?? []) if (a !== l.key) m.set(a, l.key);
+  return m;
+}
+
+/** Read and group the log, with the lessons' aliases applied. */
+export function captureAll(opts: { since?: Date; eventsFile?: string; lessons?: LessonRecord[] } = {}): Captured {
+  const lessons = opts.lessons ?? listLessons();
+  const { events, malformed } = readEvents(opts.eventsFile ?? eventsPath(), { since: opts.since });
+  const c = captureOccurrences(events, { aliases: aliasMap(lessons) });
+  return { ...c, malformed };
 }

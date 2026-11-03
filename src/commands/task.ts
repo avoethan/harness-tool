@@ -11,6 +11,7 @@
  *   harness task import --from-json <file>
  *   harness task validate
  *   harness task snapshot [--task <id>]                  user-run: re-record the start snapshot
+ *   harness task link --pr <url> [--task <id>]          record the pull request the user opened (src/pr/link.ts)
  *
  * All take `--repo <path>` (default: the git root of the working directory).
  * In the team setting, the subcommands that write (add, claim, done, fail,
@@ -25,6 +26,9 @@
  * only under ~/.harness). It is an admin command: an agent re-snapshotting
  * after its own edits would hide them from the gate, so the guard denies it to
  * agents and only the user runs it, in a terminal.
+ * `link` works in either setting too: it writes the ticket's `pr.json` under
+ * ~/.harness/runs, so the learning cycle counts the pull request's review
+ * comments for that ticket.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -37,6 +41,7 @@ import { instrument } from '../lib/log';
 import { subPath } from '../lib/paths';
 import { buildBrief, getCurrentTask, loadBrief, saveBrief, setCurrentTask, ticketTextForTask, validId } from '../intake/brief';
 import { recordStartSnapshot } from '../intake/localchanges';
+import { linkPr } from '../pr/link';
 import {
   addTask,
   claimTask,
@@ -57,8 +62,8 @@ export const meta: CommandMeta = {
   name: 'task',
   summary: 'Personal task ledger: next, claim, done, fail, list',
   usage:
-    'harness task add --title <t> [--priority n] [--acceptance <a>]... [--paths a,b] [--depends-on id] | list [--status s] | next [--stale-minutes n] | claim <id> [--by name] [--stale-minutes n] | done <id> --commit <sha> [--evidence path] | fail <id> --reason <r> | release <id> | import --from-json <file> | validate | snapshot [--task id] (user-run)  [--repo path] [--json]',
-  examples: ['harness task add --title "Add CSV export" --priority 1 --acceptance "GET /export returns 200 with text/csv" --paths src/export', 'harness task next --json', 'harness task claim T-003 --by claude', 'harness task done T-003 --commit 1a2b3c4'],
+    'harness task add --title <t> [--priority n] [--acceptance <a>]... [--paths a,b] [--depends-on id] | list [--status s] | next [--stale-minutes n] | claim <id> [--by name] [--stale-minutes n] | done <id> --commit <sha> [--evidence path] | fail <id> --reason <r> | release <id> | import --from-json <file> | validate | snapshot [--task id] (user-run) | link --pr <url> [--task <id>]  [--repo path] [--json]',
+  examples: ['harness task add --title "Add CSV export" --priority 1 --acceptance "GET /export returns 200 with text/csv" --paths src/export', 'harness task next --json', 'harness task claim T-003 --by claude', 'harness task done T-003 --commit 1a2b3c4', 'harness task link --pr https://github.com/acme/app/pull/7 --task t-1a2b3c4d5e'],
 };
 
 const MUTATING = new Set(['add', 'claim', 'done', 'fail', 'release', 'import']);
@@ -279,6 +284,17 @@ export async function main(argv: string[]): Promise<number> {
         else if (problems.length) out(`Task ledger: ${problems.length} problem(s)\n${problems.map((x) => `  - ${x}`).join('\n')}`);
         else out(`Task ledger ok: ${tasks.length} task(s), no problems.`);
         return problems.length ? 1 : 0;
+      }
+      case 'link': {
+        const url = flagStr(p, 'pr');
+        if (!url) {
+          process.stderr.write('usage: harness task link --pr <url> [--task <id>] [--repo <path>]\n');
+          return 2;
+        }
+        const r = linkPr({ url, task: flagStr(p, 'task'), repo: repoFlag });
+        if (json) out(JSON.stringify({ exitCode: r.exitCode, task: r.task ?? null, record: r.record ?? null, message: r.message }, null, 2));
+        else (r.exitCode ? process.stderr : process.stdout).write(r.message + '\n');
+        return r.exitCode;
       }
       case 'snapshot': {
         if (!isGitRepo(root)) {

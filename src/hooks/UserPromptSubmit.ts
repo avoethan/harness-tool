@@ -76,7 +76,7 @@ export async function handle(input: HookInput, ctx: HookContext): Promise<HookRe
     // (a) standards for repos named in the prompt, once per (session, repo).
     let injectedRepos = 0;
     let injectedRules = 0;
-    const ledger = loadLedger();
+    const ledger = loadLedger(cwd);
     if (ledger && ledger.records.length) {
       const ids = [...new Set(ledger.records.flatMap((r) => r.scope?.repos ?? []))];
       const { list, workspaceRoot } = candidates(cwd, ids);

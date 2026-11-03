@@ -13,8 +13,11 @@
  *
  * Both write ~/.harness/reviews/<repoId>.json, the file discovery reads:
  * comment bodies kept with secret-shaped tokens redacted and hidden characters
- * removed, author logins hashed, and clusters of similar comments. This is
- * the only network use of the harness, and it only reads.
+ * removed, author logins hashed, and clusters of similar comments. It only
+ * reads. `harness learn cycle` runs the same read for the repositories of the
+ * pull requests linked to tickets and turns their comments into corrections
+ * (src/learn/signals.ts); Jira (src/intake/jira.ts, src/jira) and the user's
+ * `harness pr open` are the harness's other network use.
  */
 import * as fs from 'node:fs';
 import * as https from 'node:https';

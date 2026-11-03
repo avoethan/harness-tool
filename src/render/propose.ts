@@ -26,7 +26,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { AgentId, AssessReport, HarnessConfig, Ledger, Plan, PlanTarget, Rejection, SafetyRule, Setting } from '../types';
+import type { AgentId, AssessReport, HarnessConfig, Ledger, Plan, PlanTarget, Rejection, RenderRole, SafetyRule, Setting } from '../types';
 import { runAssess } from '../assess/index';
 import { safetyTopic } from '../assess/safety';
 import { unifiedDiff } from '../discover/diff';
@@ -40,11 +40,12 @@ import { instrument } from '../lib/log';
 import { harnessVersion } from '../cli';
 import { findEntry, loadManifest, manifestPathFor, samePath } from '../lifecycle/manifest';
 import { plansDir, savePlan } from '../lifecycle/plans';
-import { ownedArrayElements, pruneStaleOwned } from '../lifecycle/owned';
+import { harnessWroteRule, namesRetiredCommand, ownedArrayElements, pruneStaleOwned, userBacksRetired } from '../lifecycle/owned';
 import { allRepoFacts, homeRelative, posix, showHidden, upsertBlock, type InventoryRepo, type LedgerInventory, type RenderContext, type RenderedFile, type RuleRow } from './model';
 import { renderHarness } from './index';
-import { appendEntries, applyMoves, archiveEntry, harnessBlockLines, mergeMovedState, planFileMoves, quarantineEntry, sideFileName, type FileMoves, type UnitMove } from './userfiles';
+import { appendEntries, applyMoves, archiveEntry, harnessBlockLines, mergeMovedState, planFileMoves, quarantineEntry, sideFileName, type FileMoves, type MovedState, type UnitMove } from './userfiles';
 import { approvedProse } from '../learn/store';
+import { appliedNotes } from '../understanding/store';
 
 export interface ProposeMeta {
   workspaceRoot: string;
@@ -77,6 +78,8 @@ export interface ProposeOptions {
   planId?: string;
   /** Write the archive and quarantine files (default true). */
   writeSideFiles?: boolean;
+  /** Keep only the targets of rendered files with these roles (user-file moves have no role and are left out). */
+  roles?: RenderRole[];
 }
 
 export interface ProposeResult {
@@ -194,23 +197,31 @@ function parseObject(text: string | null): Record<string, unknown> | null {
   }
 }
 
-function previewMerge(current: string | null, fragment: string, owned?: Map<string, Set<string>>): { text: string; changed: boolean } | { error: string } {
+function previewMerge(current: string | null, fragment: string, owned?: Map<string, Set<string>>, keepRetired = true): { text: string; changed: boolean } | { error: string } {
   const base = parseObject(current);
   if (!base) return { error: 'the existing file is not a JSON object that can be read; fix it by hand first' };
-  // the same replacement apply makes: stale harness entries of an earlier install (another copy of the harness) go
+  // the same replacement apply makes: stale harness entries of an earlier install (another copy or version of the harness) go
   const frag = JSON.parse(fragment) as Record<string, unknown>;
-  const pruned = owned && owned.size ? pruneStaleOwned(base, frag, owned).base : base;
+  const pruned = owned && owned.size ? pruneStaleOwned(base, frag, owned, keepRetired).base : base;
   const merged = unionJson(pruned, frag);
   const text = JSON.stringify(merged, null, 2) + '\n';
   return { text, changed: JSON.stringify(merged) !== JSON.stringify(base) };
 }
 
-interface Building {
-  ctx: RenderContext;
+/** What turning a rendered file into a target needs: the manifests (owner), the rejections, where to report. */
+export interface TargetBuilding {
   manifests: Array<ReturnType<typeof loadManifest>>;
   rejections: Rejection[];
   suppressed: ProposeResult['suppressed'];
   notes: string[];
+  /** How a note names a path (default: the path as it is). */
+  display?: (p: string) => string;
+  /** No rule of the user's names a retired command (src/lifecycle/owned.ts): settings targets may drop the retired harness rules. */
+  pruneRetired?: boolean;
+}
+
+interface Building extends TargetBuilding {
+  ctx: RenderContext;
 }
 
 function display(b: Building, p: string): string {
@@ -225,9 +236,9 @@ function display(b: Building, p: string): string {
  * One rendered file as a plan target. `movedText` is the user's text of the same file after the
  * line moves (FIX, CONVERT, TRIM, QUARANTINE): a marker block goes into that text, not into the file
  * as it is on disk, so a user file that also carries a block (the personal CLAUDE.md import) gets
- * both its moves and the block.
+ * both its moves and the block. The target carries the rendered file's role.
  */
-function renderedToTarget(b: Building, rf: RenderedFile, movedText?: string): PlanTarget | null {
+export function renderedToTarget(b: TargetBuilding, rf: RenderedFile, movedText?: string): PlanTarget | null {
   const hunks = rf.hunks.filter((h) => {
     if (isRejected(b.rejections, h.checkId, rf.path, h.contentHash)) {
       b.suppressed.push({ checkId: h.checkId, path: rf.path });
@@ -240,13 +251,13 @@ function renderedToTarget(b: Building, rf: RenderedFile, movedText?: string): Pl
   if (rf.kind === 'json') {
     const owned = new Map<string, Set<string>>();
     for (const m of b.manifests) if (m) for (const [k, v] of ownedArrayElements(m.settingsEdits, rf.path)) owned.set(k, new Set([...(owned.get(k) ?? []), ...v]));
-    const prev = previewMerge(cur, rf.content, owned);
+    const prev = previewMerge(cur, rf.content, owned, b.pruneRetired !== true);
     if ('error' in prev) {
-      b.notes.push(`${display(b, rf.path)}: ${prev.error}`);
+      b.notes.push(`${b.display ? b.display(rf.path) : rf.path}: ${prev.error}`);
       return null;
     }
     if (!prev.changed) return null;
-    return { path: rf.path, owner: cur === null ? 'generated' : 'user', action: 'merge-json', beforeSha: cur === null ? null : sha256(cur), after: rf.content, diff: showHidden(unifiedDiff(posix(rf.path), cur, prev.text)), hunks };
+    return { path: rf.path, owner: cur === null ? 'generated' : 'user', action: 'merge-json', beforeSha: cur === null ? null : sha256(cur), after: rf.content, diff: showHidden(unifiedDiff(posix(rf.path), cur, prev.text)), role: rf.role, hunks, ...(b.pruneRetired ? { pruneRetired: true } : {}) };
   }
   const after = rf.kind === 'block' ? upsertBlock(movedText ?? cur, rf.content, rf.block?.style ?? 'md', rf.block?.position ?? 'end') : rf.content;
   if (cur !== null && cur === after) return null;
@@ -257,6 +268,7 @@ function renderedToTarget(b: Building, rf: RenderedFile, movedText?: string): Pl
     beforeSha: cur === null ? null : sha256(cur),
     after,
     diff: showHidden(unifiedDiff(posix(rf.path), cur, after)),
+    role: rf.role,
     hunks,
   };
   if (rf.mode !== undefined) t.mode = rf.mode;
@@ -358,6 +370,9 @@ export function prepareContext(o: Omit<ProposeOptions, 'assess' | 'planId' | 'wr
   // Prose lessons the user approved in `harness learn review` (instruction lines and skill text).
   const prose = approvedProse(hh);
   if (prose.length) ctx.lessons = prose;
+  // Area understanding notes as the files on disk show them (src/understanding/store.ts appliedNotes).
+  const notes = appliedNotes();
+  if (notes.length) ctx.understanding = notes;
   const manifests = [loadManifest(manifestPathFor('team')), repoRoot ? loadManifest(manifestPathFor('personal', repoRoot)) : null];
   // The harness never learns from its own output: standards whose only file evidence is a file the
   // harness wrote are left out (safety rules are filtered the same way in buildPlan).
@@ -379,7 +394,8 @@ export function buildPlan(o: ProposeOptions): ProposeResult {
   const uh = prep.userHome;
   const inputs = { config: ctx.config };
   const report = o.assess ?? runAssess({ workspace: workspaceRoot, setting: o.setting, agents: o.agents, userHome: uh, includes: o.includes ?? inputs.config?.include ?? [] }).report;
-  const b: Building = { ctx, manifests, rejections: loadRejections(hh), suppressed: [], notes: [] };
+  // 0.13's deny of all of `harness jira` goes, unless a rule of the user's names that command (src/lifecycle/owned.ts)
+  const b: Building = { ctx, manifests, rejections: loadRejections(hh), suppressed: [], notes: [], display: (p) => display(b, p), pruneRetired: !userBacksRetired(report.safetyRules, manifests) };
   if (!prep.hadLedger) b.notes.push('no standards ledger yet: run `harness discover` first so the always-on file and the scoped rules carry the standards');
 
   // ---- 1. user files: line moves -------------------------------------------
@@ -390,6 +406,8 @@ export function buildPlan(o: ProposeOptions): ProposeResult {
   const ownRules = ownRuleTexts(renderedPreview.permissions);
   const alwaysOnPaths = new Set(renderedPreview.files.filter((f) => f.role === 'always-on' || f.kind === 'block').map((f) => path.resolve(f.path)));
   const safetyRules = report.safetyRules.filter((r) => {
+    // a retired rule the harness wrote (0.13's `harness jira` deny) is not the user's: never kept or translated as theirs
+    if ((r.kind === 'deny-rule' || r.kind === 'ask-rule') && namesRetiredCommand(r.text) && harnessWroteRule(r, manifests)) return false;
     const src = path.resolve(r.source.replace(/#.*$/, ''));
     if (renderedText.has(src) || ownedFiles.has(src)) return alwaysOnPaths.has(src) ? !inHarnessBlock(src, r.line) : false;
     if (alwaysOnPaths.has(src) && inHarnessBlock(src, r.line)) return false;
@@ -441,14 +459,7 @@ export function buildPlan(o: ProposeOptions): ProposeResult {
     }
   }
   // what earlier proposals moved stays rendered, so a second run on an installed machine changes nothing
-  const state = mergeMovedState(hh, { converted: newRules.map((r) => ({ id: r.id, rule: r.rule, enforcer: r.enforcer, origin: r.enforcer })), references: newRefs }, o.writeSideFiles !== false);
-  const ledgerIds = new Set(records.map((r) => r.id));
-  const extraRules: RuleRow[] = state.converted.filter((c) => ledgerIds.has(c.id)).map((c) => ({ id: c.id, rule: c.rule, enforcer: c.enforcer }));
-  for (const r of newRules) if (!extraRules.some((x) => x.id === r.id)) extraRules.push(r);
-  const references = [...state.references];
-  for (const r of newRefs) if (!references.some((x) => x.origin === r.origin && x.text === r.text)) references.push(r);
-  ctx.extraRules = extraRules;
-  ctx.references = references;
+  applyMovedState(ctx, hh, { converted: newRules.map((r) => ({ id: r.id, rule: r.rule, enforcer: r.enforcer, origin: r.enforcer })), references: newRefs }, o.writeSideFiles !== false);
 
   // ---- 3. archive and quarantine (harness state) ----------------------------
   const sideFiles: string[] = [];
@@ -515,6 +526,10 @@ export function buildPlan(o: ProposeOptions): ProposeResult {
     pushTarget({ path: fm.file.path, owner: 'user', action: 'modify', beforeSha: sha256(fm.before), after: fm.after, diff: showHidden(unifiedDiff(posix(fm.file.path), fm.before, fm.after)), hunks, ...(o.setting === 'team' && needsExclude(fm.file.path, workspaceRoot, hh) ? { exclude: true } : {}) });
   }
   for (const t of renderedTargets.values()) pushTarget(t);
+  if (o.roles) {
+    const keep = new Set(o.roles);
+    targets.splice(0, targets.length, ...targets.filter((t) => t.role !== undefined && keep.has(t.role)));
+  }
 
   // ---- 6. safety inventory: listed, each with its enforcer -------------------
   const railTarget = targets.find((t) => t.action === 'merge-json') ?? targets.find((t) => /\.rules$/.test(t.path));
@@ -546,6 +561,24 @@ export function buildPlan(o: ProposeOptions): ProposeResult {
   };
   instrument({ event: 'propose', ids: { plan: planId, setting: o.setting }, counts: { targets: targets.length, hunks: targets.reduce((n, t) => n + t.hunks.length, 0), suppressed: b.suppressed.length, safety: safetyRules.length } });
   return { plan, suppressed: b.suppressed };
+}
+
+/**
+ * What earlier proposals moved out of the user's files, as render inputs:
+ * CONVERT rules (still in the ledger) as extra rule rows, SPLIT text as the
+ * task skill's references, plus this proposal's new ones (`add`, saved when
+ * `write`). Every render of an installed harness goes through it, so the
+ * always-on block and the references render the way the install wrote them.
+ */
+export function applyMovedState(ctx: RenderContext, harnessHome: string, add: { converted: MovedState['converted']; references: MovedState['references'] } = { converted: [], references: [] }, write = false): void {
+  const state = mergeMovedState(harnessHome, add, write);
+  const ledgerIds = new Set((ctx.ledger?.records ?? []).map((r) => r.id));
+  const extraRules: RuleRow[] = state.converted.filter((c) => ledgerIds.has(c.id)).map((c) => ({ id: c.id, rule: c.rule, enforcer: c.enforcer }));
+  for (const c of add.converted) if (!extraRules.some((x) => x.id === c.id)) extraRules.push({ id: c.id, rule: c.rule, enforcer: c.enforcer });
+  const references = [...state.references];
+  for (const r of add.references) if (!references.some((x) => x.origin === r.origin && x.text === r.text)) references.push(r);
+  ctx.extraRules = extraRules;
+  ctx.references = references;
 }
 
 /** A ledger record whose every file source is a file the harness wrote (it would learn from itself). */

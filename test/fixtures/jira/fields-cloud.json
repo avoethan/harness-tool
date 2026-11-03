@@ -1,0 +1,880 @@
+{
+ "version": 1,
+ "baseUrl": "https://shop.atlassian.net",
+ "project": "SHOP",
+ "fetchedAt": "2026-10-28T08:00:00.000Z",
+ "deployment": "cloud",
+ "catalogue": [
+  {
+   "id": "summary",
+   "name": "Summary",
+   "custom": false,
+   "type": "string",
+   "clauseNames": [
+    "summary"
+   ]
+  },
+  {
+   "id": "description",
+   "name": "Description",
+   "custom": false,
+   "type": "string",
+   "clauseNames": [
+    "description"
+   ]
+  },
+  {
+   "id": "issuetype",
+   "name": "Issue Type",
+   "custom": false,
+   "type": "issuetype",
+   "clauseNames": [
+    "issuetype",
+    "type"
+   ]
+  },
+  {
+   "id": "priority",
+   "name": "Priority",
+   "custom": false,
+   "type": "priority",
+   "clauseNames": [
+    "priority"
+   ]
+  },
+  {
+   "id": "components",
+   "name": "Component/s",
+   "custom": false,
+   "type": "array",
+   "items": "component",
+   "clauseNames": [
+    "component"
+   ]
+  },
+  {
+   "id": "fixVersions",
+   "name": "Fix Version/s",
+   "custom": false,
+   "type": "array",
+   "items": "version",
+   "clauseNames": [
+    "fixVersion"
+   ]
+  },
+  {
+   "id": "labels",
+   "name": "Labels",
+   "custom": false,
+   "type": "array",
+   "items": "string",
+   "clauseNames": [
+    "labels"
+   ]
+  },
+  {
+   "id": "assignee",
+   "name": "Assignee",
+   "custom": false,
+   "type": "user",
+   "clauseNames": [
+    "assignee"
+   ]
+  },
+  {
+   "id": "customfield_10011",
+   "name": "Epic Name",
+   "custom": true,
+   "type": "string",
+   "clauseNames": [
+    "cf[10011]",
+    "Epic Name"
+   ]
+  },
+  {
+   "id": "customfield_10020",
+   "name": "Sprint",
+   "custom": true,
+   "type": "array",
+   "items": "string",
+   "clauseNames": [
+    "cf[10020]",
+    "Sprint"
+   ]
+  },
+  {
+   "id": "customfield_10016",
+   "name": "Story Points",
+   "custom": true,
+   "type": "number",
+   "clauseNames": [
+    "cf[10016]",
+    "Story Points"
+   ]
+  },
+  {
+   "id": "customfield_10042",
+   "name": "Acceptance Criteria",
+   "custom": true,
+   "type": "string",
+   "clauseNames": [
+    "cf[10042]",
+    "Acceptance Criteria"
+   ]
+  },
+  {
+   "id": "customfield_10050",
+   "name": "Severity",
+   "custom": true,
+   "type": "option",
+   "clauseNames": [
+    "cf[10050]",
+    "Severity"
+   ]
+  },
+  {
+   "id": "customfield_10001",
+   "name": "Team",
+   "custom": true,
+   "type": "team",
+   "clauseNames": [
+    "cf[10001]",
+    "Team"
+   ]
+  }
+ ],
+ "byName": {
+  "summary": "summary",
+  "description": "description",
+  "issue type": "issuetype",
+  "priority": "priority",
+  "component/s": "components",
+  "fix version/s": "fixVersions",
+  "labels": "labels",
+  "assignee": "assignee",
+  "epic name": "customfield_10011",
+  "sprint": "customfield_10020",
+  "story points": "customfield_10016",
+  "team": "customfield_10001",
+  "acceptance criteria": "customfield_10042",
+  "severity": "customfield_10050"
+ },
+ "named": {
+  "epicLink": null,
+  "parent": true,
+  "epicJql": "parent",
+  "epicName": "customfield_10011",
+  "sprint": "customfield_10020",
+  "storyPoints": "customfield_10016",
+  "team": "customfield_10001",
+  "acceptance": "customfield_10042"
+ },
+ "issueTypes": [
+  {
+   "id": "10001",
+   "name": "Story",
+   "subtask": false,
+   "fields": {
+    "summary": {
+     "name": "Summary",
+     "required": true,
+     "hasDefault": false,
+     "type": "string"
+    },
+    "issuetype": {
+     "name": "Issue Type",
+     "required": true,
+     "hasDefault": false,
+     "type": "issuetype"
+    },
+    "project": {
+     "name": "Project",
+     "required": true,
+     "hasDefault": false,
+     "type": "project"
+    },
+    "description": {
+     "name": "Description",
+     "required": false,
+     "hasDefault": false,
+     "type": "string"
+    },
+    "priority": {
+     "name": "Priority",
+     "required": true,
+     "hasDefault": true,
+     "type": "priority",
+     "allowedValues": [
+      {
+       "id": "1",
+       "name": "Highest"
+      },
+      {
+       "id": "2",
+       "name": "High"
+      },
+      {
+       "id": "3",
+       "name": "Medium"
+      },
+      {
+       "id": "4",
+       "name": "Low"
+      },
+      {
+       "id": "5",
+       "name": "Lowest"
+      }
+     ]
+    },
+    "components": {
+     "name": "Component/s",
+     "required": false,
+     "hasDefault": false,
+     "type": "array",
+     "items": "component",
+     "allowedValues": [
+      {
+       "id": "100",
+       "name": "Web"
+      },
+      {
+       "id": "101",
+       "name": "API"
+      },
+      {
+       "id": "102",
+       "name": "Infra"
+      }
+     ]
+    },
+    "fixVersions": {
+     "name": "Fix Version/s",
+     "required": false,
+     "hasDefault": false,
+     "type": "array",
+     "items": "version",
+     "allowedValues": [
+      {
+       "id": "200",
+       "name": "v2.3"
+      },
+      {
+       "id": "201",
+       "name": "v2.4"
+      }
+     ]
+    },
+    "labels": {
+     "name": "Labels",
+     "required": false,
+     "hasDefault": false,
+     "type": "array",
+     "items": "string"
+    },
+    "assignee": {
+     "name": "Assignee",
+     "required": false,
+     "hasDefault": false,
+     "type": "user"
+    },
+    "reporter": {
+     "name": "Reporter",
+     "required": true,
+     "hasDefault": true,
+     "type": "user"
+    },
+    "customfield_10020": {
+     "name": "Sprint",
+     "required": false,
+     "hasDefault": false,
+     "type": "array",
+     "items": "string"
+    },
+    "customfield_10016": {
+     "name": "Story Points",
+     "required": false,
+     "hasDefault": false,
+     "type": "number"
+    },
+    "customfield_10001": {
+     "name": "Team",
+     "required": false,
+     "hasDefault": false,
+     "type": "team",
+     "custom": "com.atlassian.jira.plugin.system.customfieldtypes:atlassian-team"
+    },
+    "parent": {
+     "name": "Parent",
+     "required": false,
+     "hasDefault": false,
+     "type": "issuelink"
+    }
+   }
+  },
+  {
+   "id": "10004",
+   "name": "Bug",
+   "subtask": false,
+   "fields": {
+    "summary": {
+     "name": "Summary",
+     "required": true,
+     "hasDefault": false,
+     "type": "string"
+    },
+    "issuetype": {
+     "name": "Issue Type",
+     "required": true,
+     "hasDefault": false,
+     "type": "issuetype"
+    },
+    "project": {
+     "name": "Project",
+     "required": true,
+     "hasDefault": false,
+     "type": "project"
+    },
+    "description": {
+     "name": "Description",
+     "required": false,
+     "hasDefault": false,
+     "type": "string"
+    },
+    "priority": {
+     "name": "Priority",
+     "required": true,
+     "hasDefault": true,
+     "type": "priority",
+     "allowedValues": [
+      {
+       "id": "1",
+       "name": "Highest"
+      },
+      {
+       "id": "2",
+       "name": "High"
+      },
+      {
+       "id": "3",
+       "name": "Medium"
+      },
+      {
+       "id": "4",
+       "name": "Low"
+      },
+      {
+       "id": "5",
+       "name": "Lowest"
+      }
+     ]
+    },
+    "components": {
+     "name": "Component/s",
+     "required": false,
+     "hasDefault": false,
+     "type": "array",
+     "items": "component",
+     "allowedValues": [
+      {
+       "id": "100",
+       "name": "Web"
+      },
+      {
+       "id": "101",
+       "name": "API"
+      },
+      {
+       "id": "102",
+       "name": "Infra"
+      }
+     ]
+    },
+    "fixVersions": {
+     "name": "Fix Version/s",
+     "required": false,
+     "hasDefault": false,
+     "type": "array",
+     "items": "version",
+     "allowedValues": [
+      {
+       "id": "200",
+       "name": "v2.3"
+      },
+      {
+       "id": "201",
+       "name": "v2.4"
+      }
+     ]
+    },
+    "labels": {
+     "name": "Labels",
+     "required": false,
+     "hasDefault": false,
+     "type": "array",
+     "items": "string"
+    },
+    "assignee": {
+     "name": "Assignee",
+     "required": false,
+     "hasDefault": false,
+     "type": "user"
+    },
+    "reporter": {
+     "name": "Reporter",
+     "required": true,
+     "hasDefault": true,
+     "type": "user"
+    },
+    "customfield_10020": {
+     "name": "Sprint",
+     "required": false,
+     "hasDefault": false,
+     "type": "array",
+     "items": "string"
+    },
+    "customfield_10050": {
+     "name": "Severity",
+     "required": true,
+     "hasDefault": false,
+     "type": "option",
+     "allowedValues": [
+      {
+       "id": "901",
+       "value": "S1"
+      },
+      {
+       "id": "902",
+       "value": "S2"
+      },
+      {
+       "id": "903",
+       "value": "S3"
+      }
+     ]
+    },
+    "customfield_10001": {
+     "name": "Team",
+     "required": false,
+     "hasDefault": false,
+     "type": "team",
+     "custom": "com.atlassian.jira.plugin.system.customfieldtypes:atlassian-team"
+    },
+    "parent": {
+     "name": "Parent",
+     "required": false,
+     "hasDefault": false,
+     "type": "issuelink"
+    }
+   }
+  },
+  {
+   "id": "10002",
+   "name": "Task",
+   "subtask": false,
+   "fields": {
+    "summary": {
+     "name": "Summary",
+     "required": true,
+     "hasDefault": false,
+     "type": "string"
+    },
+    "issuetype": {
+     "name": "Issue Type",
+     "required": true,
+     "hasDefault": false,
+     "type": "issuetype"
+    },
+    "project": {
+     "name": "Project",
+     "required": true,
+     "hasDefault": false,
+     "type": "project"
+    },
+    "description": {
+     "name": "Description",
+     "required": false,
+     "hasDefault": false,
+     "type": "string"
+    },
+    "priority": {
+     "name": "Priority",
+     "required": true,
+     "hasDefault": true,
+     "type": "priority",
+     "allowedValues": [
+      {
+       "id": "1",
+       "name": "Highest"
+      },
+      {
+       "id": "2",
+       "name": "High"
+      },
+      {
+       "id": "3",
+       "name": "Medium"
+      },
+      {
+       "id": "4",
+       "name": "Low"
+      },
+      {
+       "id": "5",
+       "name": "Lowest"
+      }
+     ]
+    },
+    "components": {
+     "name": "Component/s",
+     "required": false,
+     "hasDefault": false,
+     "type": "array",
+     "items": "component",
+     "allowedValues": [
+      {
+       "id": "100",
+       "name": "Web"
+      },
+      {
+       "id": "101",
+       "name": "API"
+      },
+      {
+       "id": "102",
+       "name": "Infra"
+      }
+     ]
+    },
+    "fixVersions": {
+     "name": "Fix Version/s",
+     "required": false,
+     "hasDefault": false,
+     "type": "array",
+     "items": "version",
+     "allowedValues": [
+      {
+       "id": "200",
+       "name": "v2.3"
+      },
+      {
+       "id": "201",
+       "name": "v2.4"
+      }
+     ]
+    },
+    "labels": {
+     "name": "Labels",
+     "required": false,
+     "hasDefault": false,
+     "type": "array",
+     "items": "string"
+    },
+    "assignee": {
+     "name": "Assignee",
+     "required": false,
+     "hasDefault": false,
+     "type": "user"
+    },
+    "reporter": {
+     "name": "Reporter",
+     "required": true,
+     "hasDefault": true,
+     "type": "user"
+    },
+    "customfield_10020": {
+     "name": "Sprint",
+     "required": false,
+     "hasDefault": false,
+     "type": "array",
+     "items": "string"
+    },
+    "customfield_10001": {
+     "name": "Team",
+     "required": false,
+     "hasDefault": false,
+     "type": "team",
+     "custom": "com.atlassian.jira.plugin.system.customfieldtypes:atlassian-team"
+    },
+    "parent": {
+     "name": "Parent",
+     "required": false,
+     "hasDefault": false,
+     "type": "issuelink"
+    }
+   }
+  },
+  {
+   "id": "10000",
+   "name": "Epic",
+   "subtask": false,
+   "fields": {
+    "summary": {
+     "name": "Summary",
+     "required": true,
+     "hasDefault": false,
+     "type": "string"
+    },
+    "issuetype": {
+     "name": "Issue Type",
+     "required": true,
+     "hasDefault": false,
+     "type": "issuetype"
+    },
+    "project": {
+     "name": "Project",
+     "required": true,
+     "hasDefault": false,
+     "type": "project"
+    },
+    "description": {
+     "name": "Description",
+     "required": false,
+     "hasDefault": false,
+     "type": "string"
+    },
+    "priority": {
+     "name": "Priority",
+     "required": true,
+     "hasDefault": true,
+     "type": "priority",
+     "allowedValues": [
+      {
+       "id": "1",
+       "name": "Highest"
+      },
+      {
+       "id": "2",
+       "name": "High"
+      },
+      {
+       "id": "3",
+       "name": "Medium"
+      },
+      {
+       "id": "4",
+       "name": "Low"
+      },
+      {
+       "id": "5",
+       "name": "Lowest"
+      }
+     ]
+    },
+    "components": {
+     "name": "Component/s",
+     "required": false,
+     "hasDefault": false,
+     "type": "array",
+     "items": "component",
+     "allowedValues": [
+      {
+       "id": "100",
+       "name": "Web"
+      },
+      {
+       "id": "101",
+       "name": "API"
+      },
+      {
+       "id": "102",
+       "name": "Infra"
+      }
+     ]
+    },
+    "fixVersions": {
+     "name": "Fix Version/s",
+     "required": false,
+     "hasDefault": false,
+     "type": "array",
+     "items": "version",
+     "allowedValues": [
+      {
+       "id": "200",
+       "name": "v2.3"
+      },
+      {
+       "id": "201",
+       "name": "v2.4"
+      }
+     ]
+    },
+    "labels": {
+     "name": "Labels",
+     "required": false,
+     "hasDefault": false,
+     "type": "array",
+     "items": "string"
+    },
+    "assignee": {
+     "name": "Assignee",
+     "required": false,
+     "hasDefault": false,
+     "type": "user"
+    },
+    "reporter": {
+     "name": "Reporter",
+     "required": true,
+     "hasDefault": true,
+     "type": "user"
+    },
+    "customfield_10020": {
+     "name": "Sprint",
+     "required": false,
+     "hasDefault": false,
+     "type": "array",
+     "items": "string"
+    },
+    "customfield_10001": {
+     "name": "Team",
+     "required": false,
+     "hasDefault": false,
+     "type": "team",
+     "custom": "com.atlassian.jira.plugin.system.customfieldtypes:atlassian-team"
+    },
+    "parent": {
+     "name": "Parent",
+     "required": false,
+     "hasDefault": false,
+     "type": "issuelink"
+    }
+   }
+  },
+  {
+   "id": "10003",
+   "name": "Sub-task",
+   "subtask": true,
+   "fields": {
+    "summary": {
+     "name": "Summary",
+     "required": true,
+     "hasDefault": false,
+     "type": "string"
+    },
+    "issuetype": {
+     "name": "Issue Type",
+     "required": true,
+     "hasDefault": false,
+     "type": "issuetype"
+    },
+    "project": {
+     "name": "Project",
+     "required": true,
+     "hasDefault": false,
+     "type": "project"
+    },
+    "description": {
+     "name": "Description",
+     "required": false,
+     "hasDefault": false,
+     "type": "string"
+    },
+    "priority": {
+     "name": "Priority",
+     "required": true,
+     "hasDefault": true,
+     "type": "priority",
+     "allowedValues": [
+      {
+       "id": "1",
+       "name": "Highest"
+      },
+      {
+       "id": "2",
+       "name": "High"
+      },
+      {
+       "id": "3",
+       "name": "Medium"
+      },
+      {
+       "id": "4",
+       "name": "Low"
+      },
+      {
+       "id": "5",
+       "name": "Lowest"
+      }
+     ]
+    },
+    "components": {
+     "name": "Component/s",
+     "required": false,
+     "hasDefault": false,
+     "type": "array",
+     "items": "component",
+     "allowedValues": [
+      {
+       "id": "100",
+       "name": "Web"
+      },
+      {
+       "id": "101",
+       "name": "API"
+      },
+      {
+       "id": "102",
+       "name": "Infra"
+      }
+     ]
+    },
+    "fixVersions": {
+     "name": "Fix Version/s",
+     "required": false,
+     "hasDefault": false,
+     "type": "array",
+     "items": "version",
+     "allowedValues": [
+      {
+       "id": "200",
+       "name": "v2.3"
+      },
+      {
+       "id": "201",
+       "name": "v2.4"
+      }
+     ]
+    },
+    "labels": {
+     "name": "Labels",
+     "required": false,
+     "hasDefault": false,
+     "type": "array",
+     "items": "string"
+    },
+    "assignee": {
+     "name": "Assignee",
+     "required": false,
+     "hasDefault": false,
+     "type": "user"
+    },
+    "reporter": {
+     "name": "Reporter",
+     "required": true,
+     "hasDefault": true,
+     "type": "user"
+    },
+    "customfield_10020": {
+     "name": "Sprint",
+     "required": false,
+     "hasDefault": false,
+     "type": "array",
+     "items": "string"
+    },
+    "customfield_10001": {
+     "name": "Team",
+     "required": false,
+     "hasDefault": false,
+     "type": "team",
+     "custom": "com.atlassian.jira.plugin.system.customfieldtypes:atlassian-team"
+    },
+    "parent": {
+     "name": "Parent",
+     "required": false,
+     "hasDefault": false,
+     "type": "issuelink"
+    }
+   }
+  }
+ ]
+}

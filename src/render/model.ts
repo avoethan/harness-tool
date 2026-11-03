@@ -8,7 +8,7 @@
  * names, paths and commands come from the inventory at run time.
  */
 import * as path from 'node:path';
-import type { AgentId, HarnessConfig, Hunk, Ledger, RepoRef, Setting } from '../types';
+import type { AgentId, HarnessConfig, Hunk, Ledger, RenderRole, RepoRef, Setting, UnderstandingNote } from '../types';
 import { verifyCommandFor } from '../hooks/repoindex';
 
 /** Markdown markers around the harness-owned block of an instruction file. */
@@ -25,22 +25,8 @@ export const ALWAYS_ON_MAX_LINES = 60;
 /** A hunk as the plan stores it; `contentHash` keys rejections (check, path, content hash). */
 export type PlanHunk = Hunk;
 
-export type RenderRole =
-  | 'always-on'
-  | 'claude-pointer'
-  | 'scoped'
-  | 'skill'
-  | 'skill-ref'
-  | 'settings'
-  | 'hooks'
-  | 'rules'
-  | 'toml'
-  | 'git-hook'
-  | 'ci'
-  | 'repo-config'
-  | 'tasks'
-  | 'gitignore'
-  | 'prettierignore';
+/** The role of a rendered file (defined in types.ts, where plan targets and manifest entries record it). */
+export type { RenderRole };
 
 /**
  * One file the harness renders.
@@ -121,7 +107,9 @@ export interface RenderContext {
    * file's "Never" list as negative constraints with their review date; skill
    * text goes to the task skill's `references/lessons.md`.
    */
-  lessons?: Array<{ id: string; rung: 'instruction' | 'skill'; text: string; reviewBy?: string }>;
+  lessons?: Array<{ id: string; rung: 'instruction' | 'skill'; text: string; reviewBy?: string; provenance?: string }>;
+  /** Current area understanding notes (src/understanding): not expired, not reverted; rendered with role `understanding`. */
+  understanding?: UnderstandingNote[];
 }
 
 // ---------------------------------------------------------------------------
@@ -363,12 +351,20 @@ export function allRepoFacts(ctx: RenderContext): RepoFacts[] {
  * every longer command (`verify` covers `verify env` and `verify map`), so
  * only the shortest one is listed; `land` and `run check-stop` are named by
  * the task skill (personal) and the runner prompt, `learn prove|stats` by the
- * learn skill, `judgment submit` by the setup and learn skills.
+ * learn skill, `judgment submit` by the setup and learn skills. One group per
+ * area, each owned by the workstream that adds its commands.
  */
-export const TASK_TIME_HARNESS: readonly string[] = [
+const CORE_TASK_TIME = [
   'gate', 'verify', 'intake', 'phase', 'task', 'writeup', 'doctor', 'report', 'status', 'land',
   'run check-stop', 'db list', 'db candidates', 'learn --scan', 'learn --import-judgment', 'learn prove', 'learn stats', 'judgment submit',
 ];
+/** The Jira cache, understanding and draft commands (read-only or local). */
+const JIRA_TASK_TIME: string[] = ['jira draft', 'jira fetch', 'jira practice', 'jira map', 'jira digest', 'jira import-understanding', 'jira show', 'jira epic'];
+/** Standards and area understanding (flag-shaped: never a bare `discover` or `assess`). */
+const STANDARDS_TASK_TIME: string[] = ['discover --judgment', 'discover --import-judgment', 'assess --judgment', 'assess --import-judgment', 'understand'];
+/** The end-of-ticket learning loop (`learn review` stays the user's). */
+const LEARN_TASK_TIME: string[] = ['learn cycle', 'learn retro', 'learn gc', 'learn digest', 'reviews fetch'];
+export const TASK_TIME_HARNESS: readonly string[] = [...CORE_TASK_TIME, ...JIRA_TASK_TIME, ...STANDARDS_TASK_TIME, ...LEARN_TASK_TIME];
 
 /**
  * Exact verification commands as argv prefixes (for allow rules). A repo

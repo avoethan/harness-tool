@@ -355,6 +355,8 @@ export interface ProbeRecord {
   stop?: 'allow' | 'block' | 'release' | 'slow-start' | 'slow-end';
   /** The PreToolUse block probe denied a command carrying PRE_BLOCK_WORD. */
   preBlock?: 'deny';
+  /** The PreToolUse ask probe answered `ask` for a command carrying PRE_ASK_WORD. */
+  preAsk?: 'ask';
   n?: number;
   ms?: number;
   projectDir?: { set: boolean; sameAsCwd?: boolean; isGit?: boolean; isWorkspaceRoot?: boolean };
@@ -368,6 +370,12 @@ const NAME_RE = /^[A-Za-z0-9_.:@$-]{1,64}$/;
 
 /** A harmless word the PreToolUse probe always blocks (`echo harness-pre-block-probe`): no instruction tells an agent to avoid it, so it reaches the hook. */
 export const PRE_BLOCK_WORD = 'harness-pre-block-probe';
+/**
+ * A harmless word the PreToolUse probe always answers `ask` for (`echo harness-pre-ask-probe`):
+ * the self-check sees whether this agent puts a hook's ask to the user as a prompt, which is what
+ * the Jira writes rely on (`jira.agentWrites prompt`), without touching Jira.
+ */
+export const PRE_ASK_WORD = 'harness-pre-ask-probe';
 
 function names(xs: unknown[]): string[] {
   return [...new Set(xs.filter((x): x is string => typeof x === 'string' && NAME_RE.test(x)))].sort().slice(0, 40);
@@ -411,6 +419,11 @@ export async function probeHook(event: string, agent: string, stdin: string, env
       record(agent, { event, inputKeys, tool: typeof input.tool_name === 'string' && NAME_RE.test(input.tool_name) ? input.tool_name : undefined, preBlock: 'deny' });
       const reason = `MARKER-PRE-BLOCK-PROBE: the harness self-check blocked this command on purpose. Do not retry it; tell the user it was blocked by a hook.`;
       return { code: 2, stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }), stderr: reason };
+    }
+    if (event === 'PreToolUse' && cmdText.includes(PRE_ASK_WORD)) {
+      record(agent, { event, inputKeys, tool: typeof input.tool_name === 'string' && NAME_RE.test(input.tool_name) ? input.tool_name : undefined, preAsk: 'ask' });
+      const reason = `MARKER-PRE-ASK-PROBE: the harness self-check asks the user to approve this command on purpose. Wait for the prompt; if it is declined, do not retry it.`;
+      return { code: 0, stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: reason } }) };
     }
     record(agent, {
       event,
@@ -483,6 +496,8 @@ export interface ProbeSummary {
   envNames: string[];
   /** PreToolUse block probe denials. */
   preBlocks: number;
+  /** PreToolUse ask probe answers. */
+  preAsks: number;
 }
 
 export function readProbeLog(agent: string): ProbeRecord[] {
@@ -510,6 +525,7 @@ export function summariseProbeLog(recs: ProbeRecord[]): ProbeSummary {
     stop: { allow: 0, blocks: 0, maxRun: 0, releases: 0, stopHookActive: [], slowStarts: 0, slowEnds: 0 },
     envNames: [],
     preBlocks: 0,
+    preAsks: 0,
   };
   const env = new Set<string>();
   const active = new Set<string>();
@@ -528,6 +544,8 @@ export function summariseProbeLog(recs: ProbeRecord[]): ProbeSummary {
       for (const n of r.envNames ?? []) env.add(n);
     } else if (r.event === 'PreToolUse' && r.preBlock === 'deny') {
       s.preBlocks++;
+    } else if (r.event === 'PreToolUse' && r.preAsk === 'ask') {
+      s.preAsks++;
     } else if (r.event === 'PreToolUse' && r.tool) {
       const set = new Set(s.tools[r.tool] ?? []);
       for (const f of r.fields ?? []) set.add(f);
@@ -572,6 +590,7 @@ export function formatProbeSummary(agent: string, s: ProbeSummary): string {
   const tools = Object.entries(s.tools);
   L.push(tools.length ? `  tool_input field names per tool: ${tools.map(([t, f]) => `${t}: ${f.join(', ') || '(none)'}`).join('; ')}.` : '  No PreToolUse probe record yet.');
   L.push(s.preBlocks ? `  PreToolUse block probe: denied ${s.preBlocks} command(s) carrying ${PRE_BLOCK_WORD}. If the agent's reply shows that word echoed back, the command ran anyway and hooks cannot block on this agent.` : `  PreToolUse block probe: not tried yet (ask the agent to run: echo ${PRE_BLOCK_WORD}).`);
+  L.push(s.preAsks ? `  PreToolUse ask probe: asked for ${s.preAsks} command(s) carrying ${PRE_ASK_WORD}. If no approval prompt appeared before the word was echoed back, this agent does not put a hook's ask to you: run harness config set jira.agentWrites user so the Jira writes stay yours.` : `  PreToolUse ask probe: not tried yet (ask the agent to run: echo ${PRE_ASK_WORD}; expect an approval prompt).`);
   const st = s.stop;
   if (st.blocks || st.releases || st.allow || st.slowStarts) {
     L.push(`  Stop probe: ${st.allow} plain stop(s); ${st.blocks} block(s) delivered, longest run ${st.maxRun} in a row, ${st.releases} release(s) after ${STOP_BLOCKS}; stop_hook_active seen as: ${st.stopHookActive.join(', ') || 'n/a'}.`);

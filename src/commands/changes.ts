@@ -2,11 +2,14 @@
  * `harness changes [--diff] [--path <text>] [--json]`
  * `harness changes record`
  *
- * Two lists, both read-only:
+ * Three lists, all read-only:
  *   - the files installs and self-updates added, changed or removed, and how
  *     each stands now (from the plan records kept with the backups);
  *   - the agent files (instructions, skills, rules, workflows, agent
- *     settings) added, changed or removed since the last record, by anyone.
+ *     settings) added, changed or removed since the last record, by anyone;
+ *   - the agent-authored items in effect (lessons the learning loop applied,
+ *     area notes), each with its proof or review label, provenance and the
+ *     command that takes it out, and the Jira understandings.
  * `record` records the agent files as they are now; it is the user's (the
  * guard denies it to agents).
  */
@@ -14,7 +17,7 @@ import * as path from 'node:path';
 import type { CommandMeta } from '../cli';
 import { flagBool, flagStr, parseArgv } from '../lib/argv';
 import { loadConfig } from '../lib/config';
-import { changeDiff, collectChanges, formatChanges } from '../lifecycle/changes';
+import { changeDiff, collectAgentItems, collectChanges, formatAgentItems, formatChanges } from '../lifecycle/changes';
 import { agentFileChanges, agentFileDiff, formatAgentFileChanges, loadAgentFilesRecord, recordAgentFiles, type InventoryOptions } from '../lifecycle/agentfiles';
 
 export const meta: CommandMeta = {
@@ -58,6 +61,8 @@ export async function main(argv: string[]): Promise<number> {
   r.files = r.files.filter((x) => keep(x.path));
   const rec = loadAgentFilesRecord();
   const agentChanges = rec && inv ? agentFileChanges(rec, { ...inv, workspace: rec.workspace }).filter((c) => keep(c.path)) : [];
+  const agentItems = collectAgentItems();
+  agentItems.items = agentItems.items.filter((i) => !filter || i.where.some((w) => keep(w)));
 
   if (json) {
     process.stdout.write(
@@ -65,6 +70,8 @@ export async function main(argv: string[]): Promise<number> {
         {
           harness: { plans: r.plans, files: r.files.map((x) => (diff ? { ...x, diff: changeDiff(x) } : x)) },
           agentFiles: rec ? { recordedAt: rec.recordedAt, by: rec.by, changes: agentChanges.map((c) => (diff ? { ...c, diff: agentFileDiff(c) } : c)) } : null,
+          agentItems: agentItems.items,
+          jiraUnderstanding: agentItems.jira,
         },
         null,
         2,
@@ -77,5 +84,7 @@ export async function main(argv: string[]): Promise<number> {
   process.stdout.write('\n');
   const harnessAsLeft = new Set(collectChanges().files.filter((f) => f.now === 'as-left').map((f) => path.resolve(f.path)));
   process.stdout.write(formatAgentFileChanges(rec, agentChanges, { diff, harnessAsLeft }));
+  process.stdout.write('\n');
+  process.stdout.write(formatAgentItems(agentItems));
   return 0;
 }

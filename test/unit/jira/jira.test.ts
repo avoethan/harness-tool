@@ -176,8 +176,10 @@ test('intake --jira-next reads the first ticket of the filter, saves the key in 
     try {
       const r = await capture(() => intakeMain(['--jira-next', '--json']));
       assert.equal(r.code, 0, r.stderr);
-      assert.equal(seen.length, 2);
-      assert.match(seen[1], /\/rest\/api\/2\/issue\/SHOP-55\?/);
+      // the filter search, the field catalogue once (no fields.json yet), then the issue
+      assert.equal(seen.length, 3);
+      assert.match(seen[1], /\/rest\/api\/2\/field$/);
+      assert.match(seen[2], /\/rest\/api\/2\/issue\/SHOP-55\?/);
       const brief = JSON.parse(r.stdout);
       assert.equal(brief.jiraKey, 'SHOP-55');
       assert.equal(loadBrief(brief.id)?.jiraKey, 'SHOP-55');
@@ -186,7 +188,7 @@ test('intake --jira-next reads the first ticket of the filter, saves the key in 
       assert.equal(both.code, 2);
       const both2 = await capture(() => intakeMain(['--jira-next', '--from', 'x.txt']));
       assert.equal(both2.code, 2);
-      assert.equal(seen.length, 2, 'the usage errors sent nothing');
+      assert.equal(seen.length, 3, 'the usage errors sent nothing');
     } finally {
       setHttpGet(restore);
       delete process.env.HARNESS_JIRA_TOKEN;
@@ -210,6 +212,13 @@ test('config set validates jira.filter (not empty, one line), jira.project and j
   assert.match(setConfigValue(c, 'jira.followupType', '') ?? '', /jira\.followupType/);
   assert.equal(setConfigValue(c, 'jira.followupType', 'Story'), null);
   assert.equal(c.jira?.followupType, 'Story');
+  // who sends the Jira writes: prompt (the agent, after the user's approval at its prompt) or user
+  assert.match(setConfigValue(c, 'jira.agentWrites', 'agent') ?? '', /jira\.agentWrites must be prompt .* or user/);
+  assert.match(setConfigValue(c, 'jira.agentWrites', true) ?? '', /jira\.agentWrites/);
+  assert.equal(setConfigValue(c, 'jira.agentWrites', 'user'), null);
+  assert.equal(c.jira?.agentWrites, 'user');
+  assert.equal(setConfigValue(c, 'jira.agentWrites', 'prompt'), null);
+  assert.equal(c.jira?.agentWrites, 'prompt');
 });
 
 // ---------------------------------------------------------------------------
@@ -275,6 +284,35 @@ test('jira comment: --key overrides, --pr overrides pr.json, --dry-run prints th
     const badPr = await jiraComment({ repo: fx.root, task: fx.taskId, env: ENV, cfg: CFG, pr: 'javascript:alert(1)' });
     assert.equal(badPr.exitCode, 2);
     assert.equal(seen.length, 0);
+  } finally {
+    setHttpPost(restore);
+    done(fx);
+  }
+});
+
+test('jira comment --pr <url>: after the post, pr.json records the pull request (source jira comment) when none exists; a dry run, a failed post or an existing record write nothing', async () => {
+  const fx = fixture({ jiraKey: 'SHOP-102' });
+  const seen: Seen[] = [];
+  let status = 201;
+  const restore = setHttpPost(postMock(seen, () => ({ status, body: { id: '10002' } })));
+  try {
+    const pr = 'https://github.com/acme/app/pull/12';
+    const dry = await jiraComment({ repo: fx.root, task: fx.taskId, env: ENV, cfg: CFG, dryRun: true, pr });
+    assert.equal(dry.exitCode, 0);
+    assert.ok(!fs.existsSync(runFile(fx, 'pr.json')), 'a dry run writes nothing');
+    status = 500;
+    const failed = await jiraComment({ repo: fx.root, task: fx.taskId, env: ENV, cfg: CFG, pr });
+    assert.equal(failed.exitCode, 1);
+    assert.ok(!fs.existsSync(runFile(fx, 'pr.json')), 'a failed post writes nothing');
+    status = 201;
+    const r = await jiraComment({ repo: fx.root, task: fx.taskId, env: ENV, cfg: CFG, pr });
+    assert.equal(r.exitCode, 0, r.message);
+    const rec = JSON.parse(fs.readFileSync(runFile(fx, 'pr.json'), 'utf8'));
+    assert.deepEqual({ ...rec, at: undefined }, { url: pr, number: 12, at: undefined, head: '', base: '', source: 'jira comment' });
+    // an existing record (from harness pr open or task link) is kept
+    fs.writeFileSync(runFile(fx, 'pr.json'), JSON.stringify({ url: 'https://github.com/acme/app/pull/9', number: 9, at: 'x', head: 'h', base: 'b' }));
+    await jiraComment({ repo: fx.root, task: fx.taskId, env: ENV, cfg: CFG, pr });
+    assert.equal(JSON.parse(fs.readFileSync(runFile(fx, 'pr.json'), 'utf8')).number, 9);
   } finally {
     setHttpPost(restore);
     done(fx);

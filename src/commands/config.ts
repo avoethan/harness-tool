@@ -34,7 +34,13 @@ export const meta: CommandMeta = {
 };
 
 /** Top-level keys `set` may touch. Everything else is refused. */
-export const SETTABLE_TOP = new Set(['setting', 'agents', 'workspaceRoot', 'repos', 'mcp', 'caps', 'include', 'reviews', 'verify', 'jira', 'intake']);
+export const SETTABLE_TOP = new Set(['setting', 'agents', 'workspaceRoot', 'repos', 'mcp', 'caps', 'include', 'reviews', 'verify', 'jira', 'intake', 'standards', 'learn']);
+
+/** Keys of the `standards` and `learn` objects, each with its check (a whole object is checked key by key). */
+const NESTED_CHECKS: Record<string, (v: unknown) => string | null> = {
+  'standards.rediscoverEvery': (v) => (typeof v === 'number' && Number.isInteger(v) && v >= 1 ? null : 'standards.rediscoverEvery must be a whole number of tickets, at least 1 (default 1: after every ticket)'),
+  'learn.autoApply': (v) => (typeof v === 'boolean' ? null : 'learn.autoApply must be true or false (default true)'),
+};
 
 /** Keys that `set` must never write: the DB allowlist has its own command with a hash; the rest is bookkeeping. */
 export function refusedKeyReason(key: string): string | null {
@@ -76,6 +82,21 @@ export function setConfigValue(c: HarnessConfig, key: string, value: unknown): s
     case 'intake.unattended':
       if (typeof value !== 'boolean') return 'intake.unattended must be true or false';
       break;
+    case 'standards.rediscoverEvery':
+    case 'learn.autoApply': {
+      const bad = NESTED_CHECKS[key](value);
+      if (bad) return bad;
+      break;
+    }
+    case 'standards':
+    case 'learn': {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return `${key} must be a JSON object`;
+      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        const bad = NESTED_CHECKS[`${key}.${k}`]?.(v);
+        if (bad) return bad;
+      }
+      break;
+    }
     case 'jira.baseUrl': {
       let u: URL | null = null;
       try {
@@ -97,6 +118,9 @@ export function setConfigValue(c: HarnessConfig, key: string, value: unknown): s
       break;
     case 'jira.project':
       if (typeof value !== 'string' || !/^[A-Z][A-Z0-9_]{1,19}$/.test(value)) return 'jira.project must be a project key such as SHOP (upper case letters and digits)';
+      break;
+    case 'jira.agentWrites':
+      if (value !== 'prompt' && value !== 'user') return 'jira.agentWrites must be prompt (an agent may send a Jira write once you approve it at its prompt; the default) or user (only you run the Jira writes, in a terminal)';
       break;
     case 'jira.followupType':
       if (typeof value !== 'string' || !value.trim() || value.length > 60 || /[\r\n]/.test(value)) return 'jira.followupType must be an issue type name such as Task';

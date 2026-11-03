@@ -54,7 +54,8 @@ characters):
 | verificationEvidence | E2E artefact files in the task's run folders |
 | standardsFlagged | distinct ledger rule ids the standards step named (block or warn), from `gate.fail` events and the latest evidence |
 | clarificationsAsked | questions answered plus questions open in the brief |
-| repeatCorrections | `correction` events of a class already corrected in the same task |
+| repeatCorrections | `correction` events of a class already corrected in the same task (the hook's; events with `ids.source` are not counted here) |
+| signals, signalsBySource | derived `correction` events tied to the task by `ids.ticket`, by `ids.source`: `review` (comments on the ticket's pull request), `intake` (an overturned unattended assumption), `jira` (reopened); present when any; the Markdown table's `Signals` column |
 | steeringMessages | per session tied to the task: user prompts minus one |
 | reworkRounds | `pr_rework_rounds` from the work log, when it has the ticket |
 | outcome | the work log's outcome (merged, abandoned, reverted); otherwise gate-pass, blocked, capped or open |

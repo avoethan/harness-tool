@@ -7,7 +7,9 @@
  *   rule:<ledger record id>        a standards rule the gate reported (gate.fail ids.rules)
  *   step:<gate step kind>          a gate step that failed without a rule id (tamper, typecheck, tests, ...)
  *   correction:<class>             a user correction the hook classified (style|test|scope|verify|safety|other)
- *                                  that no earlier gate failure in the same session explains
+ *                                  that no earlier gate failure in the same session explains; a review comment
+ *                                  on the ticket's pull request (same classes); an overturned unattended
+ *                                  assumption (assumption); a ticket reopened in Jira (reopened)
  *   land:post-landing-red          a landed change turned main red
  *   land:reverted                  a landed change was reverted (without a recorded red run before it)
  *
@@ -86,6 +88,8 @@ export function describeKey(key: string): string {
     case 'step':
       return `the gate's ${subject} step failed`;
     case 'correction':
+      if (subject === 'assumption') return 'an assumption the agent took unattended was overturned by the user';
+      if (subject === 'reopened') return 'a ticket the harness worked was reopened or got a linked bug within 30 days';
       return `the user corrected the agent (${subject} correction) with no gate failure explaining it`;
     case 'land':
       return subject === 'reverted' ? 'a landed change had to be reverted' : 'a landed change turned main red after landing';

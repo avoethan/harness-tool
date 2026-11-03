@@ -803,6 +803,9 @@ function segmentOpaque(s: Segment): boolean {
   return false;
 }
 
+/** POSIX reserved words followed by the command they run. */
+const SHELL_KEYWORDS = new Set(['do', 'then', 'else', 'elif', 'if', 'while', 'until', '!', 'coproc']);
+
 function segmentsFromTokens(toks: RawTok[], ctx: SegCtx): Segment[] {
   const out: Segment[] = [];
   let cur: RawTok[] = [];
@@ -832,9 +835,14 @@ function segmentsFromTokens(toks: RawTok[], ctx: SegCtx): Segment[] {
       flush('\n');
       continue;
     }
-    // stand-alone braces are grouping, not words
+    // stand-alone braces are grouping, not words. A `{` in command position (nothing pending)
+    // opens a group whose first command keeps the current segment; a `{` with words already
+    // pending is a literal argument to them (`cat { x`), so it is NOT a separator — leaving it
+    // in the segment keeps the guard reading the same command bash runs. `}` closes a group.
     if (t.kind === 'word' && !t.quoted && (t.text === '{' || t.text === '}')) {
       if (t.text === '}') flush(';');
+      else if (!cur.length) continue; // leading `{`: drop the grouping token, keep the segment
+      else cur.push(t); // `{` in argument position: a literal word
       continue;
     }
     cur.push(t);
@@ -922,6 +930,12 @@ function applyWords(seg: Segment, wordsIn: RawTok[], ctx: SegCtx): void {
       return;
     }
     const first = words[0];
+    // Reserved words that open a command list (`for ...; do cmd`, `if cmd; then cmd`, `! cmd`):
+    // the command after them is what runs.
+    if (ctx.dialect === 'posix' && !first.quoted && words.length > 1 && SHELL_KEYWORDS.has(first.text)) {
+      words = words.slice(1);
+      continue;
+    }
     if (ctx.dialect === 'powershell' && first.text.startsWith('{') && first.subshells.length) {
       // `& { ... }` / `{ ... }` script block run directly: inspect the block.
       seg.prog = 'scriptblock';

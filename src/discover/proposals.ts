@@ -23,7 +23,7 @@ import * as path from 'node:path';
 import type { Ledger, LedgerRecord } from '../types';
 import { harnessHome } from '../lib/paths';
 import { ensureDir, readJsonOr, writeTextAtomic } from '../lib/fsx';
-import { repoIdFor } from '../lib/config';
+import { matchRepos } from '../lib/repos';
 import type { DiscoverFinding } from './model';
 import { ledgerDir } from './emit';
 import { unifiedDiff } from './diff';
@@ -53,12 +53,6 @@ interface InvRepo {
 
 export function proposalsDir(repoId: string): string {
   return path.join(harnessHome(), 'proposals', repoId);
-}
-
-/** Find a repository in the last discovery's inventory by path, name or id. */
-export function resolveRepo(ref: string, repos: InvRepo[]): InvRepo | null {
-  const abs = path.resolve(ref);
-  return repos.find((r) => r.path === abs) ?? repos.find((r) => r.id === ref) ?? repos.find((r) => r.name === ref) ?? repos.find((r) => r.id === repoIdFor(abs)) ?? null;
 }
 
 function inScope(r: LedgerRecord, repoId: string): boolean {
@@ -303,7 +297,10 @@ export function proposeForTeam(ref: string): ProposeResult | { error: string } {
   const inv = readJsonOr<{ repos?: InvRepo[] } | null>(path.join(dir, 'inventory.json'), null);
   const fnd = readJsonOr<{ findings?: DiscoverFinding[] } | null>(path.join(dir, 'findings.json'), null);
   if (!ledger || !inv?.repos) return { error: `no ledger yet (${dir}); run \`harness discover\` first` };
-  const repo = resolveRepo(ref, inv.repos);
+  // the one resolver of src/lib/repos.ts (path, id, name, name ignoring case), as `harness understand` uses it
+  const hits = matchRepos(ref, inv.repos);
+  if (hits.length > 1) return { error: `'${ref}' names more than one repository of the last discovery: ${hits.map((r) => `${r.name} (${r.id})`).join(', ')}; pass the id or the path` };
+  const repo = hits[0];
   if (!repo) return { error: `'${ref}' is not a repository of the last discovery (${inv.repos.map((r) => r.name).join(', ')})` };
   const props = buildProposals(repo, ledger, fnd?.findings ?? []);
   const out = proposalsDir(repo.id);

@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import type { InstrumentationEvent } from '../../../src/types';
 import { allowedPathsFor, capsFromConfig, checkStop, gateRuns, irreversibleWhat, repeatedFailures, sessionCaps } from '../../../src/runctl/caps';
@@ -173,4 +175,17 @@ test('allowedPathsFor: the task paths plus every unit path', () => {
   assert.deepEqual(allowedPathsFor(b, ['src/export', 'docs']).sort(), ['docs', 'src/export', 'src/lib']);
   assert.deepEqual(allowedPathsFor(null, []), []);
   assert.ok(path.isAbsolute('/x'));
+});
+
+test('the headless pre-check treats a command the guard would ASK about (a Jira write) as a stop: no person is at the prompt', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-caps-ask-'));
+  try {
+    const r = checkStop({ repoRoot: dir, repoId: 'r', taskId: 'T-1', allowedPaths: [], command: 'harness jira comment', events: [] });
+    assert.equal(r.length, 1);
+    assert.equal(r[0].kind, 'rail');
+    assert.match(r[0].detail?.join(' ') ?? '', /needs the user's approval at the prompt/);
+    assert.deepEqual(checkStop({ repoRoot: dir, repoId: 'r', taskId: 'T-1', allowedPaths: [], command: 'harness jira comment --dry-run', events: [] }), [], 'the preview is not a stop');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

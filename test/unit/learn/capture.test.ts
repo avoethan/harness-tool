@@ -97,3 +97,18 @@ test('class keys: stable lesson ids, rail detection, plain descriptions', () => 
   assert.equal(keyTouchesRail('rule:logging.no-console'), false);
   assert.match(describeKey('land:reverted'), /reverted/);
 });
+
+test('derived signals: ids.pr and ids.source are kept; assumption and reopened are classes of their own with their words; a review comment never links to a gate failure', () => {
+  const lines = [
+    JSON.stringify({ ts: at(0), event: 'gate.fail', repo: 'r', task: 't1', sessionId: 's1', ids: { step: 'standards', kind: 'standards', rules: 'lint.x' } }),
+    JSON.stringify({ ts: at(1), event: 'correction', repo: 'r', class: 'style', ids: { source: 'review', pr: '7', ticket: 'abc', text: 'dropped' } }),
+    JSON.stringify({ ts: at(2), event: 'correction', class: 'assumption', ids: { source: 'intake', ticket: 'abc' } }),
+    JSON.stringify({ ts: at(3), event: 'correction', class: 'reopened', ids: { source: 'jira', ticket: 'abc' } }),
+  ].join('\n');
+  const { events } = parseEvents(lines);
+  assert.deepEqual(events[1].ids, { ticket: 'abc', pr: '7', source: 'review' });
+  const keys = captureOccurrences(events).occurrences.map((o) => o.key);
+  assert.deepEqual(keys, ['rule:lint.x', 'correction:style', 'correction:assumption', 'correction:reopened']);
+  assert.equal(describeKey('correction:assumption'), 'an assumption the agent took unattended was overturned by the user');
+  assert.equal(describeKey('correction:reopened'), 'a ticket the harness worked was reopened or got a linked bug within 30 days');
+});

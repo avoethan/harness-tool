@@ -11,10 +11,11 @@
  *
  * submit checks only what keeps the state safe: the id names an existing
  * bundle folder; the input is at most 1 MiB of JSON with `version: 1`, no
- * hidden Unicode; a discovery result that was already imported is never
- * replaced (discovery re-counts imported results on every run). The full
- * validation stays with the import command it prints next
- * (`harness assess|discover|learn --import-judgment <id>`), unchanged.
+ * hidden Unicode; a result of a kind that is never replaced once imported
+ * (discovery re-counts imported results on every run) is refused. The full
+ * validation stays with the import command it prints next, which comes from
+ * the kind registry (src/judgment/kinds.ts); a replaced result counts as
+ * submitted again until that import runs.
  *
  * Exit 0 saved; 1 refused (the reason says what to do); 2 usage.
  */
@@ -24,9 +25,9 @@ import type { CommandMeta } from '../cli';
 import { flagBool, flagStr, parseArgv } from '../lib/argv';
 import { readJsonOr, writeTextAtomic } from '../lib/fsx';
 import { loadConfig } from '../lib/config';
-import { harnessHome } from '../lib/paths';
 import { instrument } from '../lib/log';
 import { scanHiddenUnicode } from '../lib/unicode';
+import { BUNDLE_ID_RE, KINDS, bundleKind, isImported, judgmentRoot, listBundles, markSubmitted, MAX_RESULT_BYTES, type JudgmentKind } from '../judgment';
 
 export const meta: CommandMeta = {
   name: 'judgment',
@@ -35,27 +36,12 @@ export const meta: CommandMeta = {
   examples: ['harness judgment submit j20261019-a1b2c3 --from /tmp/judgment-result.json', 'harness judgment list'],
 };
 
-export const MAX_RESULT_BYTES = 1024 * 1024;
-const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,100}$/;
-
-export type JudgmentKind = 'assess' | 'discover' | 'learn';
-
-export function judgmentRoot(): string {
-  return path.join(harnessHome(), 'judgment');
-}
-
-/** Which pass wrote a bundle, from its bundle.json. */
-export function bundleKind(bundle: Record<string, unknown>): JudgmentKind {
-  if (bundle.kind === 'learn') return 'learn';
-  if (typeof bundle.reportSha256 === 'string') return 'assess';
-  return 'discover';
-}
+export { MAX_RESULT_BYTES, bundleKind, judgmentRoot, type JudgmentKind };
+const ID_RE = BUNDLE_ID_RE;
 
 /** The import command that comes after a submit. */
 export function importCommand(kind: JudgmentKind, id: string, workspace?: string): string {
-  if (kind === 'assess') return `harness assess --import-judgment ${id}`;
-  if (kind === 'learn') return `harness learn --import-judgment ${id}`;
-  return `harness discover --root ${workspace ? JSON.stringify(workspace) : '<workspace>'} --import-judgment ${id}`;
+  return KINDS[kind].importCommand(id, workspace);
 }
 
 export interface SubmitResult {
@@ -85,11 +71,11 @@ export function submitJudgment(id: string, text: string): SubmitResult {
     return { ok: false, error: `the result is not valid JSON (${(e as Error).message}); the prompt.md of the bundle shows the shape` };
   }
   if (!j || typeof j !== 'object' || Array.isArray(j) || (j as { version?: unknown }).version !== 1) return { ok: false, error: 'the result must be a JSON object with "version": 1 (the prompt.md of the bundle shows the shape)' };
-  const imported = readJsonOr<{ ids?: string[] }>(path.join(judgmentRoot(), 'imported.json'), {}).ids ?? [];
   const file = path.join(dir, 'result.json');
   const replaced = fs.existsSync(file);
-  if (replaced && kind === 'discover' && imported.includes(id)) return { ok: false, error: `bundle ${id} was already imported; its result is never replaced. Start a new pass: harness discover --judgment` };
+  if (replaced && !KINDS[kind].replaceable && isImported(id)) return { ok: false, error: `bundle ${id} was already imported; its result is never replaced. Start a new pass: harness ${kind} --judgment` };
   writeTextAtomic(file, text.endsWith('\n') ? text : text + '\n');
+  markSubmitted(id);
   const ws = loadConfig()?.workspaceRoot;
   return { ok: true, kind, file, replaced, next: importCommand(kind, id, ws) };
 }
@@ -112,29 +98,11 @@ function readInput(from: string): { text: string } | { error: string } {
   }
 }
 
-function listBundles(): Array<{ id: string; kind: JudgmentKind; result: boolean; imported: boolean; createdAt?: string }> {
-  const root = judgmentRoot();
-  let names: string[] = [];
-  try {
-    names = fs.readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
-  } catch {
-    return [];
-  }
-  const imported = readJsonOr<{ ids?: string[] }>(path.join(root, 'imported.json'), {}).ids ?? [];
-  const out = [];
-  for (const id of names.sort()) {
-    const b = readJsonOr<Record<string, unknown> | null>(path.join(root, id, 'bundle.json'), null);
-    if (!b) continue;
-    out.push({ id, kind: bundleKind(b), result: fs.existsSync(path.join(root, id, 'result.json')), imported: imported.includes(id), createdAt: typeof b.createdAt === 'string' ? b.createdAt : undefined });
-  }
-  return out;
-}
-
 export async function main(argv: string[]): Promise<number> {
   const a = parseArgv(argv);
   const [sub, id] = a.positional;
   if (sub === 'list') {
-    const rows = listBundles();
+    const rows = listBundles().map((r) => ({ ...r, result: r.status !== 'pending', imported: r.status === 'imported' }));
     if (flagBool(a, 'json')) process.stdout.write(JSON.stringify(rows, null, 2) + '\n');
     else if (!rows.length) process.stdout.write('No judgment bundles.\n');
     else for (const r of rows) process.stdout.write(`${r.id}  ${r.kind}  ${r.result ? 'result saved' : 'waiting for a result'}${r.imported ? ', imported' : ''}\n`);

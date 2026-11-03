@@ -11,6 +11,10 @@ import { main as intakeMain } from '../../../src/commands/intake';
 import { setConfigValue } from '../../../src/commands/config';
 import { setHttpGet, type HttpGet } from '../../../src/commands/reviews';
 import { composeTicket } from '../../../src/intake/jira';
+import { loadBrief } from '../../../src/intake/brief';
+import { renderWriteup } from '../../../src/intake/writeup';
+import { epicFile, projectFile } from '../../../src/jira/cache';
+import { cacheFixture, epicUnderstanding, jiraMock, loadFixture } from '../jira/fixture';
 import { defaultConfig, saveConfig } from '../../../src/lib/config';
 import { inboxHome } from '../../../src/lib/paths';
 import { capture } from '../commands/capture';
@@ -24,6 +28,9 @@ const saved: Record<string, string | undefined> = {};
 setHttpGet(async () => {
   throw new Error('network disabled in tests');
 });
+
+/** The issue's facts the read asks for beside the text (D7). */
+const META = 'issuetype,status,project,labels,components,fixVersions,priority,assignee,reporter,parent';
 
 const ISSUE = (extra: Record<string, unknown> = {}) => ({
   fields: { summary: 'Low-stock endpoint', description: 'Staff need to see low stock.\n\nh3. Acceptance Criteria\n# GET /products/low-stock returns the products below their threshold', ...extra },
@@ -68,9 +75,12 @@ test('bearer auth without the email variable; ticket saved to the inbox and read
   const seen: Array<{ url: string; auth: string; accept: string }> = [];
   setHttpGet(mock({ status: 200, body: ISSUE() }, seen));
   const r = await capture(() => intakeMain(['--jira', 'SHOP-102']));
-  assert.equal(seen.length, 1);
-  assert.equal(seen[0].url, 'https://jira.example.test/rest/api/2/issue/SHOP-102?fields=summary,description');
+  // no fields.json yet: one read of the field catalogue (it answers no list here), then the issue with its facts
+  assert.equal(seen.length, 2);
+  assert.equal(seen[0].url, 'https://jira.example.test/rest/api/2/field');
+  assert.equal(seen[1].url, `https://jira.example.test/rest/api/2/issue/SHOP-102?fields=summary,description,${META}`);
   assert.equal(seen[0].auth, `Bearer ${TOKEN}`);
+  assert.equal(seen[1].auth, `Bearer ${TOKEN}`);
   assert.equal(r.code, 0, r.stderr);
   assert.ok(!r.stdout.includes(TOKEN) && !r.stderr.includes(TOKEN));
   const saved = fs.readFileSync(path.join(inboxHome(), 'SHOP-102.txt'), 'utf8');
@@ -90,8 +100,10 @@ test('basic auth when the email variable is set; the acceptance field is request
   const seen: Array<{ url: string; auth: string; accept: string }> = [];
   setHttpGet(mock({ status: 200, body: ISSUE({ description: 'Why we want it.', customfield_10042: '# GET /products/low-stock returns 200\n# the list is sorted by stock' }) }, seen));
   const r = await capture(() => intakeMain(['--jira', 'SHOP-7', '--json']));
-  assert.equal(seen[0].url, 'https://x.atlassian.net/rest/api/2/issue/SHOP-7?fields=summary,description,customfield_10042');
-  assert.equal(seen[0].auth, `Basic ${Buffer.from(`dev@example.test:${TOKEN}`).toString('base64')}`);
+  assert.equal(seen.length, 2);
+  assert.equal(seen[0].url, 'https://x.atlassian.net/rest/api/2/field');
+  assert.equal(seen[1].url, `https://x.atlassian.net/rest/api/2/issue/SHOP-7?fields=summary,description,customfield_10042,${META}`);
+  assert.equal(seen[1].auth, `Basic ${Buffer.from(`dev@example.test:${TOKEN}`).toString('base64')}`);
   assert.equal(r.code, 0, r.stderr);
   const text = fs.readFileSync(path.join(inboxHome(), 'SHOP-7.txt'), 'utf8');
   assert.equal(text, 'h1. Low-stock endpoint\n\nh2. Description\nWhy we want it.\n\nh2. Acceptance Criteria\n# GET /products/low-stock returns 200\n# the list is sorted by stock\n');
@@ -210,4 +222,149 @@ test('the token kept by `harness jira token set` is used when the environment ha
   assert.equal(seen[0].auth, `Bearer ${TOKEN}`);
   delete process.env.HARNESS_JIRA_TOKEN;
   assert.equal(clearJiraCredentials(), true);
+});
+
+// ---------------------------------------------------------------------------
+// The issue's facts (D7) and the Epic block, derived at print time from the cache (H1, H4, H6)
+// ---------------------------------------------------------------------------
+
+/** SHOP-102 of the Jira fixture, with a description whose criterion the classifier can check. */
+function shop102(): Record<string, unknown> {
+  const fx = loadFixture();
+  const i = fx.issues.find((x) => x.key === 'SHOP-102')!;
+  return { key: 'SHOP-102', fields: { ...i.fields, description: 'Staff need to see low stock.\n\nh3. Acceptance Criteria\n# GET /products/low-stock returns the products below their threshold' } };
+}
+
+function issueMock(seen: string[]): HttpGet {
+  return jiraMock(loadFixture(), seen, { answer: (u) => (u.pathname === '/rest/api/2/issue/SHOP-102' ? { status: 200, body: shop102() } : undefined) });
+}
+
+test('Data Center, no field catalogue yet: one GET of /field resolves the Epic Link, Team, Sprint and Story Points ids (a partial fields.json), the issue read asks for them, the brief keeps the facts; the next intake reads only the issue', async () => {
+  fs.rmSync(path.join(h.harnessHome, 'jira'), { recursive: true, force: true });
+  setJira({ baseUrl: 'https://jira.example.test' });
+  process.env.HARNESS_JIRA_TOKEN = TOKEN;
+  const seen: string[] = [];
+  setHttpGet(issueMock(seen));
+  const r = await capture(() => intakeMain(['--jira', 'SHOP-102', '--json']));
+  assert.equal(seen.length, 2, seen.join('\n'));
+  assert.equal(seen[0], 'https://jira.example.test/rest/api/2/field');
+  assert.equal(seen[1], `https://jira.example.test/rest/api/2/issue/SHOP-102?fields=summary,description,${META},customfield_10014,customfield_10030,customfield_10020,customfield_10016`);
+  const fields = JSON.parse(fs.readFileSync(path.join(h.harnessHome, 'jira', 'SHOP', 'fields.json'), 'utf8'));
+  assert.equal(fields.partial, true);
+  assert.equal(fields.named.epicLink, 'customfield_10014');
+  assert.deepEqual(fields.issueTypes, []);
+  const brief = JSON.parse(r.stdout);
+  const { readAt, ...facts } = brief.jira;
+  assert.match(readAt, /^\d{4}-\d{2}-\d{2}T/);
+  assert.deepEqual(facts, {
+    key: 'SHOP-102',
+    project: 'SHOP',
+    type: 'Story',
+    status: 'In Progress',
+    statusCategory: 'indeterminate',
+    epic: { key: 'SHOP-40' },
+    team: { id: '7', name: 'Falcon' },
+    sprint: { id: 12, name: 'Sprint 12' },
+    storyPoints: 3,
+    priority: 'Medium',
+    components: ['Web'],
+    fixVersions: ['v2.3'],
+    labels: ['customer'],
+    assignee: { name: 'Alice', id: 'alice' },
+    reporter: { name: 'Carol', id: 'carol' },
+  });
+  // the composed ticket text (so the brief id) does not carry the facts
+  assert.equal(fs.readFileSync(path.join(inboxHome(), 'SHOP-102.txt'), 'utf8'), composeTicket('Low-stock endpoint', 'Staff need to see low stock.\n\nh3. Acceptance Criteria\n# GET /products/low-stock returns the products below their threshold', null));
+  const seen2: string[] = [];
+  setHttpGet(issueMock(seen2));
+  const again = await capture(() => intakeMain(['--jira', 'SHOP-102']));
+  assert.equal(seen2.length, 1);
+  assert.match(again.stdout, /Epic: SHOP-40 \(from Jira\); siblings unknown: no Jira cache for SHOP yet\n {2}run: harness jira fetch --from SHOP-102 --all\n/);
+});
+
+test('Jira Cloud: the epic is the parent at the epic level, with its summary', async () => {
+  fs.rmSync(path.join(h.harnessHome, 'jira'), { recursive: true, force: true });
+  setJira({ baseUrl: 'https://shop.atlassian.net' });
+  process.env.HARNESS_JIRA_TOKEN = TOKEN;
+  setHttpGet(async (url) => {
+    const u = new URL(url);
+    if (u.pathname === '/rest/api/2/field') return { status: 200, headers: {}, body: '[]' };
+    return { status: 200, headers: {}, body: JSON.stringify({ fields: { ...ISSUE().fields, issuetype: { name: 'Story' }, status: { name: 'To Do', statusCategory: { key: 'new' } }, project: { key: 'SHOP' }, parent: { key: 'SHOP-40', fields: { summary: 'Low-stock alerts', issuetype: { name: 'Epic', hierarchyLevel: 1 } } } } }) };
+  });
+  const r = await capture(() => intakeMain(['--jira', 'SHOP-150', '--json']));
+  const brief = JSON.parse(r.stdout);
+  assert.deepEqual(brief.jira.epic, { key: 'SHOP-40', summary: 'Low-stock alerts' });
+  assert.equal(brief.jira.statusCategory, 'new');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(h.harnessHome, 'jira', 'SHOP', 'fields.json'), 'utf8')).deployment, 'cloud');
+});
+
+test('no cache and no epic known: "Epic: unknown" with the fetch on the line', async () => {
+  fs.rmSync(path.join(h.harnessHome, 'jira'), { recursive: true, force: true });
+  setJira({ baseUrl: 'https://jira.example.test' });
+  process.env.HARNESS_JIRA_TOKEN = TOKEN;
+  setHttpGet(mock({ status: 200, body: ISSUE() }, []));
+  const r = await capture(() => intakeMain(['--jira', 'SHOP-102']));
+  assert.match(r.stdout, /\nEpic: unknown \(no Jira cache for SHOP; run: harness jira fetch --from SHOP-102 --all\)\n/);
+});
+
+test('the Epic block is derived at print time: intake with no cache, then a fetch, then `intake show` of the same brief has the counts; the run line follows the state; the write-up carries the epic line', async () => {
+  fs.rmSync(path.join(h.harnessHome, 'jira'), { recursive: true, force: true });
+  setJira({ baseUrl: 'https://jira.example.test', project: 'SHOP' });
+  process.env.HARNESS_JIRA_TOKEN = TOKEN;
+  setHttpGet(issueMock([]));
+  const first = await capture(() => intakeMain(['--jira', 'SHOP-102', '--json']));
+  const id = JSON.parse(first.stdout).id as string;
+  await cacheFixture(loadFixture(), { baseUrl: 'https://jira.example.test', project: 'SHOP' });
+  setHttpGet(async () => {
+    throw new Error('no network at print time');
+  });
+  let r = await capture(() => intakeMain(['show', id]));
+  assert.match(r.stdout, /\nEpic: SHOP-40 "Low-stock alerts" \(In Progress\): 4 tickets, 1 done, 2 in progress, 1 to do; siblings SHOP-41, SHOP-42, SHOP-43\n {2}State: not analysed yet \(Jira cache 0 days old\)\n {2}run: harness jira digest --epic SHOP-40\n/);
+  for (const summary of ['Threshold per product', 'Alert fires twice', 'Dashboard view']) assert.ok(!r.stdout.includes(summary), `no sibling summary: ${summary}`);
+  // an understanding of the current tickets: the labelled state, no run line
+  const hash = JSON.parse(fs.readFileSync(path.join(h.harnessHome, 'jira', 'SHOP', 'map.json'), 'utf8')).epics[0].ticketsHash;
+  const ef = epicFile('SHOP', 'SHOP-40');
+  fs.mkdirSync(path.dirname(ef), { recursive: true });
+  fs.writeFileSync(ef, JSON.stringify(epicUnderstanding('SHOP-40', { ticketsHash: hash, importedAt: new Date().toISOString() })));
+  r = await capture(() => intakeMain(['show', id]));
+  assert.match(r.stdout, /\n {2}State \(agent-written from the Jira cache, unverified\): Thresholds ship; the dashboard view is the open part\. \(understood \d{4}-\d{2}-\d{2}; Jira cache 0 days old\)\n\n/);
+  // a project understanding never shown: show it
+  const pf = projectFile('SHOP');
+  const pu = { version: 1, kind: 'jira-project', project: 'SHOP', bundleId: 'jp20261028-d4e5f6', importedAt: new Date().toISOString(), provenance: { bundleId: 'jp20261028-d4e5f6', session: 'unknown' }, epics: [], summary: { text: 'A shop.', keys: ['SHOP-40'] }, state: { text: 'Busy.', keys: ['SHOP-40'] }, themes: [], risks: [], dropped: { count: 0, noCitation: 0, unknownKey: 0, badText: 0, overCap: 0 } };
+  fs.writeFileSync(pf, JSON.stringify(pu));
+  r = await capture(() => intakeMain(['show', id]));
+  assert.match(r.stdout, /\n {2}run: harness jira show SHOP\n/);
+  fs.writeFileSync(pf, JSON.stringify({ ...pu, shownAt: new Date().toISOString() }));
+  r = await capture(() => intakeMain(['show', id]));
+  assert.match(r.stdout, /\n {2}Project understanding of SHOP shown to the user \(their notes file is empty: .*notes\.txt\)\n/);
+  // --json carries the derived block, never a stored one
+  const j = await capture(() => intakeMain(['show', id, '--json']));
+  const shown = JSON.parse(j.stdout);
+  assert.equal(shown.epicContext.epicKey, 'SHOP-40');
+  assert.equal(shown.epicContext.label, 'agent-written from the Jira cache, unverified');
+  assert.equal(loadBrief(id)!.jira?.epic?.key, 'SHOP-40');
+  assert.equal((loadBrief(id) as unknown as Record<string, unknown>).epicContext, undefined);
+  // the epic changed since it was understood: digest that epic
+  fs.writeFileSync(ef, JSON.stringify(epicUnderstanding('SHOP-40', { ticketsHash: 'old', importedAt: new Date().toISOString() })));
+  r = await capture(() => intakeMain(['show', id]));
+  assert.match(r.stdout, /\n {2}run: harness jira digest --epic SHOP-40\n/);
+  // a cache 21 days old: refresh first
+  const old = new Date(Date.now() - 21 * 86_400_000).toISOString();
+  for (const f of ['samples.json', 'map.json']) {
+    const file = path.join(h.harnessHome, 'jira', 'SHOP', f);
+    const x = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (f === 'samples.json') x.fetchedAt = old;
+    else x.computedAt = old;
+    fs.writeFileSync(file, JSON.stringify(x));
+  }
+  r = await capture(() => intakeMain(['show', id]));
+  assert.match(r.stdout, /Jira cache 21 days old\)\n {2}run: harness jira fetch --from SHOP-102 --since\n/);
+  // an answer rebuilds the brief: the facts stay
+  const before = loadBrief(id)!.jira;
+  await capture(() => intakeMain(['answer', id, '--all-recommended']));
+  assert.deepEqual(loadBrief(id)!.jira, before);
+  // the write-up's Scope line: keys and counts only
+  const b = loadBrief(id)!;
+  const text = renderWriteup({ brief: b, setting: 'team', repos: [] }, { repoId: 'r', name: 'r', path: null, baseSha: null, changes: [], evidence: null, evidenceStale: false } as unknown as Parameters<typeof renderWriteup>[1]);
+  assert.match(text, /\n- Epic: SHOP-40 "Low-stock alerts" \(1 of 4 tickets done\)\n/);
 });
