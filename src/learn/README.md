@@ -70,7 +70,10 @@ The pull request a ticket became is recorded beside its run
 `harness task link --pr <url>` (the agent, when the user gives it the
 address), or by `harness jira comment --pr <url>`. Each cycle fetches the
 review comments of the GitHub repositories those addresses name (read-only,
-`harness reviews fetch`'s reader; no token is one line) and records the
+`harness reviews fetch`'s reader; no token is one line), on github.com or,
+with `github.baseUrl` set in the machine config, on that GitHub Enterprise
+Server (a pull request on any other host is named in one line and never
+asked; src/github/README.md), and records the
 comments on a linked pull request as corrections, keyed by host, owner,
 repository and number, each once (`~/.harness/learn/review-signals.json`
 holds the comment hashes). Nothing of a comment's text reaches the log. The

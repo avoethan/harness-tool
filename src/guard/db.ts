@@ -974,8 +974,8 @@ function markLabel(t: DbTargetRef, entry?: DbTarget): string {
 }
 
 /** The deny reason for a read-only target: names the mark and the offending word only, never the statement. */
-export function readOnlyReason(label: string, word: string): string {
-  return `${label} is marked read-only: this statement could write (${word.slice(0, 80)}); stop and ask the user to run it or approve it.`;
+export function readOnlyReason(label: string, word: string, hint?: string): string {
+  return `${label} is marked read-only: this statement could write (${word.slice(0, 80)}); stop and ask the user to run it or approve it.${hint ? ' ' + hint : ''}`;
 }
 
 /** System procedures a test command may call on a server that also holds read-only or not-test databases. */
@@ -1091,7 +1091,7 @@ export function decideDb(res: DbResolution, db: DbConfig, opts: DbDecideOptions 
     if (blocker) return { decision: 'deny', rail: 'db', reason: readOnlyReason(label, blocker), matched: label };
     const databases = res.targets.map((t) => t.database).filter((d): d is string => !!d);
     const v = classifyReadOnlySql(res.inlineSql ?? '', { databases });
-    if (!v.ok) return { decision: 'deny', rail: 'db', reason: readOnlyReason(label, v.word ?? 'a statement the guard cannot read'), matched: label };
+    if (!v.ok) return { decision: 'deny', rail: 'db', reason: readOnlyReason(label, v.word ?? 'a statement the guard cannot read', v.hint), matched: label };
     return { decision: 'allow', rail: 'db', reason: `read-only target ${label}: every statement only reads` };
   }
   // Test targets on a server that also holds databases the agent may not write.

@@ -119,7 +119,11 @@ Rules that hold across steps:
 - A tool the repository **declares** (in `package.json` at the base) but has
   not installed is a FAIL, not a skip: removing `node_modules` cannot turn
   checks off. A tool that is neither declared nor configured is a skip with
-  the reason.
+  the reason. The FAIL says what to run: the install command the user set
+  for the machine (`verify.installCommand`) when there is one, for example
+  "run `npm ci --legacy-peer-deps` in the repository", else "run the
+  repository's install". The gate never installs, and the command it names
+  is never taken from the repository's own `.harness/config.json`.
 - When `build` fails, the test, coverage and affected steps are skipped with
   "not run: build failed".
 - Scripts run as argv arrays: a simple script body is tokenised and its
@@ -131,6 +135,35 @@ Rules that hold across steps:
 - The tree is hashed again after the steps; if it changed while the gate ran
   (a step wrote an unignored file, or someone edited), the verdict is FAIL
   with the paths.
+
+### Acceptance tests: the script, the runner, and linked tests
+
+- **The script.** An acceptance test runs with the repository's own `test`
+  script when that script's command line names a runner that can select a
+  test by name. Otherwise (a monorepo whose root script only fans out, or
+  has none, or hides its runner) the gate uses the `test` script of the
+  workspace package that holds the test file, when that one can; and only
+  then the repository's script with a runner read from its files (below).
+- **The runner.** The runner is the one the script's command line shows. A
+  script that hides it (`node scripts/test.js`, `npm run lint && mocha`) no
+  longer stops the step: the runner is then read from the package's files
+  at the base commit (a config file such as `.mocharc.json` or
+  `jest.config.js`, a `jest` or `mocha` block in package.json, or the only
+  test runner among the dependencies; `src/lib/testrunner.ts`), and the
+  step's line says where it was read from. That reading is a guess that the
+  script passes the test name on, and the run settles it: when the runner's
+  own report does not come back, the script did not forward the name, the
+  whole suite may have run, and the step (and `prove-red`) reports an error
+  instead of a result. Nothing is read from files for a script that only
+  runs the packages of a workspace (`npm run test --workspaces`,
+  `pnpm -r test`, `lerna run test`). A runner that is not the last command
+  of the script (`mocha && eslint .`) still cannot take a name filter, and
+  the step says so.
+- **A linked existing test** (`check.existingTest`, set by
+  `harness correct <AC> --existing-test <file> --test-name "<name>"`): the
+  step fails unless the file is in the base commit, is unchanged since, still
+  holds the named test, and that test passes now. `harness gate prove-red`
+  runs it at the base commit by its own name and expects it green.
 
 ## Failures already present at the base commit
 

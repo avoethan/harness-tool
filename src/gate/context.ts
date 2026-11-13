@@ -18,7 +18,7 @@ import * as path from 'node:path';
 import type { Criterion, GateStep, HarnessConfig } from '../types';
 import { run } from '../lib/exec';
 import { rawGit, nearestRepoRoot, toplevel, headSha } from '../lib/git';
-import { defaultConfig, loadConfig, repoIdFor } from '../lib/config';
+import { defaultConfig, keepMachineInstall, loadConfig, repoIdFor } from '../lib/config';
 import { hashJson } from '../lib/hash';
 import { tryParseJsonc } from '../lib/jsonc';
 import { readJsonOr } from '../lib/fsx';
@@ -337,7 +337,8 @@ export function configAtBase(root: string, base: string): HarnessConfig {
   const parsed = tryParseJsonc<Partial<HarnessConfig>>(r.stdout);
   if (!parsed.ok || !parsed.value || typeof parsed.value !== 'object') return machine;
   const overlay = parsed.value;
-  return { ...machine, ...overlay, version: 1, db: machine.db, mcp: machine.mcp, caps: machine.caps, workspaceRoot: machine.workspaceRoot } as HarnessConfig;
+  // The install command the gate names is the machine's own, never the repository's (it is a command the agent is told to run).
+  return keepMachineInstall({ ...machine, ...overlay, version: 1, db: machine.db, mcp: machine.mcp, caps: machine.caps, workspaceRoot: machine.workspaceRoot } as HarnessConfig, machine);
 }
 
 /** The criteria of a brief that belong to a repository (by unit, else every criterion when the brief names this repo or none). */

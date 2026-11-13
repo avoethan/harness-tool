@@ -28,6 +28,7 @@ import * as path from 'node:path';
 import { inboxHomeFor } from '../lib/paths';
 import type { SafetyRule } from '../types';
 import { buildPermissions, buildPermissionsByRail, codexRulesFile, type AgentRules, type PermissionOptions, type RulesByRail } from '../guard/permissions';
+import { installArgv } from '../lib/config';
 import { readTextOr } from '../lib/fsx';
 import { sha256 } from '../lib/hash';
 import { homeRelative, posix, removeBlock, upsertBlock, verificationArgv, type RenderContext, type RenderedFile, type RepoFacts } from './model';
@@ -80,7 +81,7 @@ export function permissionOptions(ctx: RenderContext, facts: RepoFacts[]): Permi
     // headless session must not stop at "requires approval" for `git add` / `git commit`, nor for a
     // `git mv` that moves a file to where a standard wants it, nor a `git revert` that undoes a commit with a new one (neither rewrites history); the deny
     // rules (Claude: deny beats allow), the guard's git and staging rails, the tamper step and the pre-commit gate still apply.
-    verificationAllow: [...verificationArgv(facts, ctx.setting === 'team' ? posix(path.join(ctx.packageRoot, 'dist', 'src', 'cli.js')) : undefined), ...(ctx.setting === 'personal' ? [['git', 'add'], ['git', 'commit'], ['git', 'mv'], ['git', 'revert']] : [])],
+    verificationAllow: [...verificationArgv(facts, ctx.setting === 'team' ? posix(path.join(ctx.packageRoot, 'dist', 'src', 'cli.js')) : undefined, installArgv(ctx.config)), ...(ctx.setting === 'personal' ? [['git', 'add'], ['git', 'commit'], ['git', 'mv'], ['git', 'revert']] : [])],
     runsDir: path.join(ctx.harnessHome, 'runs'),
     judgmentDir: path.join(ctx.harnessHome, 'judgment'),
     inboxDir: inboxHomeFor(ctx.harnessHome),

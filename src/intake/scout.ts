@@ -10,7 +10,9 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { CriterionFacts, RepoInfo } from './classify';
+import type { CriterionFacts, RepoInfo, Route } from './classify';
+import { definesTable, isTestPath, matchRouteDef, mountWords, pathBacks, routeDefinitions } from './definitions';
+import { loadFeatureMap, matchPath, routesOfRepo } from '../verify/featuremap';
 
 const WALK_IGNORE = new Set(['node_modules', '.git', 'dist', 'build', 'out', 'coverage', '.next', '.nuxt', '.turbo', '.cache', 'vendor', 'tmp', '.idea', 'target', 'bin', 'obj', '__pycache__', '.venv', 'venv', '.harness', '.gradle', '.terraform', 'packages-lock', 'bower_components']);
 const TEXT_EXT = /\.(ts|tsx|js|jsx|mjs|cjs|json|sql|md|py|cs|java|go|rb|php|yml|yaml|html|cshtml|razor|vue|svelte|css|scss|txt|xml|sh|ps1|toml|graphql|gql|proto|env\.example|csproj|tf|hcl|properties|ini|cfg|conf)$/i;
@@ -30,6 +32,19 @@ export interface ScoutTerm {
   kind: TermKind;
   /** Routes, tables and paths are evidence on their own; the rest only in numbers. */
   strong: boolean;
+  /** Route terms: the ticket's route in full (method when named, path without the query), to tell the file that defines it from one that calls it. */
+  route?: Route;
+}
+
+/** Where a repository defines a criterion's route or table (the server's router, a migration), as opposed to only using it. */
+export interface ScoutDefinition {
+  /** The term defined (`/orders/summary`, `stock_levels`). */
+  term: string;
+  kind: 'route' | 'table';
+  /** Repository-relative path of the defining file. */
+  file: string;
+  /** `full`: the file holds the whole route; `suffix`: it holds the end and a mount or its own name carries the start. */
+  how: 'full' | 'suffix';
 }
 
 export interface ScoutHit {
@@ -53,12 +68,24 @@ export interface ScoutRepo {
   partial: boolean;
 }
 
+/**
+ * The version of the search. A brief keeps its search and reuses it on a rebuild; a search stored by an
+ * older version (one that could not tell a definition from a call) is run again instead.
+ */
+export const SCOUT_VERSION = 2;
+
 export interface ScoutResult {
+  /** SCOUT_VERSION when the search ran; absent in briefs written before 0.15. */
+  v?: number;
   at: string;
   /** Per criterion id, the repositories with evidence, best first. */
   byCriterion: Record<string, string[]>;
   /** Per criterion id and repository id, the hits. */
   evidence: Record<string, Record<string, ScoutHit[]>>;
+  /** Per criterion id and repository id: where that repository defines the criterion's route or table. Absent in briefs written before 0.15. */
+  defines?: Record<string, Record<string, ScoutDefinition>>;
+  /** Per criterion id and repository id: test files that already name one of its routes, tables or paths (a few). Absent in briefs written before 0.15. */
+  tests?: Record<string, Record<string, string[]>>;
   repos: ScoutRepo[];
   /** Criteria with no term worth searching for (vague text). */
   noTerms: string[];
@@ -75,17 +102,17 @@ const BARE_IDENT_RES = [/\b[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+)+\b/g, /\b[a-z]+(?:_[
 /** The search terms of one criterion; `text` adds identifiers written bare in the sentence. */
 export function scoutTerms(facts: CriterionFacts, text = ''): ScoutTerm[] {
   const out = new Map<string, ScoutTerm>();
-  const add = (text: string, kind: TermKind, strong: boolean) => {
+  const add = (text: string, kind: TermKind, strong: boolean, route?: Route) => {
     const t = text.trim();
     if (t.length < 3) return;
     const k = `${kind}:${t.toLowerCase()}`;
-    if (!out.has(k)) out.set(k, { text: t, kind, strong });
+    if (!out.has(k)) out.set(k, { text: t, kind, strong, ...(route ? { route } : {}) });
   };
   for (const r of facts.routes) {
     // the literal path with parameters cut off at the first one: `/orders/:id/items` -> `/orders/`
     const literal = r.path.split('?')[0].replace(/[:{][^/]*.*$/, '');
     const segs = literal.split('/').filter((s) => s && !/^(api|v\d+)$/i.test(s));
-    if (segs.length) add('/' + segs.join('/'), 'route', true);
+    if (segs.length) add('/' + segs.join('/'), 'route', true, { ...(r.method ? { method: r.method } : {}), path: r.path.split('?')[0] });
     const last = segs[segs.length - 1];
     if (segs.length > 1 && last.length >= 5) add(last, 'route', false);
   }
@@ -170,13 +197,28 @@ export function scout(terms: Record<string, ScoutTerm[]>, repos: RepoInfo[], opt
   const noTerms = Object.entries(terms)
     .filter(([, l]) => !l.length)
     .map(([id]) => id);
-  const out: ScoutResult = { at: (opts.now ?? new Date()).toISOString(), byCriterion: {}, evidence: {}, repos: [], noTerms, budgetHit: false };
+  const out: ScoutResult = { v: SCOUT_VERSION, at: (opts.now ?? new Date()).toISOString(), byCriterion: {}, evidence: {}, defines: {}, tests: {}, repos: [], noTerms, budgetHit: false };
   if (!all.size) return out;
+  // route terms carry the ticket's full route: a file may define it under another spelling than the searched text
+  const routeTerms = [...all].filter(([, t]) => t.term.kind === 'route' && t.term.route).map(([k, t]) => ({ k, route: t.term.route!, last: lastWord(t.term.route!.path) }));
+  const tableTerms = [...all].filter(([, t]) => t.term.kind === 'table');
+  /** Per repository id: term key -> where it is defined, and term key -> test files naming it. */
+  const defsByRepo = new Map<string, Map<string, { file: string; how: 'full' | 'suffix' }>>();
+  const testsByRepo = new Map<string, Map<string, string[]>>();
 
   for (const repo of repos) {
     const w = walkRepo(repo.path, deadline);
     const found = new Map<string, { files: number; sample: string[] }>();
+    const defs = new Map<string, { file: string; how: 'full' | 'suffix' }>();
+    const tests = new Map<string, string[]>();
+    const pending: Array<{ k: string; file: string; needs: string }> = [];
+    const mounts = new Set<string>();
     let partial = w.partial;
+    // the route inventory `harness verify launch` keeps (full paths with their mount prefix) is exact where it exists
+    for (const r of routeTerms) {
+      const hit = inventoryRoute(repo.id, r.route);
+      if (hit) defs.set(r.k, { file: hit, how: 'full' });
+    }
     for (const f of w.files) {
       if (Date.now() > deadline) {
         partial = true;
@@ -191,6 +233,7 @@ export function scout(terms: Record<string, ScoutTerm[]>, repos: RepoInfo[], opt
         continue;
       }
       const lower = text.toLowerCase();
+      const isTest = isTestPath(f.rel);
       for (const [k, t] of all) {
         if (!lower.includes(t.needle)) continue;
         if (!t.re.test(text)) continue;
@@ -198,8 +241,42 @@ export function scout(terms: Record<string, ScoutTerm[]>, repos: RepoInfo[], opt
         e.files += 1;
         if (e.sample.length < MAX_SAMPLES) e.sample.push(f.rel);
         found.set(k, e);
+        if (isTest && t.term.strong) {
+          const ts = tests.get(k) ?? [];
+          if (ts.length < MAX_SAMPLES) ts.push(f.rel);
+          tests.set(k, ts);
+        }
       }
+      if (isTest) continue;
+      // is this the file that registers the route, or one that only calls it? A file is read for registrations when
+      // it could hold the end of a searched route, and also when it mounts routers at all: the mount that carries
+      // the start of the path (`app.use('/api/orders', require('./routes/reports'))`) may share no word with the route.
+      const relLower = f.rel.toLowerCase();
+      const couldDefine = routeTerms.some((r) => !defs.has(r.k) && (!r.last || lower.includes(r.last) || relLower.includes(r.last)));
+      if (routeTerms.length && (couldDefine || MOUNT_HINT.test(text))) {
+        const rdefs = routeDefinitions(text, f.rel);
+        for (const word of mountWords(rdefs)) mounts.add(word);
+        for (const r of routeTerms) {
+          if (defs.get(r.k)?.how === 'full') continue;
+          for (const d of rdefs) {
+            const hit = matchRouteDef(d, r.route);
+            if (!hit) continue;
+            if (hit.how === 'full') {
+              defs.set(r.k, { file: f.rel, how: 'full' });
+              break;
+            }
+            pending.push({ k: r.k, file: f.rel, needs: hit.needs ?? '' });
+          }
+        }
+      }
+      for (const [k, t] of tableTerms) if (!defs.has(k) && lower.includes(t.needle) && definesTable(text, f.rel, t.term.text)) defs.set(k, { file: f.rel, how: 'full' });
     }
+    // the end of a route in a router file counts when a mount, or the file's own name, carries the start
+    for (const c of pending) if (!defs.has(c.k) && (mounts.has(c.needs) || pathBacks(c.file, c.needs))) defs.set(c.k, { file: c.file, how: 'suffix' });
+    // a router that holds only the end of the path never matched the searched text: its definition is the evidence
+    for (const [k, d] of defs) if (!found.has(k)) found.set(k, { files: 1, sample: [d.file] });
+    defsByRepo.set(repo.id, defs);
+    testsByRepo.set(repo.id, tests);
     if (partial) out.budgetHit = true;
     const hits: ScoutHit[] = [];
     for (const [k, e] of found) {
@@ -214,14 +291,24 @@ export function scout(terms: Record<string, ScoutTerm[]>, repos: RepoInfo[], opt
     out.byCriterion[id] = [];
     if (!list.length) continue;
     const keys = new Set(list.map((t) => `${t.kind}:${t.text.toLowerCase()}`));
-    const ranked: Array<{ repoId: string; strong: number; score: number; hits: ScoutHit[] }> = [];
+    const ranked: Array<{ repoId: string; strong: number; score: number; hits: ScoutHit[]; defines: boolean }> = [];
     for (const r of out.repos) {
       const hits = r.hits.filter((h) => keys.has(`${h.kind}:${h.term.toLowerCase()}`));
       if (!hits.length) continue;
-      ranked.push({ repoId: r.repoId, strong: hits.filter(isStrong).length, score: hits.length, hits });
+      // the first of the criterion's terms this repository defines (its route before its table, in the ticket's order)
+      const defs = defsByRepo.get(r.repoId);
+      const defTerm = list.find((t) => defs?.has(`${t.kind}:${t.text.toLowerCase()}`));
+      if (defTerm) {
+        const d = defs!.get(`${defTerm.kind}:${defTerm.text.toLowerCase()}`)!;
+        (out.defines![id] ??= {})[r.repoId] = { term: defTerm.text, kind: defTerm.kind as 'route' | 'table', file: d.file, how: d.how };
+      }
+      const testFiles = [...new Set(list.flatMap((t) => testsByRepo.get(r.repoId)?.get(`${t.kind}:${t.text.toLowerCase()}`) ?? []))].slice(0, MAX_SAMPLES);
+      if (testFiles.length) (out.tests![id] ??= {})[r.repoId] = testFiles;
+      ranked.push({ repoId: r.repoId, strong: hits.filter(isStrong).length, score: hits.length, hits, defines: !!defTerm });
       (out.evidence[id] ??= {})[r.repoId] = hits;
     }
-    ranked.sort((a, b) => b.strong - a.strong || b.score - a.score);
+    // the repository that defines the route or table comes before one that only uses it
+    ranked.sort((a, b) => Number(b.defines) - Number(a.defines) || b.strong - a.strong || b.score - a.score);
     // every repository holding a strong term (a route is defined in one and called from another); else weak
     // evidence counts when two terms agree, or one distinctive identifier (8+ characters) is in at most two repositories
     const strong = ranked.filter((r) => r.strong > 0);
@@ -235,12 +322,37 @@ export function scout(terms: Record<string, ScoutTerm[]>, repos: RepoInfo[], opt
   return out;
 }
 
+/** The file that registers `route` according to the repository's saved route inventory (feature map), when it has one. */
+function inventoryRoute(repoId: string, route: Route): string | null {
+  let map: ReturnType<typeof loadFeatureMap> = null;
+  try {
+    map = loadFeatureMap(repoId);
+  } catch {
+    return null;
+  }
+  if (!map || !Array.isArray(map.routes)) return null;
+  const norm = (x: string) => x.split('?')[0].replace(/:[A-Za-z_][\w]*\??|\{[^}]+\}/g, ':param').replace(/\/+$/, '');
+  const hit = routesOfRepo(map, repoId).find((r) => (!route.method || r.method === route.method || r.method === 'ALL') && (norm(r.path) === norm(route.path) || matchPath(r.path, route.path) !== null));
+  return hit ? hit.file : null;
+}
+
+/** A cheap sign that a file mounts routers or gives a route prefix, so it is worth reading for mounts. */
+const MOUNT_HINT = /\.use\s*\(|@(?:Rest)?Controller\b|@RequestMapping\b|\[Route(?:Prefix)?\s*\(|\burl_prefix\b|\bprefix\s*[=:]|MapGroup\s*\(|\.group\s*\(|\bnamespace\s+['":]|\bscope\s+['":]/;
+
+/** The last plain word of a route path, lower-cased (`summary` for `/api/orders/:id/summary`); empty when it has none. */
+function lastWord(routePath: string): string {
+  const segs = routePath.split('/').filter((x) => x && !/^[:{<[*]/.test(x) && !/^(api|v\d+)$/i.test(x));
+  return (segs[segs.length - 1] ?? '').toLowerCase();
+}
+
 function isStrong(h: ScoutHit): boolean {
   return h.kind === 'route' || h.kind === 'table' || h.kind === 'path';
 }
 
 /** One line of evidence for people: `api: route /inventory/low in 3 files (src/routes/inventory.ts, ...)`. */
-export function evidenceLine(name: string, hits: ScoutHit[]): string {
+export function evidenceLine(name: string, hits: ScoutHit[], def?: ScoutDefinition, tests?: string[]): string {
   const parts = hits.slice(0, 4).map((h) => `${h.kind} ${h.term} in ${h.files} file${h.files === 1 ? '' : 's'} (${h.sample.join(', ')})`);
-  return `${name}: ${parts.join('; ')}${hits.length > 4 ? `; +${hits.length - 4} more` : ''}`;
+  const defines = def ? `defines ${def.kind} ${def.term} in ${def.file}${def.how === 'suffix' ? ' (the end of the path; a mount or the file name carries the start)' : ''}; ` : '';
+  const tested = tests?.length ? `; tests that name it: ${tests.join(', ')}` : '';
+  return `${name}: ${defines}${parts.join('; ')}${hits.length > 4 ? `; +${hits.length - 4} more` : ''}${tested}`;
 }

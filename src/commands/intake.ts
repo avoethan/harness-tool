@@ -1,7 +1,7 @@
 /**
  * `harness intake` — turn a pasted ticket into a brief.
  *
- *   harness intake --from <file|-> [--repo <path>] [--unattended] [--json]
+ *   harness intake --from <file|-> [--as-ticket] [--repo <path>] [--unattended] [--json]
  *   harness intake --jira <KEY> [--repo <path>] [--unattended] [--json]
  *   harness intake show [id] [--repo <path>] [--json]
  *   harness intake answer <id> --q <n> --answer "<text or option letter>" [--json]
@@ -18,6 +18,12 @@
  *
  * `--jira-next` takes the first issue of the `jira.filter` search (read-only) and then does the same.
  *
+ * `--from` refuses text that is not a ticket (no key, no criteria, a chore or a question: `notATicket`
+ * in src/intake/parse.ts), exit 2 and nothing saved; `--as-ticket` forces the intake.
+ * An issue whose type is Spike, Research or Investigation is not intaken: the command prints the
+ * `harness investigate start --jira <KEY>` line and exits 0 without a brief (`--as-ticket` forces
+ * the normal intake).
+ *
  * Exit codes: 0 ok; 1 plan lint failed (the brief is saved and the problems
  * are listed), nothing found, or Jira refused; 2 usage (including `--jira` with `--from`, a bad
  * key, jira not set up, a missing token).
@@ -27,13 +33,16 @@ import * as path from 'node:path';
 import type { CommandMeta } from '../cli';
 import { DEFAULT_BOOLEANS, flagBool, flagStr, flagValues, parseArgv } from '../lib/argv';
 import { loadConfig, repoIdFor, resolveConfig } from '../lib/config';
-import { inboxHome } from '../lib/paths';
+import { harnessHome, inboxHome } from '../lib/paths';
+import { isSecretPath, SECRET_EXTRA_RE } from '../lib/redact';
 import { fetchJiraTicket, fetchNextJiraKey } from '../intake/jira';
 import { knownFieldsFor } from '../jira/fetch';
 import { epicContextFor, epicContextLines } from '../jira/context';
 import { instrument } from '../lib/log';
 import { overturnedAssumption } from '../learn/signals';
+import { isInvestigationType } from '../investigate/store';
 import { extractFacts, repoInfos } from '../intake/classify';
+import { notATicket } from '../intake/parse';
 import { evidenceLine, scout, scoutTerms } from '../intake/scout';
 import { nearestRepoRoot } from '../lib/git';
 import { findRepos } from '../assess/project';
@@ -60,14 +69,45 @@ import {
 export const meta: CommandMeta = {
   name: 'intake',
   summary: 'Turn a pasted ticket into a brief with criteria, checks and units',
-  usage: 'harness intake (--from <file|-> | --jira <KEY> | --jira-next) [--repo <path>]... [--unattended] [--json] | show [id] | answer <id> (--q <n> --answer "<text>" | --all-recommended) | lint [id] | list | scout [id] [--apply] | add-repo <path> --reason "<why>" [--criteria <AC,...>] [--task <id>]',
+  usage: 'harness intake (--from <file|-> | --jira <KEY> | --jira-next) [--repo <path>]... [--unattended] [--as-ticket] [--json] | show [id] | answer <id> (--q <n> --answer "<text>" | --all-recommended) | lint [id] | list | scout [id] [--apply] | add-repo <path> --reason "<why>" [--criteria <AC,...>] [--task <id>]',
   examples: ['harness intake --from ticket.txt', 'pbpaste | harness intake --from -', 'harness intake --jira SHOP-102', 'harness intake --jira-next', 'harness intake --from ticket.txt --unattended', 'harness intake show', 'harness intake answer t-1a2b3c4d5e --q 1 --answer B', 'harness intake answer t-1a2b3c4d5e --all-recommended'],
 };
 
 const MAX_TICKET_BYTES = 1024 * 1024;
 
 /** `--q <n>` takes a value here (globally `-q`/`--q` is the quiet switch). */
-const BOOLEANS = new Set([...DEFAULT_BOOLEANS, 'unattended', 'all-recommended', 'jira-next', 'apply'].filter((b) => b !== 'q'));
+const BOOLEANS = new Set([...DEFAULT_BOOLEANS, 'unattended', 'all-recommended', 'jira-next', 'apply', 'as-ticket'].filter((b) => b !== 'q'));
+
+/** The refusal of `--from` text that is not a ticket (exit 2, nothing saved); the event carries the fixed reason only. */
+function refuseNotATicket(why: string): number {
+  instrument({ event: 'intake.not-a-ticket', ids: { why } });
+  process.stderr.write(
+    `This is not a ticket: it has no ticket key and no acceptance criteria, and ${why}.\n` +
+      'Do it directly and report the result: no intake, no brief, no gate, and no invented acceptance criteria.\n' +
+      'If it is a change to code in a repository after all, run the same command again with --as-ticket.\n',
+  );
+  return 2;
+}
+
+/**
+ * Why a `--from` file is not read: it is a secret or env file by its name, or it lies under the harness
+ * home (credentials, state), by the path given or by the path it resolves to. A brief would print it.
+ */
+function ticketFileProblem(file: string): string | null {
+  const abs = path.resolve(file);
+  let real = abs;
+  try {
+    real = fs.realpathSync.native(abs);
+  } catch {
+    /* a missing file is reported by the read */
+  }
+  const hh = path.resolve(harnessHome());
+  for (const p of [abs, real]) {
+    if (isSecretPath(p) || SECRET_EXTRA_RE.test(p)) return `${file} is a secret or env file by its name; it is not read as a ticket. Pass the ticket's own text in a plain file, or - to read it from stdin.`;
+    if (p === hh || p.startsWith(hh + path.sep)) return `${file} is under the harness home; it is not read as a ticket. Pass the ticket's own text in a plain file, or - to read it from stdin.`;
+  }
+  return null;
+}
 
 function readStdin(): string {
   try {
@@ -82,7 +122,7 @@ function repoRootFrom(flag: string | undefined): string | undefined {
   return nearestRepoRoot(process.cwd()) ?? undefined;
 }
 
-function ctxFor(repoFlag: string | undefined, unattended = false, moreRepos: string[] = []) {
+export function ctxFor(repoFlag: string | undefined, unattended = false, moreRepos: string[] = []) {
   const defaultRepoPath = repoRootFrom(repoFlag);
   const resolved = resolveConfig(defaultRepoPath ?? process.cwd());
   const extra = moreRepos.map((r) => path.resolve(r));
@@ -149,8 +189,22 @@ export function renderBrief(b: BriefFile, local: string[] = snapshotLines(briefS
       out.push(`        check: ${c.check.kind} - ${c.check.description}${c.check.greenAtBase ? '' : c.check.redFirst ? ' (prove it red first)' : ''}`);
       if (c.check.command) for (const line of c.check.command.split('\n')) out.push(`        run:   ${line}`);
     } else if (c.question) out.push('        check: waits for an answer (see Questions)');
+    // a criterion in several repositories: one test in each, with each repository's own command
+    if (m?.runs?.length) for (const r of m.runs) out.push(`        run in ${r.repo}: ${r.command}`);
     if (m && m.repos.length) out.push(`        repo:  ${m.repos.map((r) => repoName(b, r)).join(', ')} (${m.repoHow})`);
-    if (m && m.repoHow === 'code') for (const r of m.repos) if (b.scout?.evidence[c.id]?.[r]) out.push(`        found: ${evidenceLine(repoName(b, r), b.scout.evidence[c.id][r])}`);
+    if (m && m.repoHow === 'code') for (const r of m.repos) if (b.scout?.evidence[c.id]?.[r]) out.push(`        found: ${evidenceLine(repoName(b, r), b.scout.evidence[c.id][r], b.scout.defines?.[c.id]?.[r])}`);
+    if (m?.why?.length) out.push(`        why:   ${m.why.join('; ')}`);
+    if (m?.corrected) out.push(`        corrected: ${m.corrected}`);
+    // tests that already name the criterion's route or table: where a new test belongs, or the proof itself
+    const tests = m && m.repos[0] && !c.check?.existingTest && (c.check?.kind === 'unit' || c.check?.kind === 'e2e-http') ? b.scout?.tests?.[c.id]?.[m.repos[0]] : undefined;
+    if (tests?.length) {
+      const link = `harness correct ${c.id} --existing-test ${tests[0]} --test-name "<its name>" --reason "<why it proves ${c.id}>"`;
+      out.push(
+        c.check?.kind === 'unit'
+          ? `        tests: ${tests.join(', ')} already name${tests.length === 1 ? 's' : ''} it: put the new test there. If a test there already proves ${c.id}, link it instead: ${link}`
+          : `        tests: ${tests.join(', ')} already name${tests.length === 1 ? 's' : ''} it. To prove ${c.id} with a test in the repository's own runner instead of a live request: harness correct ${c.id} --kind unit --reason "<why>"; if a test there already proves it: ${link}`,
+      );
+    }
   }
   if (b.dropped.length) out.push(`  Dropped by your answers: ${b.dropped.map((d) => d.id).join(', ')}`);
   out.push('');
@@ -181,8 +235,30 @@ export function renderBrief(b: BriefFile, local: string[] = snapshotLines(briefS
     for (const p of b.lint) out.push(`  - ${p}`);
   }
   out.push('');
+  if (b.criteria.some((c) => c.check)) out.push(`A check that is wrong for its criterion (repository, method, route, status, kind, or an existing test already proves it): harness correct <AC> ... --reason "<why>" (the user approves it; \`harness help correct\` lists the options).`);
   out.push('Next: harness phase tests (write the failing checks, prove them red), then harness phase implement, then harness verify, harness gate, harness writeup.');
   return out.join('\n') + '\n';
+}
+
+/**
+ * A Jira issue whose type is Spike, Research or Investigation asks for an answer, not for a
+ * change to build: say so and print the investigation command instead of making a brief
+ * (true: intake stops, nothing is saved). `--as-ticket` forces the normal intake.
+ */
+function investigationRedirect(key: string, type: string, asTicket: boolean, json: boolean): boolean {
+  if (asTicket || !isInvestigationType(type)) return false;
+  const command = `harness investigate start --jira ${key}`;
+  instrument({ event: 'intake.redirect', ids: { to: 'investigate' }, counts: { redirected: 1 } });
+  if (json) process.stdout.write(JSON.stringify({ redirect: 'investigate', key, type, command, asTicket: `harness intake --jira ${key} --as-ticket` }, null, 2) + '\n');
+  else {
+    process.stdout.write(
+      `${key} is a ${type}: an investigation, not a change to build. No brief was made.\n` +
+        `Run: ${command}\n` +
+        'It is read-only and has no gate; it prints the steps and ends with a cited report.\n' +
+        `If the user wants ${key} built as a normal ticket anyway, run: harness intake --jira ${key} --as-ticket\n`,
+    );
+  }
+  return true;
 }
 
 function logBrief(event: string, b: BriefFile, extra: Record<string, number> = {}): void {
@@ -208,18 +284,18 @@ function logBrief(event: string, b: BriefFile, extra: Record<string, number> = {
 }
 
 /** The plan-lint result as an `intake.lint` event: names, ids and counts only. */
-function logLint(b: BriefFile): void {
+export function logLint(b: BriefFile): void {
   instrument({ event: 'intake.lint', task: b.id, ids: { brief: b.id }, counts: lintCounts(b) });
 }
 
-function setCurrent(b: BriefFile): void {
+export function setCurrent(b: BriefFile): void {
   for (const r of b.repos) {
     const p = b.repoMap.repos[r]?.path;
     setCurrentTask(p ? repoIdFor(p) : r, b.id);
   }
 }
 
-function pickBrief(id: string | undefined, repoFlag: string | undefined): BriefFile | null {
+export function pickBrief(id: string | undefined, repoFlag: string | undefined): BriefFile | null {
   if (id) return loadBrief(id);
   const root = repoRootFrom(repoFlag);
   if (root) {
@@ -388,6 +464,7 @@ export async function main(argv: string[]): Promise<number> {
     }
     text = got.text;
     jiraMeta = got.meta;
+    if (investigationRedirect(got.key, got.meta.type, flagBool(p, 'as-ticket'), json)) return 0;
     const dest = path.join(inboxHome(), `${got.key}.txt`);
     try {
       fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -399,6 +476,12 @@ export async function main(argv: string[]): Promise<number> {
     process.stderr.write(`Read ${got.key} from Jira; saved to ${dest}\n`);
   } else if (from === '-') text = readStdin();
   else {
+    // a ticket file is a plain file the user or the agent wrote: never a secret by its name, never harness state
+    const refused = ticketFileProblem(from as string);
+    if (refused) {
+      process.stderr.write(`${refused}\n`);
+      return 2;
+    }
     try {
       const st = fs.statSync(from as string);
       if (st.size > MAX_TICKET_BYTES) {
@@ -421,6 +504,9 @@ export async function main(argv: string[]): Promise<number> {
   }
   const repoFlags = flagValues(p, 'repo');
   const ctx = ctxFor(repoFlags[0] ?? repoFlag, flagBool(p, 'unattended') || process.env.HARNESS_UNATTENDED === '1', repoFlags.slice(1));
+  // A chore or a question is not a ticket: say so and save nothing (a ticket read from Jira is never refused).
+  const notTicket = jiraKey || flagBool(p, 'as-ticket') ? undefined : notATicket(text);
+  if (notTicket) return refuseNotATicket(notTicket);
   const b = buildBrief(text, { ...ctx, ...(jiraKey ? { jiraKey } : {}), ...(jiraMeta ? { jira: jiraMeta } : {}) });
   saveBrief(b);
   setCurrent(b);

@@ -42,10 +42,21 @@ The harness owns only the marker block (`<!-- harness:begin ... -->` to
 the order it is dropped when space runs out (last first): the repo index
 (one line per repo; the SessionStart hook prints the full index anyway),
 the standards rows of the rule table, extra command lines. What always
-stays: the work rule ("use the `task` skill; done = `harness gate` PASS;
-evidence from commands"), the CLI line, four negative constraints, one
+stays: the work rule ("use the `task` skill for every code change in a
+repository; done = `harness gate` PASS; evidence from commands"), the line
+that says what is done directly, with no intake and no gate (setup chores,
+installs, questions, reports, self-check steps), the CLI line, four negative constraints, one
 command line, the test databases, the rails (as a table, or one compact line
-when space is tight), and the pointers to the skills and scoped rules.
+when space is tight), and the pointers to the skills and scoped rules, with
+the one line on pull request feedback (`harness github status <PR url>`, then
+fix, gate, hand over; never push, merge or reply). One pointer names
+investigation mode, which has no skill of its own:
+"Spike or investigation (no code change): run `harness investigate start`
+(read-only; it prints the steps)." (`INVESTIGATE_POINTER`; a mode adds one
+line of at most 120 bytes here, never a skill.) Review mode, the same mode
+with a pull request as its subject, adds its own: "Peer review of a pull
+request: `harness investigate start --pr <url>` (it prints the steps; never
+approve or merge)." (`REVIEW_POINTER`).
 
 Limits, enforced in code: at most 60 harness-owned lines (markers included)
 and 4096 bytes for the whole file. The budget is 4096 minus the user's own
@@ -77,7 +88,9 @@ protected roots (harness state, every agent config folder, `~/.devin`,
 `~/.agents`, the harness package, `~/.claude.json`, and in the personal
 setting the repo's `.claude`, `.codex`, `.devin`, `.agents`, `.harness`),
 the exact verification commands from the inventory plus the task-time
-`harness` commands as allow rules, and reads of `~/.harness/runs/**`. In the
+`harness` commands as allow rules, the install command the user set
+(`verify.installCommand`, when it passes its check: one command, no shell
+operators) as one more allow rule, and reads of `~/.harness/runs/**`. In the
 personal setting Claude path rules are written without machine paths
 (`~/...`, or repo-relative). The user's own deny/ask rules found by assess are
 kept where they are and translated into every targeted agent's dialect.

@@ -42,6 +42,25 @@ test('harness pr is denied in the rendered rules of all three agents, in both se
   }
 });
 
+test('harness github token is denied in the rendered rules of all three agents, in both settings; github status is an allow rule and never a deny or an ask', () => {
+  for (const setting of ['team', 'personal'] as const) {
+    const p = buildPermissions({ setting, protectedRoots: ROOTS, verificationAllow: [['harness', 'gate'], ['harness', 'github', 'status']], runsDir: '/home/u/.harness/runs' });
+    assert.ok(p.claude.deny.includes('Bash(harness github token)') && p.claude.deny.includes('Bash(harness github token *)'), `claude ${setting}`);
+    assert.ok(p.devin.deny.includes('Exec(harness github token)'), `devin ${setting}`);
+    assert.ok(p.codex.rules.some((r) => r.includes('["harness", "github", "token"]') && r.includes('forbidden')), `codex ${setting}`);
+    assert.ok(!p.claude.allow.some((a) => a.includes('harness github token')), `no allow for the token (${setting})`);
+    assert.ok(p.claude.allow.includes('Bash(harness github status *)') && p.claude.allow.includes('Bash(harness github status)'), `claude allow ${setting}`);
+    assert.ok(p.devin.allow.includes('Exec(harness github status)'), `devin allow ${setting}`);
+    assert.ok(p.codex.rules.some((r) => r.includes('["harness", "github", "status"]') && r.includes('decision="allow"')), `codex allow ${setting}`);
+    assert.ok(!p.claude.deny.includes('Bash(harness github)') && !p.claude.deny.includes('Bash(harness github *)') && !p.devin.deny.includes('Exec(harness github)'), `the whole github command is not denied (${setting})`);
+    // Workstream R: `github review` asks (the review send); `github status` is still neither denied nor asked
+    assert.ok(!p.claude.deny.some((d) => d.includes('harness github status')) && !p.claude.ask.some((a) => a.includes('harness github status')) && !p.devin.ask.some((a) => a.includes('harness github status')), `github status neither denied nor asked (${setting})`);
+    assert.deepEqual(p.claude.ask.filter((a) => a.includes('harness github')), ['Bash(harness github review)', 'Bash(harness github review *)'], `the only github ask is the review send (${setting})`);
+    assert.deepEqual(p.devin.ask.filter((a) => a.includes('harness github')), ['Exec(harness github review)'], `devin: the only github ask is the review send (${setting})`);
+    assert.ok(!p.claude.allow.includes('Bash(harness github *)') && !p.claude.allow.includes('Bash(harness github)'), `never the whole github command (${setting})`);
+  }
+});
+
 test('harness jira token is denied and comment, create, update ask in the rendered rules of all three agents, in both settings (deny with jira.agentWrites user); the read and draft verbs and intake --jira stay unlisted', () => {
   for (const setting of ['team', 'personal'] as const) {
     const p = buildPermissions({ setting, protectedRoots: ROOTS, verificationAllow: [['harness', 'gate'], ['harness', 'jira', 'draft'], ['harness', 'jira', 'fetch']], runsDir: '/home/u/.harness/runs' });

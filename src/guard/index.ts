@@ -71,6 +71,9 @@ import {
   HARNESS_ADMIN_SECOND,
   JIRA_AGENT_SECOND,
   JIRA_WRITE_SECOND,
+  HARNESS_ASK,
+  githubReviewSends,
+  githubReviewVerdictIsNotComment,
   JIRA_BOOLEANS,
   jiraWriteSends,
   HARNESS_ADMIN_SECOND_FLAGS,
@@ -120,6 +123,8 @@ export interface GuardDecision {
   matched?: string;
   /** An allow the hook states as a PreToolUse `permissionDecision: allow`, so the agent's own prefix rule does not prompt for it. */
   explicit?: boolean;
+  /** With `ask` for a command of rails.ts HARNESS_ASK: the command's words, which the hook records (src/lib/askrecord.ts). */
+  askArgs?: string[][];
 }
 
 const ALLOW: GuardDecision = { decision: 'allow', rail: 'none', reason: 'no rail matched' };
@@ -134,6 +139,12 @@ interface Ctx {
   pendingAsk?: GuardDecision;
   /** A preview form of a Jira write was seen: the allow is stated explicitly. */
   explicitAllow?: boolean;
+  /** With `explicitAllow`: what was previewed, when it was not a Jira write. */
+  explicitAllowWhat?: string;
+  /** The command line runs more than one command: a preview among them gets a plain allow, never an explicit one. */
+  explicitAllowShared?: boolean;
+  /** The words of each harness command the guard asks about (one entry per reading of the line), for the hook's ask record. */
+  askArgs?: string[][];
   setting: Setting;
   cwd: string;
   home: string;
@@ -539,14 +550,18 @@ export function evaluateCommandText(command: string, ctx: Ctx): GuardDecision {
     if (parsed.hiddenUnicode) {
       return deny('opaque', 'The command contains hidden Unicode characters (zero-width or bidi controls), which the guard treats as tampering; retype it with plain characters.');
     }
+    // more than one command on the line (`;`, `&&`, a pipe, a subshell, a wrapped script with several): no explicit allow
+    if (allSegments(parsed, ctx, ctx.cwd).filter(({ seg }) => !seg.inner).length > 1) ctx.explicitAllowShared = true;
     const r = evaluateParsed(parsed, ctx, ctx.cwd);
     if (r.decision === 'deny') return r;
     const red = harnessRedirectCheck(parsed, command, ctx);
     if (red) return red;
   }
-  if (ctx.pendingAsk) return ctx.pendingAsk;
-  // the preview of a Jira write sends nothing: say so, or the rendered ask rule for the verb would prompt
-  if (ctx.explicitAllow) return { decision: 'allow', rail: 'harness-admin', reason: 'a preview of a Jira write: nothing is sent (the form that sends asks the user)', explicit: true };
+  if (ctx.pendingAsk) return ctx.askArgs?.length ? { ...ctx.pendingAsk, askArgs: ctx.askArgs } : ctx.pendingAsk;
+  // The preview of a Jira write sends nothing: say so, or the rendered ask rule for the verb would prompt. Only when
+  // the preview is the whole command line: stated for a line that also runs something else (`harness jira comment
+  // --dry-run; ssh host deploy`), the explicit allow would carry that other command past the agent's own prompt.
+  if (ctx.explicitAllow && !ctx.explicitAllowShared) return { decision: 'allow', rail: 'harness-admin', reason: `a preview of ${ctx.explicitAllowWhat ?? 'a Jira write'}: nothing is sent (the form that sends asks the user)`, explicit: true };
   return ALLOW;
 }
 
@@ -744,7 +759,7 @@ const SCRIPT_SHELLS = new Set(['sh', 'bash', 'dash', 'zsh', 'ksh', 'mksh', 'ash'
 /** Shell options that take a separate value before the script path. */
 const SHELL_VALUE_OPTS = new Set(['-o', '+o', '-O', '+O', '--rcfile', '--init-file']);
 /** JavaScript one-liners that load the CLI or its commands (`node -e "require('<pkg>/dist/src/cli').main([...])"`). */
-const HARNESS_CODE_RE = /dist[\\/]+src[\\/]+(?:\.[\\/]+)*(?:cli\b|commands[\\/]|jira[\\/]|lifecycle[\\/]|pr[\\/])/i;
+const HARNESS_CODE_RE = /dist[\\/]+src[\\/]+(?:\.[\\/]+)*(?:cli\b|commands[\\/]|github[\\/]|investigate[\\/]|jira[\\/]|lifecycle[\\/]|pr[\\/])/i;
 
 interface HarnessRun {
   /** The words after the CLI (subcommand first). */
@@ -776,6 +791,12 @@ function harnessArgs(seg: Segment, ctx: Ctx, cwd: string): HarnessRun | null {
     // non-flag argument" and hide the invocation (admin-rail bypass).
     const i = seg.args.findIndex((a) => isHarnessCliPath(a, ctx, cwd));
     if (i >= 0) return from(i + 1);
+    // the hook entry point run by hand (`node <pkg>/dist/src/hook.js PreToolUse`): the `hook` command
+    const h = seg.args.findIndex((a) => HARNESS_HOOK_PATH_RE.test(a) || HARNESS_HOOK_PATH_RE.test(normPath(a)));
+    if (h >= 0) return { args: ['hook', ...seg.args.slice(h + 1)], tokens: seg.argTokens.slice(h) };
+    // `node --run harness -- <args>`: a package script named after the harness
+    const r = seg.args.findIndex((a) => a === '--run');
+    if (r >= 0 && /harness/i.test(seg.args[r + 1] ?? '')) return from(r + 2 + (seg.args[r + 2] === '--' ? 1 : 0));
     if (seg.innerCode && seg.innerLang === 'js' && HARNESS_CODE_RE.test(seg.innerCode)) return { args: [], tokens: [], code: true };
     return null;
   }
@@ -804,7 +825,18 @@ function harnessArgs(seg: Segment, ctx: Ctx, cwd: string): HarnessRun | null {
  * the harness would read a config the agent wrote, and the Jira token kept by the
  * user (or inherited from the environment) would go to the host that config names.
  */
-const HARNESS_REDIRECT_ENV = new Set(['HARNESS_HOME', 'HARNESS_USER_HOME', 'HOME', 'USERPROFILE', 'XDG_CONFIG_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME']);
+/** Harness flags whose value is a file the command reads. */
+const HARNESS_FILE_FLAGS = new Set(['--from', '--draft', '--body-file', '--description-file', '--acceptance-file', '--existing-test', '--check', '--file', '--report', '--input']);
+/** The hook entry point of the package (`dist/src/hook.js`), which only the agents' own hook entries run. */
+const HARNESS_HOOK_PATH_RE = /(^|[\\/])dist[\\/]src[\\/]hook(\.js)?$/i;
+const HARNESS_REDIRECT_ENV = new Set([
+  'HARNESS_HOME', 'HARNESS_USER_HOME', 'HOME', 'USERPROFILE', 'XDG_CONFIG_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME',
+  // Variables that change what the harness process itself loads or whom it talks to: code run inside the process
+  // that holds the tokens (`NODE_OPTIONS=--require=/tmp/x.js`, `NODE_PATH`, a preloaded library), certificates it
+  // trusts, a proxy its requests go through.
+  'NODE_OPTIONS', 'NODE_PATH', 'NODE_EXTRA_CA_CERTS', 'NODE_TLS_REJECT_UNAUTHORIZED', 'NODE_USE_ENV_PROXY', 'HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
+  'LD_PRELOAD', 'LD_LIBRARY_PATH', 'DYLD_INSERT_LIBRARIES',
+]);
 
 const isRedirectName = (n: string): boolean => HARNESS_REDIRECT_ENV.has(n.toUpperCase()) || isProtectedEnvName(n);
 const VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -960,6 +992,24 @@ function globOrBrace(u: string): boolean {
   return /[*?[]/.test(u) || /\{[^{}]*(,|\.\.)[^{}]*\}/.test(u);
 }
 
+/**
+ * A file argument of a harness command that prints or sends what it reads (`--draft`,
+ * `--description-file`, `--acceptance-file`, `--body-file`, or any word): denied when it is a secret
+ * by its name or lies under a protected root, in the preview form as well as the sending one.
+ */
+function fileArgumentDeny(args: string[], command: string, into: string, ctx: Ctx, cwd: string): GuardDecision | null {
+  for (const a of args) {
+    const v = a.startsWith('--') && a.includes('=') ? a.slice(a.indexOf('=') + 1) : a;
+    if (!v || v.startsWith('-')) continue;
+    if (isSecretPath(v)) return deny('secrets', `${command} would read ${v}, which is a secret or env file by its name; it is never read into ${into} or the transcript.`, v);
+    if (/[\\/]/.test(v) || v.startsWith('~')) {
+      const hit = protectedHit(resolvePath(v, ctx, cwd), ctx, false);
+      if (hit) return deny('protect', `${command} would read ${v}, which is under ${hit.root} (harness state or agent configuration); it is never read into ${into} or the transcript.`, v);
+    }
+  }
+  return null;
+}
+
 function harnessAdminCheck(seg: Segment, ctx: Ctx, cwd: string): GuardDecision | null {
   const run = harnessArgs(seg, ctx, cwd);
   if (!run) return null;
@@ -975,7 +1025,7 @@ function harnessAdminCheck(seg: Segment, ctx: Ctx, cwd: string): GuardDecision |
   if (redirected) {
     return deny(
       'harness-admin',
-      `the harness is being run with a redirected home or credential variable (${redirected}); run it without that variable, or, if the user wants it run that way, ask the user to run: harness ${args.join(' ')}`,
+      `the harness is being run with a variable that redirects its home, a credential, or what its own process loads or talks to (${redirected}); run it without that variable, or, if the user wants it run that way, ask the user to run: harness ${args.join(' ')}`,
       `${redirected}=... harness`,
     );
   }
@@ -1024,17 +1074,10 @@ function harnessAdminCheck(seg: Segment, ctx: Ctx, cwd: string): GuardDecision |
     }
     if (writeVerb) {
       const line = `harness ${args.join(' ')}`;
-      // A file argument of a write (`--draft`, `--description-file`, `--acceptance-file`, or any word)
+      // A file argument of a write (`--draft`, `--description-file`, `--acceptance-file`, `--body-file`, or any word)
       // that is a secret by its name or lies under a protected root: the preview would print it.
-      for (const a of args) {
-        const v = a.startsWith('--') && a.includes('=') ? a.slice(a.indexOf('=') + 1) : a;
-        if (!v || v.startsWith('-')) continue;
-        if (isSecretPath(v)) return deny('secrets', `harness jira ${writeVerb} would read ${v}, which is a secret or env file by its name; it is never read into a ticket or the transcript.`, v);
-        if (/[\\/]/.test(v) || v.startsWith('~')) {
-          const hit = protectedHit(resolvePath(v, ctx, cwd), ctx, false);
-          if (hit) return deny('protect', `harness jira ${writeVerb} would read ${v}, which is under ${hit.root} (harness state or agent configuration); it is never read into a ticket or the transcript.`, v);
-        }
-      }
+      const fileDeny = fileArgumentDeny(args, `harness jira ${writeVerb}`, 'a ticket', ctx, cwd);
+      if (fileDeny) return fileDeny;
       if (ctx.input.config.jira?.agentWrites === 'user') {
         return deny(
           'harness-admin',
@@ -1059,6 +1102,60 @@ function harnessAdminCheck(seg: Segment, ctx: Ctx, cwd: string): GuardDecision |
         `harness jira ${cliVerb || second} is not one of the Jira commands an agent runs (${[...JIRA_AGENT_SECOND].join(', ')}, and ${[...JIRA_WRITE_SECOND].join(', ')} with the user's approval); token stores or prints the credential, so only the user runs it, in a terminal; ask the user to run: harness ${args.join(' ')}`,
         `harness jira ${cliVerb || second}`,
       );
+    }
+  }
+  // A file a harness command is told to read is never a secret by its name, whatever the command: it would
+  // print the file or copy it into its own records (`harness intake --from ~/.harness/secrets/jira.json`
+  // printed the token as a "ticket"). The commands that take a ticket, a question or a report from a file
+  // (`intake --from`, `investigate ... --from`) also never read one under a protected root. A value with a
+  // space in it is prose (a reason, an answer), not a path. Jira's write verbs have their own check above.
+  if (sub && sub !== 'jira') {
+    const takesInput = sub === 'intake' || sub === 'investigate';
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i];
+      const eq = a.startsWith('--') && a.includes('=');
+      const v = eq ? a.slice(a.indexOf('=') + 1) : a;
+      // the value of a flag that names a file is a path even with a space in it
+      const fileFlag = HARNESS_FILE_FLAGS.has((eq ? a.slice(0, a.indexOf('=')) : args[i - 1] ?? '').toLowerCase());
+      if (!v || v.startsWith('-') || (/\s/.test(v) && !fileFlag)) continue;
+      if (isSecretPath(v)) return deny('secrets', `harness ${sub} would read ${v}, which is a secret or env file by its name; it is never read into a brief, a report or the transcript.`, v);
+      if (takesInput && (/[\\/]/.test(v) || v.startsWith('~'))) {
+        const hit = protectedHit(resolvePath(v, ctx, cwd), ctx, false);
+        if (hit) return deny('protect', `harness ${sub} would read ${v}, which is under ${hit.root} (harness state or agent configuration); it is never read into a brief, a report or the transcript.`, v);
+      }
+    }
+  }
+  // Other commands that wait for the user's approval (rails.ts HARNESS_ASK). A second word counts wherever
+  // it stands in the words, as a Jira write verb does: a mis-read errs toward the prompt. Held, not
+  // returned, so a deny from the admin checks below or from another rail still wins.
+  const askRule = HARNESS_ASK.find((r) => r.words[0] === sub && (r.words.length === 1 || words.slice(1).some((w) => w.toLowerCase() === r.words[1])));
+  // `harness github review ...`: the draft file is printed by the preview and posted by the send, so a secret
+  // by its name or a file under a protected root is refused in every form, as for a Jira write. And an agent
+  // sends comments only: any verdict but `comment` (approve, request-changes, none, an unknown word, in any
+  // spelling or position) is the user's to run. The preview (`--dry-run`) posts nothing and stays allowed.
+  if (askRule && sub === 'github' && askRule.words[1] === 'review') {
+    const fileDeny = fileArgumentDeny(args, 'harness github review', 'a review', ctx, cwd);
+    if (fileDeny) return fileDeny;
+    if (githubReviewSends(args) && githubReviewVerdictIsNotComment(args)) {
+      return deny(
+        'harness-admin',
+        `harness github review send with a verdict other than comment (approve, request-changes, or none) is the user's decision: an agent sends comments only, with \`--verdict comment\`. Do not respell it. The user runs that line in a terminal; ask the user to run: harness ${args.join(' ')}`,
+        'harness github review',
+      );
+    }
+  }
+  if (askRule) {
+    const name = `harness ${askRule.words.join(' ')}`;
+    if (!askRule.sends || askRule.sends(args)) {
+      (ctx.askArgs ??= []).push([...args]);
+      ctx.pendingAsk ??= ask(
+        'harness-admin',
+        `${name} ${askRule.what}; the user approves this exact command in your permission prompt. If the prompt is declined, do not retry it or respell it: ${askRule.declined ?? 'tell the user what you wanted to change and why, and stop'}.`,
+        name,
+      );
+    } else {
+      ctx.explicitAllow = true;
+      ctx.explicitAllowWhat ??= name;
     }
   }
   const flagged = args.find((a) => HARNESS_ADMIN_FLAGS.has(a.toLowerCase().split('=')[0]));
@@ -1698,6 +1795,14 @@ function secretsCheck(seg: Segment, parsed: ParsedCommand, ctx: Ctx, cwd: string
     const p = resolvePath(r.target, ctx, cwd);
     const s = p.abs ?? p.text;
     if (isSecretPath(s)) return deny('secrets', `Redirecting output into ${s} would overwrite a secret or env file; the agent never writes those, so tell the user which value is needed.`, s);
+  }
+  // 1b. Reads through input redirection (`cat < .env`, `curl --data-binary @- < key.pem`,
+  //     `harness intake --from - < ~/.harness/secrets/jira.json`): whatever the program, its input would be the secret.
+  for (const r of seg.redirects) {
+    if (!/^(<|<>)$/.test(r.op) || !r.target) continue;
+    const p = resolvePath(r.target, ctx, cwd);
+    const s = p.abs ?? p.text;
+    if (isSecretPath(s) || isSecretPath(r.target)) return deny('secrets', `Reading ${s} through input redirection would feed a secret or env file to ${prog || 'a program'}, and from there into the transcript, a file or a request; secrets are never read, so use .env.example or ask the user for the value you need.`, s);
   }
   if (!KEY_TOOLS.has(prog)) {
     const writeDest = writeDestinations(seg, ctx, cwd);

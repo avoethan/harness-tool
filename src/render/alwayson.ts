@@ -224,6 +224,14 @@ function assemble(sections: Section[], counts: Map<string, number>): string {
   return out.join('\n');
 }
 
+/** How pull request feedback is handled: read it with the harness, act in the working tree, leave GitHub to the user. */
+export const PR_FEEDBACK_LINE = '- PR feedback: `harness github status <PR url>`, then fix, gate, hand over; never push, merge or reply.';
+/** The one always-on line of the investigation mode (there is no skill: `harness investigate start` prints the steps). */
+export const INVESTIGATE_POINTER = '- Spike or investigation (no code change): run `harness investigate start` (read-only; it prints the steps).';
+
+/** The one always-on line of review mode (the investigation mode with a pull request as its subject; the command prints the steps). */
+export const REVIEW_POINTER = '- Peer review of a pull request: `harness investigate start --pr <url>` (it prints the steps; never approve or merge).';
+
 /**
  * Render the block for the agents served by one file, within `budgetBytes`
  * (the file's limit minus the user's own text) and 60 lines.
@@ -236,7 +244,10 @@ export function renderAlwaysOnBlock(ctx: RenderContext, agents: AgentId[], budge
     head: [
       '## How work is done here (harness)',
       '',
-      'Use the `task` skill for every task: intake, tests, implement, verify, gate, write-up. Done = `harness gate` PASS on the current code; evidence comes from commands you ran, never from prose.',
+      // The task skill is for code changes only: without the second line agents ran setup chores, questions and
+      // self-check probes through intake and invented acceptance criteria for them (work laptop, 0.14.1).
+      'Use the `task` skill for every code change in a repository (a ticket, a bug, a one-off change). Done = `harness gate` PASS on the current code; evidence comes from commands you ran, never from prose.',
+      'Setup chores, installs, questions, reports, self-check steps: do them directly and report; no intake, no gate.',
       cliNote(ctx),
     ],
     rows: [],
@@ -296,7 +307,11 @@ export function renderAlwaysOnBlock(ctx: RenderContext, agents: AgentId[], budge
 
   const pointers = [
     '### Pointers',
-    '- Skills: `task` (every task), `setup` and `learn` (only when the user asks).',
+    '- Skills: `task` (code changes); `setup`, `learn` (only when the user asks).',
+    // Workstream G (GitHub reading): the one line that makes the agent act on review comments and failing checks.
+    PR_FEEDBACK_LINE,
+    INVESTIGATE_POINTER,
+    REVIEW_POINTER,
   ];
   const sp = scopedPointer(ctx, agents);
   if (sp) pointers.push(sp);

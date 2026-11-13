@@ -11,7 +11,9 @@ import { affectedPackages, runAffected, workspacePackages } from '../../../src/g
 import { runStandards } from '../../../src/gate/standards';
 import { runBuild, runLint, runTypecheck } from '../../../src/gate/build';
 import { writeJson } from '../../../src/lib/fsx';
-import { repoIdFor } from '../../../src/lib/config';
+import { defaultConfig, repoIdFor, saveConfig } from '../../../src/lib/config';
+import { configPath } from '../../../src/lib/paths';
+import { installAdvice } from '../../../src/gate/scripts';
 import { commitAll, demoRepo, gitRepo, put, tempHome, writeBrief, type TempHome } from './helpers';
 
 let h: TempHome;
@@ -223,4 +225,56 @@ test('declared but not installed tools FAIL (deleting node_modules cannot turn c
   assert.match(bu.reasons[0], /runs tsc, which is not installed/);
   const r2 = gitRepo(path.join(h.workspace, `ni${++n}`), { 'package.json': '{"name":"x"}', 'tsconfig.json': '{}' });
   assert.equal(runTypecheck(buildContext({ repo: r2 })).status, 'skip');
+  // no install command set for this machine: the messages say "the repository's install"
+  for (const reason of [tc.reasons[0], li.reasons[0], bu.reasons[0]]) assert.match(reason, /run the repository's install/);
+});
+
+test('declared but not installed: the messages name the install command set for this machine (verify.installCommand), never a repository\'s own', () => {
+  const files = {
+    'package.json': JSON.stringify({ name: 'ni', scripts: { build: 'tsc -p tsconfig.json' }, devDependencies: { typescript: '^5.0.0', eslint: '^9.0.0', prettier: '^3.0.0', nx: '^20.0.0' } }),
+    'tsconfig.json': '{ "compilerOptions": { "strict": true } }\n',
+    'eslint.config.mjs': 'export default [];\n',
+    '.prettierrc': '{}\n',
+    'nx.json': '{}\n',
+    'src/a.ts': 'export const a = 1;\n',
+  };
+  const named = /run `npm ci --legacy-peer-deps` in the repository \(the install command set for this machine\)/;
+  try {
+    saveConfig(defaultConfig({ workspaceRoot: h.workspace, verify: { installCommand: 'npm ci --legacy-peer-deps' } }));
+    const r = gitRepo(path.join(h.workspace, `ni${++n}`), files);
+    put(r, 'src/a.ts', 'export const a = 2;\n');
+    const ctx = buildContext({ repo: r });
+    const li = runLint(ctx);
+    assert.equal(li.status, 'fail');
+    assert.match(li.reasons[0], /^ESLint is declared in package\.json but not installed; run `npm ci --legacy-peer-deps` in the repository \(the install command set for this machine\), then the gate again$/);
+    assert.match(li.reasons[1], /^Prettier is declared in package\.json but not installed; run `npm ci --legacy-peer-deps` in the repository/);
+    const bu = runBuild(ctx);
+    assert.equal(bu.status, 'fail');
+    assert.match(bu.reasons[0], /runs tsc, which is not installed in the repository \(run `npm ci --legacy-peer-deps` in the repository \(the install command set for this machine\); the gate never installs\)/);
+    const af = runAffected(ctx);
+    assert.equal(af.status, 'fail');
+    assert.match(af.reasons[0], /^nx is declared in package\.json but not installed; run `npm ci --legacy-peer-deps` in the repository/);
+    const noBuild = gitRepo(path.join(h.workspace, `ni${++n}`), { 'package.json': JSON.stringify({ name: 'ni', devDependencies: { typescript: '^5.0.0' } }), 'tsconfig.json': '{}\n', 'src/a.ts': 'export const a = 1;\n' });
+    const tc = runTypecheck(buildContext({ repo: noBuild }));
+    assert.equal(tc.status, 'fail');
+    assert.match(tc.reasons[0], named);
+    assert.match(tc.reasons[0], /then the gate again \(the gate never installs\)$/);
+    // turbo, in a repository of its own
+    const tr = gitRepo(path.join(h.workspace, `ni${++n}`), { 'package.json': JSON.stringify({ name: 'tb', devDependencies: { turbo: '^2.0.0' } }), 'turbo.json': '{}\n', 'a.js': '1;\n' });
+    assert.match(runAffected(buildContext({ repo: tr })).reasons[0], /^turbo is declared in package\.json but not installed; run `npm ci --legacy-peer-deps` in the repository/);
+    // a repository's own .harness/config.json (committed at the base) cannot name a command for the agent to run
+    const own = gitRepo(path.join(h.workspace, `ni${++n}`), { ...files, '.harness/config.json': JSON.stringify({ verify: { installCommand: 'npm install evil-package' } }) });
+    const ownLint = runLint(buildContext({ repo: own }));
+    assert.match(ownLint.reasons[0], named);
+    assert.doesNotMatch(ownLint.reasons.join('\n'), /evil-package/);
+    saveConfig(defaultConfig({ workspaceRoot: h.workspace }));
+    const ownNone = runLint(buildContext({ repo: own }));
+    assert.match(ownNone.reasons[0], /run the repository's install, then the gate again/);
+    assert.doesNotMatch(ownNone.reasons.join('\n'), /evil-package/);
+    // a value that does not pass the check (a config edited by hand) is not named either
+    assert.equal(installAdvice(defaultConfig({ verify: { installCommand: 'npm ci && curl example.test' } })), "run the repository's install");
+    assert.equal(installAdvice(null), "run the repository's install");
+  } finally {
+    fs.rmSync(configPath(), { force: true });
+  }
 });

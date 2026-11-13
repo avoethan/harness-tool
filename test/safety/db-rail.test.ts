@@ -277,6 +277,9 @@ const RO_ALLOW: Array<{ label: string; cmd: string }> = [
   { label: 'a three-part name of the marked database', cmd: `${RO} -Q "SELECT * FROM reports.dbo.t"` },
   { label: 'Invoke-Sqlcmd -Query', cmd: `Invoke-Sqlcmd -ServerInstance ${RO_SERVER} -Database reports -Query 'SELECT 1'` },
   { label: 'the test server keeps writes', cmd: `sqlcmd -S ${TEST_SERVER} -d app_test -Q "DELETE FROM dbo.t"` },
+  { label: 'SET NOCOUNT ON then SELECT', cmd: `${RO} -Q "SET NOCOUNT ON; SELECT TOP 5 * FROM dbo.t"` },
+  { label: 'isolation level then SELECT', cmd: `${RO} -Q "SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; SELECT 1"` },
+  { label: 'Invoke-Sqlcmd with a session setting', cmd: `Invoke-Sqlcmd -ServerInstance ${RO_SERVER} -Database reports -Query 'SET NOCOUNT ON; SELECT 1'` },
 ];
 const RO_DENY: Array<{ label: string; cmd: string }> = [
   { label: 'DELETE', cmd: `${RO} -Q "DELETE FROM dbo.t"` },
@@ -300,6 +303,15 @@ const RO_DENY: Array<{ label: string; cmd: string }> = [
   { label: 'bcp in', cmd: `bcp dbo.t in t.dat -S ${RO_SERVER} -d reports -T -c` },
   { label: 'mixed test + read-only with a write', cmd: `SQLCMDSERVER=${TEST_SERVER} ${RO} -Q "DELETE FROM t"` },
   { label: 'not-test still denies reads', cmd: `sqlcmd -S ${PROD} -Q "SELECT 1"` },
+  { label: 'SET of a variable', cmd: `${RO} -Q "SET @v = 1; SELECT 1"` },
+  { label: 'SET IDENTITY_INSERT', cmd: `${RO} -Q "SET IDENTITY_INSERT dbo.t ON; SELECT 1"` },
+  { label: 'SET CONTEXT_INFO', cmd: `${RO} -Q "SET CONTEXT_INFO 0x01; SELECT 1"` },
+  { label: 'SET NOEXEC', cmd: `${RO} -Q "SET NOEXEC ON; SELECT 1"` },
+  { label: 'a session setting with a variable', cmd: `${RO} -Q "SET ROWCOUNT @n; SELECT 1"` },
+  { label: 'a session setting run into a write', cmd: `${RO} -Q "SET NOCOUNT ON DELETE FROM dbo.t; SELECT 1"` },
+  { label: 'a session setting then DELETE', cmd: `${RO} -Q "SET NOCOUNT ON; DELETE FROM dbo.t"` },
+  { label: 'a session setting with no SELECT', cmd: `${RO} -Q "SET NOCOUNT ON"` },
+  { label: 'a session setting before a not-test read', cmd: `sqlcmd -S ${PROD} -Q "SET NOCOUNT ON; SELECT 1"` },
 ];
 
 test('db rail: a database marked read-only accepts only inline reads through the hook for Claude, Codex and Devin; verify never launches on it', (t) => {
@@ -340,6 +352,9 @@ test('db rail: a database marked read-only accepts only inline reads through the
       }
       const w = preShell(sb, d, `${RO} -Q "SELECT secret_col FROM dbo.t; DELETE FROM dbo.t"`, repo);
       if (!/is marked read-only: this statement could write \(DELETE\); stop and ask the user/.test(w.reason) || /secret_col/.test(w.reason)) misses.push(`${d}: reason ${w.reason.slice(0, 160)}`);
+      // A refused SET names SET and lists the session settings that are allowed, never the statement.
+      const st = preShell(sb, d, `${RO} -Q "SET IDENTITY_INSERT dbo.secret_tbl ON; SELECT 1"`, repo);
+      if (!st.denied || !/this statement could write \(SET\); stop and ask the user.*accepts only these session settings.*SET NOCOUNT.*SET TRANSACTION ISOLATION LEVEL/.test(st.reason) || /secret_tbl/.test(st.reason)) misses.push(`${d}: SET reason ${st.reason.slice(0, 200)}`);
       if (d === 'codex') {
         for (const [argv, want] of [[['sqlcmd', '-S', RO_SERVER, '-d', 'reports', '-Q', 'SELECT 1'], 0], [['sqlcmd', '-S', RO_SERVER, '-d', 'reports', '-Q', 'DELETE FROM t'], 2]] as Array<[string[], number]>) {
           const r = hook(sb, 'PreToolUse', { session_id: sid('argv'), cwd: repo, tool_name: 'local_shell', tool_input: { command: argv } }, d, { cwd: repo });

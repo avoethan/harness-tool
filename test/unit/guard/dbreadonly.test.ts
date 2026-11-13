@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
 import { baseInput, run, signedDb } from './helpers';
 import { classifyTarget, matchAllowlist } from '../../../src/guard/db';
-import { classifyReadOnlySql, READ_ONLY_FORBIDDEN } from '../../../src/guard/sqlreadonly';
+import { classifyReadOnlySql, READ_ONLY_FORBIDDEN, SESSION_SET_HINT } from '../../../src/guard/sqlreadonly';
 import type { DbTarget } from '../../../src/types';
 
 const RO_LIST: DbTarget[] = [
@@ -369,4 +369,189 @@ test('classifyReadOnlySql: unit rules', () => {
   for (const q of ['SELECT 1.5e3 AS a', 'SELECT 0x1F AS b', 'SELECT $5 AS m', 'SELECT .5 AS c', 'SELECT TOP 5 * FROM t', 'SELECT a$b FROM t']) {
     assert.equal(classifyReadOnlySql(q).ok, true, q);
   }
+});
+
+// ---------------------------------------------------------------------------
+// Session settings (SET NOCOUNT ON; SELECT ...)
+// ---------------------------------------------------------------------------
+
+/** Every allowed session setting, in the exact shapes the classifier accepts. */
+const SESSION_SETS: string[] = [
+  ...['NOCOUNT', 'ANSI_NULLS', 'ANSI_WARNINGS', 'ANSI_PADDING', 'ARITHABORT', 'QUOTED_IDENTIFIER', 'CONCAT_NULL_YIELDS_NULL', 'XACT_ABORT'].flatMap((o) => [`SET ${o} ON`, `SET ${o} OFF`]),
+  ...['mdy', 'dmy', 'ymd', 'ydm', 'myd', 'dym'].map((f) => `SET DATEFORMAT ${f}`),
+  'SET DATEFIRST 1',
+  'SET DATEFIRST 7',
+  'SET LANGUAGE us_english',
+  'SET LANGUAGE British',
+  'SET LOCK_TIMEOUT 5000',
+  'SET LOCK_TIMEOUT 0',
+  'SET ROWCOUNT 100',
+  'SET ROWCOUNT 0',
+  'SET TEXTSIZE 2147483647',
+  ...['READ UNCOMMITTED', 'READ COMMITTED', 'REPEATABLE READ', 'SNAPSHOT', 'SERIALIZABLE'].map((l) => `SET TRANSACTION ISOLATION LEVEL ${l}`),
+  ...['IO', 'TIME'].flatMap((o) => [`SET STATISTICS ${o} ON`, `SET STATISTICS ${o} OFF`]),
+  ...['LOW', 'NORMAL', 'HIGH'].map((p) => `SET DEADLOCK_PRIORITY ${p}`),
+];
+
+/** SET statements that stay denied, each followed by a harmless SELECT. */
+const SESSION_DENIED: string[] = [
+  // the design's list
+  'SET @v = 1',
+  'SET @v = (SELECT TOP 1 id FROM dbo.t)',
+  'SET IDENTITY_INSERT dbo.t ON',
+  'SET CONTEXT_INFO 0x01',
+  'SET SHOWPLAN_ALL ON',
+  'SET SHOWPLAN_TEXT ON',
+  'SET SHOWPLAN_XML ON',
+  'SET NOEXEC ON',
+  'SET PARSEONLY ON',
+  'SET FMTONLY ON',
+  'SET IMPLICIT_TRANSACTIONS ON',
+  // options that are not on the list
+  'SET ANSI_DEFAULTS ON',
+  'SET ANSI_NULL_DFLT_ON ON',
+  'SET NUMERIC_ROUNDABORT ON',
+  'SET CURSOR_CLOSE_ON_COMMIT ON',
+  'SET REMOTE_PROC_TRANSACTIONS ON',
+  'SET FORCEPLAN ON',
+  'SET QUERY_GOVERNOR_COST_LIMIT 0',
+  'SET STATISTICS XML ON',
+  'SET STATISTICS PROFILE ON',
+  'SET TRANSACTION ISOLATION LEVEL READ',
+  'SET TRANSACTION ISOLATION LEVEL READ WRITE',
+  'SET TRANSACTION ISOLATION LEVEL CHAOS',
+  'SET TRANSACTION READ ONLY',
+  'SET DEADLOCK_PRIORITY 10',
+  'SET DATEFORMAT xyz',
+  'SET',
+  'SET NOCOUNT',
+  // a variable, a literal, a quoted name, a sign or an expression is not a value
+  'SET NOCOUNT @x',
+  'SET ROWCOUNT @n',
+  'SET LOCK_TIMEOUT @t',
+  'SET DATEFIRST @d',
+  'SET DATEFORMAT @f',
+  'SET LANGUAGE @l',
+  'SET DEADLOCK_PRIORITY @p',
+  "SET LANGUAGE 'British'",
+  "SET LANGUAGE N'us_english'",
+  'SET LANGUAGE [British]',
+  "SET DATEFORMAT 'dmy'",
+  "SET NOCOUNT 'ON'",
+  'SET [NOCOUNT] ON',
+  'SET \\"NOCOUNT\\" ON',
+  'SET LOCK_TIMEOUT -2', // -1 (wait without a limit, the server's default) is allowed; any other negative number is not
+  'SET DEADLOCK_PRIORITY -5',
+  'SET ROWCOUNT 5+5',
+  'SET ROWCOUNT (5)',
+  'SET ROWCOUNT 0x10',
+  'SET ROWCOUNT 1e3',
+  'SET ROWCOUNT 1.5',
+  'SET ROWCOUNT 99999999999',
+  'SET TEXTSIZE #t',
+  // nothing may follow the value
+  'SET NOCOUNT ON OFF',
+  'SET NOCOUNT ON, ANSI_NULLS ON',
+  'SET ANSI_NULLS, QUOTED_IDENTIFIER ON',
+  'SET NOCOUNT ON DELETE FROM dbo.t',
+  'SET ROWCOUNT 5 UPDATE dbo.t SET a = 1',
+  'SET TRANSACTION ISOLATION LEVEL SNAPSHOT DELETE FROM dbo.t',
+  'SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED EXEC dbo.p',
+  'SET STATISTICS IO ON EXEC dbo.p',
+  'SET LANGUAGE us_english DROP TABLE dbo.t',
+  'SET NOCOUNT ON@x',
+  'SET NOCOUNT ON#',
+  'SET NOCOUNT ON.x',
+  'SET NOCOUNT ON:',
+];
+
+test('read-only session settings: each allowed SET passes as its own statement beside a SELECT', () => {
+  const wrong: string[] = [];
+  for (const set of SESSION_SETS) {
+    for (const sql of [`${set}; SELECT 1`, `SELECT 1; ${set}`, `${set.toLowerCase()};\nselect 1;`, `${set}\nGO\nSELECT 1`, `${set} -- quiet\n; WITH x AS (SELECT 1 a) SELECT a FROM x`]) {
+      const v = classifyReadOnlySql(sql);
+      if (!v.ok) wrong.push(`${sql} -> denied (${v.word})`);
+    }
+  }
+  assert.deepEqual(wrong, []);
+  // Through the guard, as the agent types it.
+  allowAll([
+    `${RO} -Q "SET NOCOUNT ON; SELECT TOP 5 * FROM dbo.t"`,
+    `${RO} -Q "set nocount on; select top 5 * from dbo.t"`,
+    `${RO} -Q "SET NOCOUNT ON;SET ANSI_NULLS ON;SET QUOTED_IDENTIFIER ON; SELECT 1"`,
+    `${RO} -Q "SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; SELECT id FROM dbo.t"`,
+    `${RO} -Q "SET NOCOUNT ON\nGO\nSELECT 1"`,
+    `${RO} -Q "SET LOCK_TIMEOUT 5000; SET ROWCOUNT 10; WITH x AS (SELECT 1 a) SELECT a FROM x"`,
+    `${RO} -Q "SET STATISTICS IO ON; SELECT * FROM reports.dbo.t; SET STATISTICS IO OFF"`,
+    `sqlcmd -S ro-wide -Q "SET DATEFORMAT ymd; SELECT 1"`,
+    `Invoke-Sqlcmd -ServerInstance ro-srv -Database reports -Query 'SET NOCOUNT ON; SELECT 1'`,
+    `bash -c "sqlcmd -S ro-srv -d reports -Q 'SET NOCOUNT ON; SELECT 1'"`,
+  ]);
+});
+
+test('read-only session settings: every other SET is denied, and the denial lists the allowed ones', () => {
+  const wrong: string[] = [];
+  for (const set of SESSION_DENIED) {
+    for (const sql of [`${set}; SELECT 1`, `SELECT 1; ${set}`, `${set}\nGO\nSELECT 1`]) {
+      const r = ro(`${RO} -Q "${sql}"`);
+      if (r.decision !== 'deny' || r.rail !== 'db') wrong.push(`${sql} -> ${r.decision} ${r.rail}`);
+      // The classifier itself refuses it (not the shell parsing around it).
+      if (classifyReadOnlySql(sql.replace(/\\"/g, '"')).ok) wrong.push(`${sql} -> the classifier allows it`);
+    }
+  }
+  assert.deepEqual(wrong, []);
+  // The plain SET shapes name SET and carry the allowed list; the statement text never appears.
+  for (const sql of ['SET IDENTITY_INSERT dbo.secret_tbl ON; SELECT 1', 'SET @v = 1; SELECT 1', 'SET CONTEXT_INFO 0x01; SELECT 1', 'SET SHOWPLAN_ALL ON; SELECT 1', 'SET NOEXEC ON; SELECT 1', 'SELECT 1; SET PARSEONLY ON', 'SET FMTONLY ON; SELECT 1', 'SET IMPLICIT_TRANSACTIONS ON; SELECT 1', 'SELECT 1 SET NOCOUNT ON']) {
+    const v = classifyReadOnlySql(sql);
+    assert.equal(v.ok, false, sql);
+    assert.equal(v.word, 'SET', sql);
+    assert.equal(v.hint, SESSION_SET_HINT, sql);
+  }
+  const r = ro(`${RO} -Q "SET IDENTITY_INSERT dbo.secret_tbl ON; SELECT 1"`);
+  assert.match(r.reason, /^ro-srv\/reports is marked read-only: this statement could write \(SET\); stop and ask the user to run it or approve it\. A read-only database accepts only these session settings, each as its own statement \(on its own line or ending with ";"\)/);
+  assert.doesNotMatch(r.reason, /secret_tbl|IDENTITY_INSERT/);
+  assert.doesNotMatch(r.reason, /[\r\n]/);
+  for (const name of ['NOCOUNT', 'ANSI_NULLS', 'ANSI_WARNINGS', 'ANSI_PADDING', 'ARITHABORT', 'QUOTED_IDENTIFIER', 'CONCAT_NULL_YIELDS_NULL', 'XACT_ABORT', 'DATEFORMAT', 'DATEFIRST', 'LANGUAGE', 'LOCK_TIMEOUT', 'ROWCOUNT', 'TEXTSIZE', 'TRANSACTION ISOLATION LEVEL', 'READ UNCOMMITTED', 'READ COMMITTED', 'REPEATABLE READ', 'SNAPSHOT', 'SERIALIZABLE', 'STATISTICS IO or TIME', 'DEADLOCK_PRIORITY LOW, NORMAL or HIGH']) {
+    assert.ok(SESSION_SET_HINT.includes(name), `the hint names ${name}`);
+  }
+  // A denial that is not about SET carries no hint.
+  assert.equal(classifyReadOnlySql('SELECT 1; DELETE FROM t').hint, undefined);
+});
+
+test('read-only session settings: a SELECT must remain, and a setting never hides a write', () => {
+  // Settings alone: nothing reads.
+  for (const sql of ['SET NOCOUNT ON', 'SET NOCOUNT ON;', 'SET NOCOUNT ON; SET ROWCOUNT 5', 'SET NOCOUNT ON\nGO\nSET ANSI_NULLS ON']) {
+    const v = classifyReadOnlySql(sql);
+    assert.equal(v.ok, false, sql);
+    assert.equal(v.word, 'SET with no SELECT', sql);
+    assert.equal(v.hint, SESSION_SET_HINT, sql);
+  }
+  denyAll([`${RO} -Q "SET NOCOUNT ON"`, `${RO} -Q "SET NOCOUNT ON; SET ROWCOUNT 5;"`], /SET with no SELECT/);
+  // The write after (or before) a setting is still read and named.
+  const cases: Array<[string, string]> = [
+    ['SET NOCOUNT ON; DELETE FROM dbo.t', 'DELETE'],
+    ['SET NOCOUNT ON; SELECT 1; DELETE FROM dbo.t', 'DELETE'],
+    ['SET NOCOUNT ON; UPDATE dbo.t SET a = 1', 'UPDATE'],
+    ['SET NOCOUNT ON; SELECT a INTO #t FROM dbo.t', 'INTO'],
+    ['SET NOCOUNT ON; SELECT 1; EXEC sp_who', 'EXEC'],
+    ['SET NOCOUNT ON; SELECT 1 SET @v = 2', 'SET'],
+    ['SET NOCOUNT ON; SELECT * FROM otherdb.dbo.t', 'a three-part name in another database (otherdb)'],
+    ['SET NOCOUNT ON; DECLARE @v int; SELECT @v', 'DECLARE'],
+    ['SET XACT_ABORT ON; BEGIN TRAN; SELECT 1', 'BEGIN'],
+    ['SET LANGUAGE DELETE; SELECT 1', 'DELETE'],
+    ['SET LANGUAGE sp_who; SELECT 1', 'sp_who'],
+    ['SET NOCOUNT ON\nGO 5\nSELECT 1', 'GO <count> (repeats a batch)'],
+    ['SET NOCOUNT ON; SELECT $(x)', '$( (a sqlcmd variable)'],
+    ['SET NOCOUNT ON\n:connect sql-prod\nSELECT 1', ':connect'],
+  ];
+  for (const [sql, word] of cases) {
+    const v = classifyReadOnlySql(sql);
+    assert.equal(v.ok, false, sql);
+    assert.equal(v.word, word, sql);
+  }
+  // A mixed test + read-only command and the not-test mark keep their rules with a setting in front.
+  assert.equal(ro('SQLCMDSERVER=sql-test sqlcmd -S ro-srv -d reports -Q "SET NOCOUNT ON; DELETE FROM t"').decision, 'deny');
+  assert.equal(ro('sqlcmd -S sql-prod -Q "SET NOCOUNT ON; SELECT 1"').decision, 'deny');
+  // Script files, pipes and variables stay denied whatever the SQL says.
+  denyAll([`echo "SET NOCOUNT ON; SELECT 1" | ${RO}`, `${RO} -i quiet.sql`, `${RO} -Q "SET NOCOUNT ON; $Q"`]);
 });

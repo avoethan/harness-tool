@@ -691,3 +691,80 @@ function extractCriteria(lines: string[], format: TicketFormat, mode: 'crit' | '
   flushScenario();
   return out;
 }
+
+// ---------------------------------------------------------------------------
+// Text that is not a ticket (a chore or a question typed into the chat)
+// ---------------------------------------------------------------------------
+
+/** A Jira-style issue key anywhere in the text (`SHOP-102`). Look-alikes (`UTF-8`) count too: when in doubt it is a ticket. */
+const ANY_KEY_RE = /\b[A-Z][A-Z0-9_]+-\d+\b/;
+/** Ticket structure: a heading, a section label, a code block or a user story. A structured text is never refused. */
+const TICKET_SHAPE_RE = /^\s*(#{1,6}\s|h[1-6]\.\s|(```|~~~)|\{(code|noformat)|\*{0,2}(title|summary|description|background|context|problem|steps to reproduce|expected|actual|scope|acceptance criteria|ac|definition of done)\b[^\n:]{0,30}:)|\bas an? [^,.\n]{2,60},? i (want|need|can|would like)\b/im;
+/** Words that say something is to be changed, or that the writer means a ticket. Any of them: never refused. */
+const CHANGE_RE = /\b(fix|implement|refactor|rewrit|renam|commit|merg|add|remov|replac|migrat|patch|automatic|schedul)[a-z]*\b|\b(dockerfile|docker|pipeline|workflow|stage|job|hook|webhook|makefile|startup|production|endpoint|bug|feature|ticket|story|pull request|whenever|every time|each time|nightly|cron)s?\b/i;
+const CI_RE = /\bCI\b/;
+/**
+ * Words that report a problem in the request's own first clause ("npm install fails on Windows ...", "the install
+ * step times out ..."): the text is about something broken, not a request to run the install.
+ */
+const REPORTS_PROBLEM_RE = /\b(fail(?:s|ed|ing|ure)?|crash(?:es|ed|ing)?|broken|breaks?|errors?|times? out|timed out|timeouts?|hangs?|stuck|slow|takes|wrong|cannot|can't|doesn't|does not|not work(?:ing)?)\b/i;
+/** A sentence that asks for an answer, not for a change ("List every line ...", "Tell me which ...", "Paste the output."). */
+const ANSWER_ME_RE = /^(?:please\s+)?(?:list|tell|show me|paste|quote|print|report|say|answer|reply|give me|name|describe|explain|summari[sz]e)\b/i;
+/** A polite or greeting lead before the request itself. */
+const LEAD_RE = /^(?:(?:hi|hey|hello)\b[,!. ]*|(?:please|pls|kindly)\b[, ]*|(?:can|could|would|will) you\b[, ]*|i (?:need|want|would like) you to\b[, ]*|i'd like you to\b[, ]*)+/i;
+const QUESTION_RE = /^(what|why|how|when|where|which|who|whose)\b[^.\n]*\?/i;
+const INSTALL_RE = new RegExp(
+  [
+    // dependencies, in general (never one named package: "install prettier" is a change)
+    '^install(?:ing)?\\s+(?:(?:all|the|any|missing|every|project|repo|repository|required|necessary|its|their|our|your|npm|node|js)\\s+)*(?:dependencies|deps|packages|node_modules|node modules|modules|requirements)\\b',
+    // the environment, the machine, the harness
+    '^(?:set\\s?up|install|bootstrap|prepare)\\s+(?:(?:the|my|this|a|our|your)\\s+)?(?:(?:local|dev|development|work)\\s+)*(?:environment|env|workspace|machine|laptop|harness|toolchain|tooling)\\b',
+    // a package manager's install, typed as the command
+    '^(?:npm|pnpm|yarn|bun)(?:\\.cmd)?\\s+(?:ci|install|i)\\b',
+  ].join('|'),
+  'i',
+);
+const SELFCHECK_RE = /^(?:(?:run|do|execute)\s+)?(?:the\s+)?(?:harness\s+)?self-?check\b/i;
+const RUN_RE = /^(?:run|execute|re-?run)\s+(?:`[^`\n]+`|(?:harness|npm|pnpm|yarn|npx|bun|node|git|docker|make|dotnet|python3?|pip3?|sqlcmd)(?:\.cmd)?\s)/i;
+/** Longer than this is more than a chore or a question typed into the chat. */
+const NOT_A_TICKET_MAX_CHARS = 1500;
+
+/**
+ * Why a text given to `harness intake --from` is not a ticket, else undefined.
+ * Refused only when all of this holds, so a real ticket never is:
+ *  - no Jira-style key anywhere in it;
+ *  - no acceptance-criteria list (a criteria section, `AC1:` labels,
+ *    checkboxes, Given/When/Then);
+ *  - no ticket structure (a heading, a `Description:` label, a code block, a
+ *    user story) and at most 1500 characters;
+ *  - no word that says something is to be changed or is to happen on its
+ *    own (fix, add, implement, remove, ..., a bug, a feature, an endpoint,
+ *    CI, a pipeline, a hook, automatically, nightly);
+ *  - its first line clearly reads as a chore or a question: install the
+ *    dependencies or set up the environment, run a named command, a
+ *    self-check step, or "what/why/how/when/where/which/who ...?" (a
+ *    question that goes on to say what must or should happen is a report of
+ *    something to change, and is not refused).
+ * The reason is a fixed phrase (never the text). `--as-ticket` skips this test.
+ */
+export function notATicket(text: string): string | undefined {
+  const clean = stripHiddenUnicode(text).replace(/\r\n?/g, '\n').trim();
+  if (!clean || clean.length > NOT_A_TICKET_MAX_CHARS) return undefined;
+  if (ANY_KEY_RE.test(clean) || TICKET_SHAPE_RE.test(clean) || CHANGE_RE.test(clean) || CI_RE.test(clean)) return undefined;
+  const t = parseTicket(clean);
+  if (t.criteria.length && !t.inferred) return undefined;
+  const first = (clean.split('\n').find((l) => l.trim()) ?? '').trim().replace(/^(?:[-*•>]|\d+[.)])\s+/, '').replace(LEAD_RE, '');
+  if (SELFCHECK_RE.test(first)) return 'it reads as a self-check step';
+  // an install or a set-up is a chore when the request itself asks for it; a first clause that reports a problem
+  // ("npm install fails on Windows ...", "the install step times out; cache ...") describes something to fix
+  if (INSTALL_RE.test(first) && !REPORTS_PROBLEM_RE.test(first.split(/[.;!?]\s/)[0])) return 'it asks to install or set up something';
+  if (RUN_RE.test(first)) return 'it asks to run a command';
+  // A question is refused when it is the whole text, or when all that follows asks for an answer ("... ? List every
+  // line that starts with MARKER-."). One that goes on to say what is wrong or what to build ("... ? Show the text
+  // 'No orders yet'.", "... ? Currently the server crashes.") is a ticket.
+  if (QUESTION_RE.test(first) && !MODAL.test(clean)) {
+    const rest = clean.slice(clean.indexOf('?') + 1).split(/(?<=[.!?])\s+|\n+/).map((x) => x.trim()).filter(Boolean);
+    if (rest.every((x) => ANSWER_ME_RE.test(x) || /\?$/.test(x))) return 'it reads as a question';
+  }
+  return undefined;
+}

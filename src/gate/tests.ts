@@ -26,7 +26,8 @@ import { EMPTY_TREE, isTestFile } from './context';
 import { withBaseCheckout } from './checkout';
 import { redactText } from '../lib/redact';
 import { loadBrief, saveBrief } from '../intake/brief';
-import { failureLines, runScript, scriptCommand, type Runner, type ScriptCommand } from './scripts';
+import { failureLines, readPackageJson, runScript, scriptCommand, type Runner, type ScriptCommand, type ScriptLookup } from './scripts';
+import { detectTestRunner } from '../lib/testrunner';
 import { capReasons, fail, pass, skip, type FailureIdentity, type StepDef, type StepOutcome } from './steps';
 import { inCheckout, normaliseTestName, outputIdentity, rootsFor } from './baseline';
 import { gateCriteria } from './gatecheck';
@@ -216,6 +217,95 @@ function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+/**
+ * The runner to filter and report with: the one the script's own command line shows, else the one the
+ * package's files declare at the base commit (a config file, a package.json block, the only runner among
+ * its dependencies; src/lib/testrunner.ts). A script that hides its runner (`node scripts/test.js`,
+ * `npm run lint && mocha`) no longer stops a test from being selected by name.
+ */
+export function effectiveRunner(ctx: Pick<GateContext, 'root' | 'baseText' | 'baseEntries'>, cmd: ScriptCommand): { runner: Runner; note: string; inferred?: boolean } {
+  if (cmd.runner !== 'unknown') return { runner: cmd.runner, note: '' };
+  const pkgRel = path.relative(ctx.root, cmd.cwd).split(path.sep).join('/');
+  const pkg = readPackageJson(ctx.baseText(pkgRel ? `${pkgRel}/package.json` : 'package.json'));
+  // a script that only hands over to the packages of a workspace runs no tests itself: nothing to infer for it
+  const body = typeof pkg?.scripts?.test === 'string' ? pkg.scripts.test : '';
+  if (FAN_OUT.test(body)) return { runner: 'unknown', note: ' (the test script only runs the packages of the workspace)' };
+  const d = detectTestRunner(pkg, (rel) => ctx.baseEntries.has(pkgRel ? `${pkgRel}/${rel}` : rel));
+  if (d.runner === 'unknown' || d.notLast) return { runner: 'unknown', note: d.notLast ? ` (${d.runner} is not the last command of the test script, so a name filter cannot be passed to it)` : '' };
+  return { runner: d.runner, note: ` (runner ${d.runner}, read from ${d.why})`, inferred: true };
+}
+
+/** A test script that hands over to the packages of a workspace (`npm run test --workspaces`, `pnpm -r test`, `lerna run test`, `turbo run test`, `nx run-many`). */
+const FAN_OUT = /\b(?:npm|yarn|pnpm|bun)\b[^&|;]*\s(?:--workspaces?\b|-ws\b|-w\s|--recursive\b|-r\b|--filter\b)|\b(?:lerna|turbo|nx)\s+(?:run|run-many|affected|test)\b|\byarn\s+workspaces\b/;
+
+/**
+ * An inferred runner is a guess that the script passes the name filter on. The run proves or disproves it:
+ * the runner's own report comes back (`counts.known`) only when the filter and the reporter arguments reached
+ * it. Without that report the whole suite may have run, and a result for one criterion cannot be read from it.
+ */
+export function blindRun(eff: { inferred?: boolean; runner: Runner }, counts: TestCounts): string | null {
+  return eff.inferred && !counts.known ? `the test script did not pass the test name on to ${eff.runner} (its output is not ${eff.runner}'s report), so one criterion's test cannot be run on its own; make the script forward its arguments, or name the runner in the script` : null;
+}
+
+/**
+ * The test script an acceptance test runs with: the repository's own, when it can select a test by name;
+ * else the `test` script of the workspace package that holds the test file (a monorepo whose root script
+ * only fans out, or has none).
+ */
+export function testScriptFor(ctx: Pick<GateContext, 'root' | 'baseText' | 'nowText' | 'pm' | 'baseEntries'>, files: string[] | (() => string[])): ScriptLookup {
+  const root = scriptCommand(ctx, 'test');
+  // the repository's own script when its command line names the runner; a runner only inferred for it comes after
+  // the test file's own package
+  if (root.ok && nameFilterArgs(root.cmd.runner, 'x')) return root;
+  // the files are looked up only now: finding the test files of a criterion reads every test file of the repository
+  for (const f of typeof files === 'function' ? files() : files) {
+    let dir = path.posix.dirname(f.replace(/\\/g, '/'));
+    while (dir && dir !== '.' && dir !== '/') {
+      if (ctx.baseEntries.has(`${dir}/package.json`)) {
+        const s = scriptCommand(ctx, 'test', dir);
+        if (s.ok && nameFilterArgs(effectiveRunner(ctx, s.cmd).runner, 'x')) return s;
+      }
+      dir = path.posix.dirname(dir);
+    }
+  }
+  return root;
+}
+
+
+/** A test name as a pattern the runners read as a regular expression. */
+export function namePattern(name: string): string {
+  return escapeRe(name);
+}
+
+/**
+ * The gate's part of a linked existing test (`check.existingTest`): the file was in the base commit, is
+ * unchanged since, still holds the named test, and that test passes now.
+ */
+function existingTestOutcome(ctx: GateContext, c: Criterion): StepOutcome {
+  const t = c.check!.existingTest!;
+  const short = ctx.base === EMPTY_TREE ? 'the empty tree' : ctx.base.slice(0, 10);
+  const problems: string[] = [];
+  if (!ctx.baseEntries.has(t.file)) problems.push(`${c.id}: ${t.file} is not in the base commit ${short}; an existing test is one that was in the repository before this change (write a test named "${testNamePattern(c.id)} ..." instead, or clear the link: harness correct ${c.id} --clear)`);
+  if (!ctx.entries.has(t.file)) problems.push(`${c.id}: ${t.file} is no longer in the repository`);
+  if (ctx.diff.some((d) => d.path === t.file)) problems.push(`${c.id}: ${t.file} changed since the base commit ${short}; a linked existing test must stay as it was (undo the change to it, or write a new test named "${testNamePattern(c.id)} ..." and clear the link: harness correct ${c.id} --clear)`);
+  if (t.name && !(ctx.nowText(t.file) ?? '').includes(t.name)) problems.push(`${c.id}: ${t.file} has no test named "${t.name}"`);
+  if (problems.length) return fail(capReasons(problems, 12));
+  const s = testScriptFor(ctx, [t.file]);
+  if (!s.ok) return fail([`${c.id}: ${s.reason}`]);
+  const eff = effectiveRunner(ctx, s.cmd);
+  const filter = t.name ? nameFilterArgs(eff.runner, namePattern(t.name)) : [];
+  if (!filter) return fail([`${c.id}: the test runner of \`${s.cmd.display}\` cannot select a test by name${eff.note}, so the linked test cannot run on its own`]);
+  const r = runTests(s.cmd, [...reporterArgs(eff.runner), ...filter], ctx.timeout('acceptance'));
+  const counts = parseCounts(eff.runner, r.stdout);
+  const blind = blindRun(eff, counts);
+  if (blind) return fail([`${c.id}: ${blind}`]);
+  if (counts.known && counts.passed + counts.failed === 0) return fail([`${c.id}: no test named "${t.name ?? t.file}" ran`]);
+  if (r.code !== 0 || counts.failed > 0) {
+    return fail(capReasons([`${c.id}: the linked existing test fails${counts.known ? ` (${counts.failed} failed)` : ` (exit ${r.timedOut ? 'timeout' : r.code})`}`, ...(counts.failures.length ? counts.failures.map((f) => `failing: ${redactText(f).slice(0, 200)}`) : failureLines(r, 8))], 12));
+  }
+  return pass(`${t.file}: ${counts.known ? `${counts.passed} test(s)` : 'the test'}${t.name ? ` named "${t.name}"` : ''} passed; unchanged since ${short} (${c.check?.greenAtBaseReason ?? 'an existing test already proves it'})${eff.note}`);
+}
+
 /** The test files in the working tree whose text names a test `<id>: ...`. */
 function testFilesNaming(ctx: Pick<GateContext, 'entries' | 'nowText'>, id: string): string[] {
   const re = new RegExp(`(?<![A-Za-z0-9])${escapeRe(testNamePattern(id))}`);
@@ -279,6 +369,7 @@ export function testNamePattern(id: string): string {
 }
 
 export function acceptanceOutcome(ctx: GateContext, c: Criterion): StepOutcome {
+  if (c.check?.existingTest) return existingTestOutcome(ctx, c);
   const proof = c.check?.redProof;
   const short = ctx.base === EMPTY_TREE ? 'the empty tree' : ctx.base.slice(0, 10);
   const problems: string[] = [];
@@ -291,12 +382,15 @@ export function acceptanceOutcome(ctx: GateContext, c: Criterion): StepOutcome {
   else if (proof.result === 'green') problems.push(`${c.id} passed at the base commit, so it does not show the change works; make the test fail without the change, then run \`harness gate prove-red\``);
   else if (proof.result === 'missing') problems.push(`${c.id}: no test named "${testNamePattern(c.id)} ..." was found when proving red; name the test with the criterion id`);
   else if (proof.result !== 'red') problems.push(`${c.id}: proving red did not complete (${proof.result}); run \`harness gate prove-red\` again`);
-  const s = scriptCommand(ctx, 'test');
+  const s = testScriptFor(ctx, () => testFilesNaming(ctx, c.id));
   if (!s.ok) return fail([...problems, `${c.id}: ${s.reason}`]);
-  const filter = nameFilterArgs(s.cmd.runner, testNamePattern(c.id));
-  if (!filter) return fail([...problems, `${c.id}: the test runner of \`${s.cmd.display}\` cannot select a test by name, so the acceptance check cannot run on its own`]);
-  const r = runTests(s.cmd, [...reporterArgs(s.cmd.runner), ...filter], ctx.timeout('acceptance'));
-  const counts = parseCounts(s.cmd.runner, r.stdout);
+  const eff = effectiveRunner(ctx, s.cmd);
+  const filter = nameFilterArgs(eff.runner, testNamePattern(c.id));
+  if (!filter) return fail([...problems, `${c.id}: the test runner of \`${s.cmd.display}\` cannot select a test by name${eff.note}, so the acceptance check cannot run on its own`]);
+  const r = runTests(s.cmd, [...reporterArgs(eff.runner), ...filter], ctx.timeout('acceptance'));
+  const counts = parseCounts(eff.runner, r.stdout);
+  const blind = blindRun(eff, counts);
+  if (blind) return fail([...problems, `${c.id}: ${blind}`]);
   if (counts.known && counts.passed + counts.failed === 0) problems.push(`${c.id}: no test named "${testNamePattern(c.id)} ..." ran`);
   else if (r.code !== 0 || counts.failed > 0) {
     problems.push(`${c.id}: the acceptance test fails${counts.known ? ` (${counts.failed} failed)` : ` (exit ${r.timedOut ? 'timeout' : r.code})`}`);
@@ -332,12 +426,15 @@ export function liveOptionalTestOutcome(ctx: GateContext, c: Criterion): StepOut
   const want = `a unit test named "${testNamePattern(c.id)}" that names the route "${route}"`;
   const files = routeTestFiles(ctx, c);
   if (!files.length) return fail([`${c.id}: no test file has ${want}.`]);
-  const s = scriptCommand(ctx, 'test');
+  const s = testScriptFor(ctx, files);
   if (!s.ok) return fail([`${c.id}: ${s.reason}`]);
-  const filter = nameFilterArgs(s.cmd.runner, testNamePattern(c.id));
-  if (!filter) return fail([`${c.id}: the test runner of \`${s.cmd.display}\` cannot select a test by name, so the unit path cannot run on its own`]);
-  const r = runTests(s.cmd, [...reporterArgs(s.cmd.runner), ...filter], ctx.timeout('acceptance'));
-  const counts = parseCounts(s.cmd.runner, r.stdout);
+  const eff = effectiveRunner(ctx, s.cmd);
+  const filter = nameFilterArgs(eff.runner, testNamePattern(c.id));
+  if (!filter) return fail([`${c.id}: the test runner of \`${s.cmd.display}\` cannot select a test by name${eff.note}, so the unit path cannot run on its own`]);
+  const r = runTests(s.cmd, [...reporterArgs(eff.runner), ...filter], ctx.timeout('acceptance'));
+  const counts = parseCounts(eff.runner, r.stdout);
+  const blind = blindRun(eff, counts);
+  if (blind) return fail([`${c.id}: ${blind}`]);
   if (counts.known && counts.passed + counts.failed === 0) return fail([`${c.id}: no test named "${testNamePattern(c.id)} ..." ran`]);
   if (r.code !== 0 || counts.failed > 0) {
     return fail(capReasons([`${c.id}: the acceptance test fails${counts.known ? ` (${counts.failed} failed)` : ` (exit ${r.timedOut ? 'timeout' : r.code})`}`, ...(counts.failures.length ? counts.failures.map((f) => `failing: ${redactText(f).slice(0, 200)}`) : failureLines(r, 8))], 12));
@@ -409,35 +506,45 @@ export function proveRed(ctx: GateContext): { results: RedResult[]; error?: stri
     };
   }
   if (ctx.base === EMPTY_TREE) return { results: [], gate, error: 'the base is the empty tree (no commits yet); there is nothing to prove red against' };
-  const s = scriptCommand(ctx, 'test');
-  if (!s.ok) return { results: [], gate, error: s.reason };
+  const rootScript = scriptCommand(ctx, 'test');
   const testFiles = ctx.diff.filter((d) => d.status !== 'D' && isTestFile(d.path)).map((d) => d.path);
+  // every criterion needs a script to run with: the repository's, or its test file's own package's
+  const scriptOf = (c: Criterion): ScriptLookup => testScriptFor(ctx, c.check?.existingTest ? [c.check.existingTest.file] : () => testFiles.filter((f) => new RegExp(`(?<![A-Za-z0-9])${escapeRe(testNamePattern(c.id))}`).test(ctx.nowText(f) ?? '')));
+  if (!rootScript.ok && !crits.some((c) => scriptOf(c).ok)) return { results: [], gate, error: rootScript.reason };
   const overlay = new Map<string, string>();
   for (const f of testFiles) {
     const text = ctx.nowText(f);
     if (text !== null) overlay.set(f, text);
   }
   const at = new Date().toISOString();
-  const pkgRel = path.relative(ctx.root, s.cmd.cwd);
   const co = withBaseCheckout(ctx.root, ctx.base, overlay, (wt) => {
     const out: RedResult[] = [];
     for (const c of crits) {
-      const pattern = testNamePattern(c.id);
-      const mentions = testFiles.filter((f) => new RegExp(`(?<![A-Za-z0-9])${escapeRe(pattern)}`).test(ctx.nowText(f) ?? ''));
-      const filter = nameFilterArgs(s.cmd.runner, pattern);
+      // a linked existing test runs by its own name; it is in the base commit already, so nothing is copied in for it
+      const linked = c.check?.existingTest;
+      const pattern = linked?.name ? namePattern(linked.name) : testNamePattern(c.id);
+      const mentions = linked ? (ctx.baseEntries.has(linked.file) ? [linked.file] : []) : testFiles.filter((f) => new RegExp(`(?<![A-Za-z0-9])${escapeRe(pattern)}`).test(ctx.nowText(f) ?? ''));
+      const sc = scriptOf(c);
+      const eff: ReturnType<typeof effectiveRunner> = sc.ok ? effectiveRunner(ctx, sc.cmd) : { runner: 'unknown', note: '' };
+      const filter = sc.ok ? nameFilterArgs(eff.runner, pattern) : null;
       let proof: RedProof;
       let detail: string;
       if (!mentions.length) {
         proof = { baseSha: ctx.base, at, result: 'missing', files: [], exitCode: null };
-        detail = `no changed test file names a test "${pattern} ..."`;
+        detail = linked ? `${linked.file} is not in the base commit, so it is not an existing test` : `no changed test file names a test "${pattern} ..."`;
+      } else if (!sc.ok) {
+        proof = { baseSha: ctx.base, at, result: 'error', files: mentions, exitCode: null };
+        detail = sc.reason;
       } else if (!filter) {
         proof = { baseSha: ctx.base, at, result: 'error', files: mentions, exitCode: null };
-        detail = 'the test runner cannot select a test by name';
+        detail = `the test runner cannot select a test by name${eff.note}`;
       } else {
-        const r = runTests(s.cmd, [...reporterArgs(s.cmd.runner), ...filter], ctx.timeout('acceptance'), { cwd: path.join(wt, pkgRel) });
-        const counts = parseCounts(s.cmd.runner, r.stdout);
+        const pkgRel = path.relative(ctx.root, sc.cmd.cwd);
+        const r = runTests(sc.cmd, [...reporterArgs(eff.runner), ...filter], ctx.timeout('acceptance'), { cwd: path.join(wt, pkgRel) });
+        const counts = parseCounts(eff.runner, r.stdout);
+        const blind = blindRun(eff, counts);
         let result: RedProof['result'];
-        if (r.timedOut || r.code === null || r.code < 0) result = 'error';
+        if (blind || r.timedOut || r.code === null || r.code < 0) result = 'error';
         else if (r.code !== 0 && (!counts.known || counts.failed > 0 || counts.suitesFailed > 0)) result = 'red';
         else if (r.code === 0 && counts.known && counts.passed === 0) result = 'missing';
         else if (r.code === 0) result = 'green';
@@ -454,7 +561,7 @@ export function proveRed(ctx: GateContext): { results: RedResult[]; error?: stri
               ? `passes at the base commit (${counts.passed} passed): not red, so it does not prove the change`
               : result === 'missing'
                 ? 'no test with that name ran at the base commit'
-                : `could not run (${r.timedOut ? 'timeout' : `exit ${r.code}`})`;
+                : (blind ?? `could not run (${r.timedOut ? 'timeout' : `exit ${r.code}`})`);
       }
       out.push({ criterion: c.id, proof, detail, ...(c.check?.greenAtBase ? { greenAtBase: true } : {}) });
     }

@@ -7,8 +7,11 @@
  * fetch    read-only: GET https://api.github.com/repos/{owner}/{repo}/pulls/comments,
  *          following the Link header (api.github.com only). The token comes from
  *          GITHUB_TOKEN / GH_TOKEN or `gh auth token` (argv array, timeout); it is
- *          never stored, printed or logged. On no token, 401, 403 or 404 it prints
- *          the pasted-comments fallback and exits 0.
+ *          never printed or logged. On no token, 401, 403 or 404 it prints
+ *          the pasted-comments fallback and exits 0. With `github.baseUrl` set
+ *          (machine config) it reads that GitHub Enterprise Server instead
+ *          (`<baseUrl>/api/v3`), with the token `harness github token set` keeps;
+ *          both go through the one client and token resolver in src/github.
  * import   the fallback: comments pasted into a text file, one per paragraph.
  *
  * Both write ~/.harness/reviews/<repoId>.json, the file discovery reads:
@@ -20,14 +23,14 @@
  * `harness pr open` are the harness's other network use.
  */
 import * as fs from 'node:fs';
-import * as https from 'node:https';
-import { CERT_HELP, isCertChainError, trustedCa } from '../lib/tlsca';
+import { CERT_HELP } from '../lib/tlsca';
 import * as path from 'node:path';
 import type { CommandMeta } from '../cli';
 import { flagBool, flagStr, parseArgv } from '../lib/argv';
 import { loadConfig, repoIdFor } from '../lib/config';
-import { run } from '../lib/exec';
 import { readJsonOr, writeJson } from '../lib/fsx';
+import { configuredGithubHost, GITHUB_COM, githubGetPaged, githubNextLink, type GithubHost } from '../github/api';
+import { resolveGithubToken } from '../github/token';
 import { nearestRepoRoot, rawGit } from '../lib/git';
 import { sha256 } from '../lib/hash';
 import { instrument } from '../lib/log';
@@ -43,123 +46,13 @@ export const meta: CommandMeta = {
 };
 
 // ---------------------------------------------------------------------------
-// HTTP (injectable for tests; never used by the test suite against the network)
+// HTTP and the token: both live elsewhere now and are re-exported for their callers
 // ---------------------------------------------------------------------------
 
-export interface HttpResponse {
-  status: number;
-  headers: Record<string, string>;
-  body: string;
-}
-export type HttpGet = (url: string, headers: Record<string, string>, timeoutMs: number) => Promise<HttpResponse>;
-
-const MAX_BODY = 20 * 1024 * 1024;
-
-export const defaultHttpGet: HttpGet = (url, headers, timeoutMs) =>
-  new Promise((resolve, reject) => {
-    const req = https.request(url, { method: 'GET', headers, timeout: timeoutMs, ca: trustedCa() }, (res) => {
-      let body = '';
-      res.setEncoding('utf8');
-      res.on('data', (c: string) => {
-        if (body.length < MAX_BODY) body += c;
-      });
-      res.on('end', () => {
-        const h: Record<string, string> = {};
-        for (const [k, v] of Object.entries(res.headers)) if (typeof v === 'string') h[k.toLowerCase()] = v;
-        resolve({ status: res.statusCode ?? 0, headers: h, body });
-      });
-    });
-    req.on('timeout', () => req.destroy(new Error('timed out')));
-    req.on('error', reject);
-    req.end();
-  });
-
-let httpGet: HttpGet = defaultHttpGet;
-/** Tests replace the HTTP layer; returns the previous one. */
-export function setHttpGet(fn: HttpGet): HttpGet {
-  const prev = httpGet;
-  httpGet = fn;
-  return prev;
-}
-
-/** One GET through the current HTTP layer (so other read-only fetchers share the test mock). */
-export function httpGetOnce(url: string, headers: Record<string, string>, timeoutMs: number): Promise<HttpResponse> {
-  return httpGet(url, headers, timeoutMs);
-}
-
-export type HttpPost = (url: string, headers: Record<string, string>, body: string, timeoutMs: number) => Promise<HttpResponse>;
-
-/** One JSON POST or PUT (used only by the Jira writes, which the user runs; never by the test suite against the network). */
-const jsonSender = (method: 'POST' | 'PUT'): HttpPost => (url, headers, body, timeoutMs) =>
-  new Promise((resolve, reject) => {
-    const h = { ...headers, 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(body)) };
-    const req = https.request(url, { method, headers: h, timeout: timeoutMs, ca: trustedCa() }, (res) => {
-      let text = '';
-      res.setEncoding('utf8');
-      res.on('data', (c: string) => {
-        if (text.length < MAX_BODY) text += c;
-      });
-      res.on('end', () => {
-        const out: Record<string, string> = {};
-        for (const [k, v] of Object.entries(res.headers)) if (typeof v === 'string') out[k.toLowerCase()] = v;
-        resolve({ status: res.statusCode ?? 0, headers: out, body: text });
-      });
-    });
-    req.on('timeout', () => req.destroy(new Error('timed out')));
-    req.on('error', reject);
-    req.write(body);
-    req.end();
-  });
-
-export const defaultHttpPost: HttpPost = jsonSender('POST');
-export const defaultHttpPut: HttpPost = jsonSender('PUT');
-
-let httpPost: HttpPost = defaultHttpPost;
-let httpPut: HttpPost = defaultHttpPut;
-/** Tests replace the HTTP PUT layer; returns the previous one. */
-export function setHttpPut(fn: HttpPost): HttpPost {
-  const prev = httpPut;
-  httpPut = fn;
-  return prev;
-}
-/** One PUT through the current HTTP layer. */
-export function httpPutOnce(url: string, headers: Record<string, string>, body: string, timeoutMs: number): Promise<HttpResponse> {
-  return httpPut(url, headers, body, timeoutMs);
-}
-/** Tests replace the HTTP POST layer; returns the previous one. */
-export function setHttpPost(fn: HttpPost): HttpPost {
-  const prev = httpPost;
-  httpPost = fn;
-  return prev;
-}
-
-/** One POST through the current HTTP layer. */
-export function httpPostOnce(url: string, headers: Record<string, string>, body: string, timeoutMs: number): Promise<HttpResponse> {
-  return httpPost(url, headers, body, timeoutMs);
-}
-
-// ---------------------------------------------------------------------------
-// token (never stored, printed or logged)
-// ---------------------------------------------------------------------------
-
-export type TokenRunner = () => { code: number | null; stdout: string };
-const ghAuthToken: TokenRunner = () => {
-  const r = run('gh', ['auth', 'token'], { timeoutMs: 10000 });
-  return { code: r.code, stdout: r.stdout };
-};
-
-export function resolveToken(env: NodeJS.ProcessEnv = process.env, gh: TokenRunner = ghAuthToken): { token: string; source: 'env' | 'gh' } | null {
-  const fromEnv = (env.GITHUB_TOKEN || env.GH_TOKEN || '').trim();
-  if (fromEnv) return { token: fromEnv, source: 'env' };
-  try {
-    const r = gh();
-    const t = r.code === 0 ? r.stdout.trim() : '';
-    if (t && !/\s/.test(t)) return { token: t, source: 'gh' };
-  } catch {
-    /* gh absent */
-  }
-  return null;
-}
+/** The HTTPS layer and its test seams (src/lib/http.ts). */
+export { defaultHttpGet, defaultHttpPost, defaultHttpPut, httpGetOnce, httpPostOnce, httpPutOnce, setHttpGet, setHttpPost, setHttpPut, type HttpGet, type HttpPost, type HttpResponse } from '../lib/http';
+/** The github.com token of before the token store; every caller now goes through `resolveGithubToken` (src/github/token.ts). */
+export { resolveToken, type TokenRunner } from '../github/token';
 
 // ---------------------------------------------------------------------------
 // fetch
@@ -178,49 +71,24 @@ export interface RawComment {
 
 export type FetchResult = { ok: true; comments: RawComment[]; pages: number } | { ok: false; status: number; message: string };
 
-const API_HOST = 'api.github.com';
-
+/** The `rel="next"` address of a `Link` header on api.github.com (the configured host: `githubNextLink`). */
 export function nextLink(link: string | undefined): string | null {
-  if (!link) return null;
-  for (const part of link.split(',')) {
-    const m = /<([^>]+)>\s*;\s*rel="?next"?/.exec(part.trim());
-    if (m) {
-      try {
-        const u = new URL(m[1]);
-        return u.protocol === 'https:' && u.hostname === API_HOST ? u.toString() : null;
-      } catch {
-        return null;
-      }
-    }
-  }
-  return null;
+  return githubNextLink(link, GITHUB_COM);
 }
 
-export async function fetchReviewComments(repo: string, token: string, maxPages = 10, timeoutMs = 30000): Promise<FetchResult> {
-  let url: string | null = `https://${API_HOST}/repos/${repo}/pulls/comments?per_page=100&sort=created&direction=desc`;
-  const comments: RawComment[] = [];
-  let pages = 0;
-  const headers = { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`, 'User-Agent': 'harness-reviews', 'X-GitHub-Api-Version': '2022-11-28' };
-  while (url && pages < maxPages) {
-    let res: HttpResponse;
-    try {
-      res = await httpGet(url, headers, timeoutMs);
-    } catch (e) {
-      return { ok: false, status: 0, message: `network error: ${redactText((e as Error).message)}${isCertChainError(e) ? `. ${CERT_HELP}` : ''}` };
-    }
-    pages++;
-    if (res.status !== 200) return { ok: false, status: res.status, message: `GitHub answered ${res.status}` };
-    let list: unknown;
-    try {
-      list = JSON.parse(res.body);
-    } catch {
-      return { ok: false, status: res.status, message: 'GitHub answered with something that is not JSON' };
-    }
-    if (!Array.isArray(list)) return { ok: false, status: res.status, message: 'unexpected answer shape' };
-    comments.push(...(list as RawComment[]));
-    url = nextLink(res.headers.link);
-  }
-  return { ok: true, comments, pages };
+/**
+ * The inline review comments of a repository, newest first, through the
+ * shared client (src/github/api.ts): github.com unless `host` names the
+ * configured GitHub Enterprise Server.
+ */
+export async function fetchReviewComments(repo: string, token: string, maxPages = 10, timeoutMs = 30000, host: GithubHost = GITHUB_COM): Promise<FetchResult> {
+  const r = await githubGetPaged(host, token, `/repos/${repo}/pulls/comments?per_page=100&sort=created&direction=desc`, 'the review comments', { maxPages, timeoutMs, agent: 'harness-reviews' });
+  if (r.ok) return { ok: true, comments: r.items as RawComment[], pages: r.pages };
+  if (r.kind === 'network') return { ok: false, status: 0, message: `network error: ${r.detail ?? ''}${r.cert ? `. ${CERT_HELP}` : ''}` };
+  if (r.kind === 'json') return { ok: false, status: r.status, message: 'GitHub answered with something that is not JSON' };
+  if (r.kind === 'shape') return { ok: false, status: r.status, message: 'unexpected answer shape' };
+  if (r.kind === 'refused') return { ok: false, status: 0, message: r.message };
+  return { ok: false, status: r.status, message: `GitHub answered ${r.status}` };
 }
 
 // ---------------------------------------------------------------------------
@@ -250,6 +118,8 @@ export interface ReviewCluster {
 export interface ReviewFile {
   version: 1;
   repo: string;
+  /** The GitHub host the comments were read from, when it is not github.com (`GithubHost.host`). */
+  host?: string;
   source: 'github-api' | 'pasted';
   fetchedAt: string;
   notes: string[];
@@ -311,10 +181,15 @@ export function reviewsFile(repoId: string): string {
   return path.join(harnessHome(), 'reviews', `${repoId}.json`);
 }
 
-/** Merge new comments into the saved file (dedupe by body + PR), recluster, write. */
-export function saveReviews(repoId: string, repo: string, source: ReviewFile['source'], add: StoredComment[], notes: string[]): ReviewFile {
+/**
+ * Merge new comments into the saved file (dedupe by body + PR), recluster, write. `host` is the
+ * GitHub host they were read from: a file read from another host is replaced, not merged (the
+ * same owner/name on two servers are two repositories), and github.com is not written down.
+ */
+export function saveReviews(repoId: string, repo: string, source: ReviewFile['source'], add: StoredComment[], notes: string[], host: GithubHost = GITHUB_COM): ReviewFile {
   const file = reviewsFile(repoId);
-  const prev = readJsonOr<ReviewFile | null>(file, null);
+  const saved = readJsonOr<ReviewFile | null>(file, null);
+  const prev = saved && source === 'github-api' && saved.source === 'github-api' && (saved.host ?? GITHUB_COM.host) !== host.host ? null : saved;
   const seen = new Set<string>();
   const all: StoredComment[] = [];
   for (const c of [...(prev?.comments ?? []), ...add]) {
@@ -323,7 +198,8 @@ export function saveReviews(repoId: string, repo: string, source: ReviewFile['so
     seen.add(k);
     all.push(c);
   }
-  const out: ReviewFile = { version: 1, repo, source, fetchedAt: new Date().toISOString(), notes: [...new Set([...(prev?.notes ?? []), ...notes])], comments: all, clusters: clusterComments(all) };
+  const keepHost = source === 'github-api' ? (host.enterprise ? host.host : undefined) : prev?.host;
+  const out: ReviewFile = { version: 1, repo, ...(keepHost ? { host: keepHost } : {}), source, fetchedAt: new Date().toISOString(), notes: [...new Set([...(prev?.notes ?? []), ...notes])], comments: all, clusters: clusterComments(all) };
   writeJson(file, out);
   return out;
 }
@@ -378,13 +254,20 @@ export async function main(argv: string[]): Promise<number> {
     process.stderr.write('reviews: --max-pages needs a positive whole number\n');
     return 2;
   }
-  const tok = resolveToken();
+  // The host comes from the machine config only (github.baseUrl; unset: github.com), never from a repository's overlay.
+  const hostR = configuredGithubHost();
+  if (!hostR.ok) {
+    process.stderr.write(`reviews: ${hostR.message}\n`);
+    return 2;
+  }
+  const host = hostR.host;
+  const tok = resolveGithubToken(host);
   if (!tok) {
-    process.stdout.write(fallbackText('no token: set GITHUB_TOKEN or GH_TOKEN, or sign in with `gh auth login`', repo) + '\n');
+    process.stdout.write(fallbackText(host.enterprise ? `no token for ${host.host}: the user runs \`harness github token set\` in a terminal` : 'no token: set GITHUB_TOKEN or GH_TOKEN, or sign in with `gh auth login`', repo) + '\n');
     instrument({ event: 'reviews.fetch', ids: { outcome: 'no-token' } });
     return 0;
   }
-  const res = await fetchReviewComments(repo, tok.token, maxPages);
+  const res = await fetchReviewComments(repo, tok.token, maxPages, 30000, host);
   if (!res.ok) {
     const why = res.status === 401 ? 'the token was not accepted (401)' : res.status === 403 ? 'access denied or rate limited (403)' : res.status === 404 ? 'repository not found, or the token cannot see it (404)' : res.message;
     process.stdout.write(fallbackText(why, repo) + '\n');
@@ -395,7 +278,7 @@ export async function main(argv: string[]): Promise<number> {
   const stored = res.comments.map(toStored).filter((x): x is StoredComment => !!x);
   const notes = ['accepted = the commented line changed after the comment (GitHub marks it outdated); a proxy, not a reviewer verdict', 'author logins are hashed; bodies have secret-shaped tokens redacted'];
   if (local.note) notes.push(local.note);
-  const f = saveReviews(local.id, repo, 'github-api', stored, notes);
+  const f = saveReviews(local.id, repo, 'github-api', stored, notes, host);
   instrument({ event: 'reviews.fetch', ids: { outcome: 'ok', source: tok.source }, counts: { comments: stored.length, clusters: f.clusters.length, pages: res.pages } });
   if (json) process.stdout.write(JSON.stringify({ repo, repoId: local.id, file: reviewsFile(local.id), comments: f.comments.length, clusters: f.clusters.length, pages: res.pages }, null, 2) + '\n');
   else {

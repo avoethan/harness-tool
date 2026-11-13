@@ -38,7 +38,7 @@ export const RAILS: RailDef[] = [
   { id: 'git-history', settings: 'all', summary: 'No force-push or history rewrite.' },
   { id: 'git-hooks-bypass', settings: 'all', summary: 'Git hooks are never skipped (--no-verify, core.hooksPath, aliases).' },
   { id: 'team-push', settings: ['team'], summary: 'Team setting: the agent never pushes.' },
-  { id: 'team-gh', settings: ['team'], summary: 'Team setting: nothing is posted to GitHub (gh/glab/hub mutations, API writes).' },
+  { id: 'team-gh', settings: ['team'], summary: 'Team setting: nothing is posted to GitHub (gh/glab/hub mutations, API writes), except a peer review the user approved at the prompt (harness github review send).' },
   { id: 'team-remote', settings: ['team'], summary: 'Team setting: remotes and push URLs are not changed.' },
   { id: 'secrets', settings: 'all', summary: 'Secret files are never added, read into the transcript, copied or overwritten.' },
   { id: 'db', settings: 'all', summary: 'Database clients only reach servers marked as test.' },
@@ -63,7 +63,7 @@ export const HARNESS_PROGS = new Set(['harness', 'harness.cmd', 'harness.ps1']);
 export const HARNESS_CLI_PATH_RE = /(^|[\\/])(dist[\\/]src[\\/]cli(\.js)?|bin[\\/]harness(\.cmd|\.ps1)?)$/i;
 
 /** Subcommands that are always the user's. */
-export const HARNESS_ADMIN_SUBS = new Set(['install', 'apply', 'undo', 'uninstall', 'self-update', 'pr']);
+export const HARNESS_ADMIN_SUBS = new Set(['install', 'apply', 'undo', 'uninstall', 'self-update', 'pr', 'hook']);
 /** Subcommands whose listed second word is the user's (the rest of that subcommand stays allowed). */
 export const HARNESS_ADMIN_SECOND: Record<string, Set<string>> = {
   config: new Set(['set', 'unset', 'reset']),
@@ -77,6 +77,8 @@ export const HARNESS_ADMIN_SECOND: Record<string, Set<string>> = {
   changes: new Set(['record']),
   // token status prints the credentials path and email; token set stores the credential
   jira: new Set(['token']),
+  // token set stores the GitHub credential, token status says where it is kept and whose it is; `github status` only reads and stays allowed
+  github: new Set(['token']),
 };
 
 /**
@@ -111,6 +113,70 @@ export function jiraWriteSends(verb: string, args: string[]): boolean {
   if (verb === 'comment') return !dry;
   return (f.yes === true || f.y === true) && !dry;
 }
+/**
+ * Harness commands an agent may run only with the user's approval in the agent's own permission
+ * prompt, other than the Jira writes above (which have their own setting). The command changes what
+ * "done" means or sends something off the machine, so the hook answers `ask` and each agent's
+ * rendered permission file carries a matching ask rule (src/guard/permissions.ts). `words` is the
+ * command after `harness`: one word for a whole command (`correct`), two for one form of a command
+ * (`github review`). A command listed here must not sit under a prefix agents are allowed without a
+ * prompt (model.ts TASK_TIME_HARNESS): an allow rule for the prefix would cover it in agents whose
+ * hooks cannot ask. `sends`, when given, tells the acting form from a preview (a preview asks nothing).
+ */
+export interface HarnessAskRule {
+  words: [string] | [string, string];
+  /** What the command does, completing "harness <words> ...". */
+  what: string;
+  /** The short justification written into rendered rule files. */
+  why: string;
+  sends?: (args: string[]) => boolean;
+  /** What the agent does when the user declines, completing "do not retry it or respell it: ...". Default: say what it wanted to change and why. */
+  declined?: string;
+}
+/** The boolean flags of `harness github`, shared with the command so the guard parses a line exactly as the CLI does. */
+export const GITHUB_BOOLEANS: ReadonlySet<string> = new Set([...DEFAULT_BOOLEANS]);
+/**
+ * True when this `harness github review ...` would post to GitHub. Parsed with the CLI's own parser and
+ * boolean set, and with the CLI's own condition (src/commands/github.ts: a preview is exactly the bare
+ * `--dry-run` flag), so `--dry-run=no`, `--dry-run=false` or `--no-dry-run` cannot read as a preview here
+ * while the CLI sends.
+ */
+export function githubReviewSends(args: string[]): boolean {
+  return parseArgv(args, new Set(GITHUB_BOOLEANS)).flags['dry-run'] !== true;
+}
+/** A verdict word other than `comment`, in the spellings a person might type (`request-changes`, `request_changes`, `REQUEST_CHANGES`, `approved`). */
+const OTHER_VERDICT_RE = /^(approve[ds]?|approval|request[-_ ]?changes?|changes[-_ ]?requested|reject(ed)?)$/i;
+/**
+ * The verdict an agent may send is `comment` and nothing else. True when this `harness github review ...`
+ * names any other verdict or none: `--verdict` (as the CLI parses it) is not exactly the one word `comment`
+ * (missing, repeated, another word, another letter case), or an approving or change-requesting word stands
+ * anywhere in the command, as a flag's value or as a word of its own. Errs toward true: the user runs a
+ * review with a verdict in a terminal.
+ */
+export function githubReviewVerdictIsNotComment(args: string[]): boolean {
+  const v = parseArgv(args, new Set(GITHUB_BOOLEANS)).flags.verdict;
+  if (v !== 'comment') return true;
+  return args.some((a) => {
+    const value = a.startsWith('-') && a.includes('=') ? a.slice(a.indexOf('=') + 1) : a;
+    return OTHER_VERDICT_RE.test(value.trim());
+  });
+}
+export const HARNESS_ASK: HarnessAskRule[] = [
+  {
+    words: ['correct'],
+    what: 'changes the check of an acceptance criterion, which is what the gate accepts as done',
+    why: 'changes what the gate accepts as done; the user approves it at the prompt',
+  },
+  {
+    // The one thing posted to GitHub in the team setting: a peer review the user approved. Only the verdict
+    // `comment` reaches the prompt (index.ts denies every other verdict to agents); `--dry-run` posts nothing.
+    words: ['github', 'review'],
+    what: 'posts a review on a pull request (comments only, no verdict)',
+    why: 'posts a review to GitHub; the user approves it at the prompt',
+    sends: githubReviewSends,
+    declined: 'show the user the review (review.md next to the draft) and stop',
+  },
+];
 /** Subcommand and second word that are the user's only with one of these flags (the read form stays allowed). */
 export const HARNESS_ADMIN_SECOND_FLAGS: Record<string, Record<string, string[]>> = {
   selfcheck: { 'probe-log': ['--clear'] },

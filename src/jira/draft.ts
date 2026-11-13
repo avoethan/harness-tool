@@ -24,7 +24,7 @@ import { FIELD_ID_RE, JIRA_KEY_RE, JIRA_PROJECT_RE } from '../intake/jira';
 import { scanText } from '../judgment';
 import type { JiraConfig } from '../types';
 import { acceptanceList, acceptanceSectionRange, clean, markdownToWiki, residualMarkdown, secretLines, type Converted } from './compose';
-import type { EpicRow, FieldMeta, FieldsFile, IssueTypeMeta, PracticeFile } from './cache';
+import { acceptanceTarget, type AcceptanceTarget, type EpicRow, type FieldMeta, type FieldsFile, type IssueTypeMeta, type PracticeFile } from './cache';
 
 export const DRAFT_SUFFIX = '.ticket.txt';
 export const CREATED_SUFFIX = '.ticket.created.json';
@@ -387,6 +387,8 @@ export interface Payload {
   links: string[];
   project: string | null;
   type: string;
+  /** The draft has an Acceptance Criteria section: where its items go (a field, or they stay in the description), why, and how many. */
+  acceptance?: AcceptanceTarget & { items: number };
 }
 
 function deploymentOf(ctx: PayloadContext): 'cloud' | 'datacenter' {
@@ -417,7 +419,7 @@ function listOf(names: string[], max = 15): string {
  * here asks Jira (a person resolves from the cache's people or a literal
  * `name:`/`accountId:`, a sprint is its id, a team an allowed option).
  */
-export function buildPayload(d: ParsedDraft, description: { text: string; acceptance: string | null }, ctx: PayloadContext, problems: DraftProblem[]): Payload {
+export function buildPayload(d: ParsedDraft, description: { text: string; acceptance: string | null; target?: AcceptanceTarget; items?: number }, ctx: PayloadContext, problems: DraftProblem[]): Payload {
   const h = d.header;
   const cat = ctx.fields;
   const line = (f: string) => d.lineOf[f];
@@ -459,7 +461,9 @@ export function buildPayload(d: ParsedDraft, description: { text: string; accept
 
   if (description.text.trim()) out.description = description.text;
   if (description.text.length > MAX_DESCRIPTION_CHARS) err('description', `the description is ${description.text.length} characters; Jira takes at most ${MAX_DESCRIPTION_CHARS}`);
-  if (description.acceptance !== null && ctx.cfg?.acceptanceField) out[ctx.cfg.acceptanceField] = description.acceptance;
+  // The acceptance section, lifted by the caller: to the field it resolved (`acceptanceTarget`), else the configured one.
+  const acField = description.target ? description.target.field : (ctx.cfg?.acceptanceField ?? null);
+  if (description.acceptance !== null && acField) out[acField] = description.acceptance;
 
   if (h.epic) {
     if (cat?.named.parent || (!cat && deployment === 'cloud')) out.parent = { key: h.epic };
@@ -599,7 +603,7 @@ export function buildPayload(d: ParsedDraft, description: { text: string; accept
     if (k === h.epic) note('links', `Links: ${k} is the epic; it is not linked again`);
     else if (!links.includes(k)) links.push(k);
   }
-  return { fields: out, links, project, type: typeLabel };
+  return { fields: out, links, project, type: typeLabel, ...(description.target && description.items ? { acceptance: { ...description.target, items: description.items } } : {}) };
 }
 
 // ---------------------------------------------------------------------------
@@ -690,12 +694,19 @@ export function checkDraft(text: string, ctx: PayloadContext, opts: { hidden: 'f
       problems.push({ level: 'error', line: parsed.bodyStart + i, message: `line ${parsed.bodyStart + i}: reads like an instruction to an agent (${hits.slice(0, 3).join(', ')}); a ticket states facts` });
     }
   });
-  const split = splitDescription(conv.text, !!ctx.cfg?.acceptanceField);
-  const payload = buildPayload(parsed, { text: split.description, acceptance: split.acceptance }, ctx, problems);
+  // The acceptance section goes to the configured field, else to the one the cache found by name for the
+  // project (when the project uses it), else it stays in the description (`acceptanceTarget`).
+  const project = ctx.flags.project ?? parsed.header.project ?? (ctx.cfg?.project && JIRA_PROJECT_RE.test(ctx.cfg.project) ? ctx.cfg.project : null);
+  const target = acceptanceTarget(ctx.cfg, project, { type: ctx.flags.type ?? parsed.header.type ?? 'Story', fields: ctx.fields, practice: ctx.practice });
+  const split = splitDescription(conv.text, !!target.field);
+  const items = split.acceptance !== null ? split.acceptance.split('\n').filter(Boolean).length : (splitAcceptance(conv.text).acceptance?.length ?? 0);
+  const payload = buildPayload(parsed, { text: split.description, acceptance: split.acceptance, target, items }, ctx, problems);
   const order = { error: 0, warning: 1, note: 2 };
   problems.sort((a, b) => order[a.level] - order[b.level] || (a.field === 'reporter' ? -1 : b.field === 'reporter' ? 1 : 0) || (a.line ?? 0) - (b.line ?? 0));
   return { parsed, body: conv.text, converted: conv.converted, description: split.description, acceptance: split.acceptance, payload, problems, injection, shown: shownLines(payload, parsed) };
 }
+
+const count = (n: number): string => `${n} item${n === 1 ? '' : 's'}`;
 
 /** The human lines of "Ticket as Jira will receive it": each field as resolved, then the links, then the fields JSON. */
 export function shownLines(p: Payload, d: ParsedDraft): string[] {
@@ -706,8 +717,13 @@ export function shownLines(p: Payload, d: ParsedDraft): string[] {
       L.push(`  Description -> description (${String(v).length} characters, Jira wiki markup)`);
       continue;
     }
+    if (p.acceptance && k === p.acceptance.field) {
+      L.push(`  Acceptance criteria -> ${k} (${p.acceptance.why}; ${count(p.acceptance.items)}) = ${JSON.stringify(v)}`);
+      continue;
+    }
     L.push(`  ${labelOf.get(k) ?? k} -> ${k} = ${JSON.stringify(v)}`);
   }
+  if (p.acceptance && !p.acceptance.field) L.push(`  Acceptance criteria -> in the description (${p.acceptance.why}; ${count(p.acceptance.items)})`);
   if (!d.header.assignee) L.push("  Assignee -> not sent (Jira applies the project's default assignee)");
   if (p.links.length) L.push(`  Links -> after the create, POST /rest/api/2/issueLink "Relates": ${p.links.join(', ')}`);
   L.push('fields:', ...JSON.stringify(p.fields, null, 2).split('\n').map((l) => `  ${l}`));

@@ -20,7 +20,7 @@ import { mainWorktreeRoot } from '../land/gitops';
 import { inferTask } from '../land/land';
 import { readRunState } from '../runctl/run';
 import { httpPostOnce, httpPutOnce } from '../commands/reviews';
-import { acceptanceList, blockedReason, commentBody, draftFor, fieldDiff, MAX_FEEDBACK_TICKETS, readWriteup, withAcceptanceSection, type Draft } from './compose';
+import { acceptanceList, acceptanceWhere, blockedReason, commentBody, draftFor, fieldDiff, MAX_FEEDBACK_TICKETS, readWriteup, secretLines, withAcceptanceSection, type Draft } from './compose';
 import { getCurrentTask } from '../intake/brief';
 import type { PrRecord } from '../pr/open';
 import { JIRA_PROJECT_RE } from '../intake/jira';
@@ -32,7 +32,7 @@ import { inboxHome, slug } from '../lib/paths';
 import { nearestRepoRoot } from '../lib/git';
 import { writeJson, writeTextAtomic } from '../lib/fsx';
 import { short } from '../lib/text';
-import { cacheAge, jiraDir, listProjects, loadFields, loadPractice, projectOf, readNotes, type FieldsFile, type PracticeFile } from './cache';
+import { acceptanceTarget, cacheAge, jiraDir, listProjects, loadFields, loadPractice, projectOf, readNotes, type AcceptanceTarget, type FieldsFile, type PracticeFile } from './cache';
 import { epicList } from './map';
 import { projectSummaryFor } from './context';
 import {
@@ -65,7 +65,12 @@ export interface JiraOptions {
   env?: NodeJS.ProcessEnv;
   /** Tests pass the Jira settings; otherwise the machine config's (never a repository's own). */
   cfg?: JiraConfig;
+  /** `comment --body-file`: the comment as written (Jira markup), read by the command module. `key` is then required and no task is used. */
+  body?: string;
 }
+
+/** The longest free-text comment `harness jira comment --body-file` sends. */
+export const MAX_COMMENT_BODY_CHARS = 30000;
 
 /** Fields written as given: a new ticket from them, or an update of an existing one. */
 export interface TicketFields {
@@ -231,7 +236,43 @@ function urlFor(cfg: JiraConfig | undefined, apiPath: string): string {
 
 // ---------------------------------------------------------------------------
 
+/**
+ * `harness jira comment --key <KEY> --body-file <file>`: the file's text is the comment, sent as
+ * written (Jira markup) after hidden Unicode is removed. Empty, longer than 30000 characters, or
+ * carrying a line that looks like a credential, it is refused; nothing in it is rewritten.
+ */
+async function jiraCommentBody(opts: JiraOptions): Promise<JiraOutcome> {
+  if (!opts.key) return fail('--body-file needs --key <KEY>, the ticket the comment goes on, for example: harness jira comment --key SHOP-102 --body-file report.jira.txt', 2);
+  if (!JIRA_KEY_RE.test(opts.key)) return fail(`"${oneLine(opts.key, 40)}" is not a Jira issue key (expected something like SHOP-102)`, 2);
+  const key = opts.key;
+  const text = stripHiddenUnicode((opts.body ?? '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')).trim();
+  if (!text) return fail('the --body-file is empty; write the comment in it (Jira markup)');
+  if (text.length > MAX_COMMENT_BODY_CHARS) return fail(`the --body-file holds ${text.length} characters; a comment takes at most ${MAX_COMMENT_BODY_CHARS}. Shorten it and run this again`);
+  const secrets = secretLines(text);
+  const strong = secrets.filter((x) => x.valueShaped);
+  if (strong.length) return fail(`line ${strong.map((x) => x.line).slice(0, 5).join(', ')} of the --body-file looks like a credential (${strong[0].name}); remove it and run this again. A comment never holds one`);
+  const weak = secrets.filter((x) => !x.valueShaped);
+  const warn = weak.length ? `\nWarning: line ${weak.map((x) => x.line).slice(0, 5).join(', ')} pairs a secret-like name with a value (${weak[0].name}); make sure no real value is in the comment.` : '';
+  const cfg = jiraConfig(opts);
+  const apiPath = `/rest/api/2/issue/${encodeURIComponent(key)}/comment`;
+  const request: JiraRequest = { method: 'POST', url: urlFor(cfg, apiPath), body: { body: text } };
+  if (opts.dryRun) return { exitCode: 0, message: `Dry run: would add this comment to ${key} (${text.length} characters, sent as written); nothing was sent.${warn}\n\n${text}`, requests: [request], sent: false };
+  const st = jiraSetup(cfg, opts.env ?? process.env, 'harness-jira');
+  if (!st.ok) return fail(st.message, st.exit);
+  const r = await jiraPost(st.setup, apiPath, request.body, key);
+  if (!r.ok) return fail(r.message);
+  let id: string | undefined;
+  try {
+    const j = JSON.parse(r.body) as { id?: unknown };
+    if (typeof j.id === 'string' || typeof j.id === 'number') id = String(j.id);
+  } catch {
+    /* the comment was accepted either way */
+  }
+  return { exitCode: 0, message: `Added a comment to ${key}${id ? ` (comment ${id})` : ''}.${warn}`, requests: [request], ...(id ? { commentId: id } : {}), sent: true };
+}
+
 export async function jiraComment(opts: JiraOptions): Promise<JiraOutcome> {
+  if (opts.body !== undefined) return jiraCommentBody(opts);
   const ctx = taskContext(opts);
   if (isOutcome(ctx)) return ctx;
   const wf = firstFile(ctx.dirs, 'writeup.md');
@@ -304,6 +345,12 @@ export async function jiraCreate(opts: CreateOptions): Promise<JiraOutcome> {
   let texts: string[] = [];
   let fieldDraft: Draft | null = null;
   let acceptanceValue: string | null = null;
+  /** Where the criteria go (the configured field, the one found by name, or the description) and why. */
+  let target: AcceptanceTarget | null = null;
+  /** The preview lines about the criteria: how many items (a wrapped file shows here), which field receives them and why. */
+  let acceptanceNote = '';
+  const project = opts.project ?? cfg?.project;
+  const type = (opts.type ?? (explicit ? 'Story' : cfg?.followupType) ?? 'Task').trim() || 'Task';
   if (explicit) {
     if (opts.from) return fail('--from and the field flags (--title, --description, --acceptance, --from-brief) do not combine; a ticket is either a follow-up or written from its fields', 2);
     const f = await resolveFields(opts, null, cfg);
@@ -311,16 +358,19 @@ export async function jiraCreate(opts: CreateOptions): Promise<JiraOutcome> {
     if (!f.title) return fail('a new ticket needs a title: --title "<text>" (or --from-brief)', 2);
     const desc = f.description ?? '';
     const ac = f.acceptance ? acceptanceList(f.acceptance) : null;
-    if (ac && cfg?.acceptanceField) acceptanceValue = ac;
-    fieldDraft = { summary: f.title, description: ac && !cfg?.acceptanceField ? withAcceptanceSection(desc, ac) : desc };
+    if (ac) {
+      target = acceptanceTarget(cfg, project, { type });
+      if (target.field) acceptanceValue = ac;
+      // Criteria sent to a field are not in the description shown above them: print them here.
+      acceptanceNote = `\n  ${acceptanceWhere(ac, target.field, target.why)}${target.field ? `\n${ac.split('\n').map((l) => `    ${l}`).join('\n')}` : ''}`;
+    }
+    fieldDraft = { summary: f.title, description: ac && !target?.field ? withAcceptanceSection(desc, ac) : desc };
   } else {
     const src = sourceTexts(opts, ctx!);
     if (!('texts' in src)) return src;
     texts = src.texts;
   }
-  const project = opts.project ?? cfg?.project;
   if (!project || !/^[A-Z][A-Z0-9_]+$/.test(project)) return fail(project ? `"${oneLine(project, 40)}" is not a project key (for example SHOP)` : 'no project: pass --project <KEY>, or run: harness config set jira.project SHOP', 2);
-  const type = (opts.type ?? (explicit ? 'Story' : cfg?.followupType) ?? 'Task').trim() || 'Task';
   const key = ctx ? sourceKey(opts, ctx.taskId) : (opts.key ?? null);
   const pr = ctx ? prLink(opts, ctx.dirs) : { ok: true as const, url: null };
   if (!pr.ok) return fail(pr.message, 2);
@@ -328,10 +378,10 @@ export async function jiraCreate(opts: CreateOptions): Promise<JiraOutcome> {
   const requests: JiraRequest[] = drafts.map((d) => ({
     method: 'POST',
     url: urlFor(cfg, '/rest/api/2/issue'),
-    body: { fields: { project: { key: project }, summary: d.summary, description: d.description, issuetype: { name: type }, ...(acceptanceValue && cfg?.acceptanceField ? { [cfg.acceptanceField]: acceptanceValue } : {}) } },
+    body: { fields: { project: { key: project }, summary: d.summary, description: d.description, issuetype: { name: type }, ...(acceptanceValue && target?.field ? { [target.field]: acceptanceValue } : {}) } },
   }));
   const shown = drafts
-    .map((d, i) => `Draft ${i + 1} of ${drafts.length} (${project}, ${type}${key ? `, relates to ${key}` : ''})\n  Summary: ${d.summary}\n  Description:\n${d.description.split('\n').map((l) => `    ${l}`).join('\n')}`)
+    .map((d, i) => `Draft ${i + 1} of ${drafts.length} (${project}, ${type}${key ? `, relates to ${key}` : ''})\n  Summary: ${d.summary}\n  Description:\n${d.description.split('\n').map((l) => `    ${l}`).join('\n')}${acceptanceNote}`)
     .join('\n\n');
   if (opts.dryRun || !opts.yes) {
     const tail = opts.dryRun ? 'Dry run: nothing was sent.' : `Nothing was sent. Add --yes to create the ticket${drafts.length > 1 ? 's' : ''} in Jira.`;
@@ -406,8 +456,10 @@ async function resolveFields(o: TicketFields, key: string | null, _cfg: JiraConf
  * `harness jira update <KEY> [--title] [--description] [--acceptance ...] [--from-brief [id]] [--dry-run] [--yes]`:
  * read the issue, show each changed field before and after, and with `--yes`
  * `PUT /rest/api/2/issue/<KEY>` with only the fields given. Acceptance criteria go
- * to `jira.acceptanceField` when set, else into the description's
- * "Acceptance Criteria" section (replaced, or added at the end).
+ * to `jira.acceptanceField` when set, else to the field the Jira cache found by
+ * name for the ticket's project (`acceptanceTarget`), else into the description's
+ * "Acceptance Criteria" section (replaced, or added at the end). The preview says
+ * which, and why.
  */
 export async function jiraUpdate(opts: UpdateOptions): Promise<JiraOutcome> {
   const key = (opts.key ?? '').trim();
@@ -417,18 +469,20 @@ export async function jiraUpdate(opts: UpdateOptions): Promise<JiraOutcome> {
   const f = await resolveFields(opts, key, cfg);
   if ('exitCode' in f) return f;
   const env = opts.env ?? process.env;
-  const cur = await readJiraFields(key, cfg, env);
+  const target = f.acceptance ? acceptanceTarget(cfg, projectOf(key)) : null;
+  const cur = await readJiraFields(key, cfg, env, target?.field);
   if (!cur.ok) return fail(cur.message, cur.exit);
   const fields: Record<string, string> = {};
   const shown: string[] = [];
   if (f.title !== undefined && f.title !== cur.fields.summary) fields.summary = f.title;
   shown.push(fieldDiff('Title', cur.fields.summary, f.title ?? cur.fields.summary));
   let description = f.description ?? cur.fields.description;
-  if (f.acceptance) {
+  if (f.acceptance && target) {
     const ac = acceptanceList(f.acceptance);
-    if (cfg?.acceptanceField) {
-      if (ac !== cur.fields.acceptance) fields[cfg.acceptanceField] = ac;
-      shown.push(fieldDiff(`Acceptance criteria (${cfg.acceptanceField})`, cur.fields.acceptance, ac));
+    shown.push(acceptanceWhere(ac, target.field, target.why));
+    if (target.field) {
+      if (ac !== cur.fields.acceptance) fields[target.field] = ac;
+      shown.push(fieldDiff(`Acceptance criteria (${target.field})`, cur.fields.acceptance, ac));
     } else description = withAcceptanceSection(description, ac);
   }
   if (description !== cur.fields.description) fields.description = description;

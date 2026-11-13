@@ -17,9 +17,20 @@
  *    read, so a keyword inside them neither hides nor counts; an unclosed
  *    comment, literal or identifier is denied.
  *  - The text splits into statements on `;` and on the word `GO` (`GO <n>`,
- *    which repeats a batch, is denied); there is at least one, and every one
- *    starts with SELECT or WITH.
- *  - No word (case-insensitive, whole word) from READ_ONLY_FORBIDDEN, no
+ *    which repeats a batch, is denied). Every statement starts with SELECT or
+ *    WITH, or is one of the session settings below; at least one SELECT or
+ *    WITH statement is there.
+ *  - Session settings: a statement that is, token for token, one of the
+ *    shapes in `isSessionSet` (SET NOCOUNT ON, SET LOCK_TIMEOUT 5000, SET
+ *    TRANSACTION ISOLATION LEVEL READ UNCOMMITTED, ...). They change only how
+ *    this connection reads and reports. Nothing may follow the value, and a
+ *    variable, a literal, a sign or an expression is not a value. Every other
+ *    SET is denied (SET @v = ..., SET IDENTITY_INSERT, SET CONTEXT_INFO, SET
+ *    SHOWPLAN_*, SET NOEXEC, SET PARSEONLY, SET FMTONLY, SET
+ *    IMPLICIT_TRANSACTIONS, a SET inside a SELECT), and the verdict carries
+ *    the allowed list as a hint.
+ *  - No word (case-insensitive, whole word) from READ_ONLY_FORBIDDEN (the
+ *    SET that starts an accepted session setting is the one exception), no
  *    word starting with sp_ or xp_ (also in brackets), no `NEXT VALUE FOR`
  *    (it advances a sequence) and no Service Broker conversation verbs.
  *  - No single `:` (labels and directives), no `{` or `}` (ODBC escapes
@@ -34,6 +45,8 @@ export interface ReadOnlyVerdict {
   ok: boolean;
   /** The first offending word or construct (short; never the statement text). */
   word?: string;
+  /** What to write instead, when the classifier knows (today: the allowed session settings, for a refused SET). */
+  hint?: string;
 }
 
 export interface ReadOnlyOptions {
@@ -55,6 +68,25 @@ export const READ_ONLY_FORBIDDEN: ReadonlySet<string> = new Set([
   'RECEIVE', 'SEND', 'ENABLE', 'DISABLE', 'REVERT', 'SETUSER', 'IF', 'WHILE', 'GOTO', 'RETURN', 'BREAK',
   'CONTINUE', 'OPEN', 'CLOSE', 'DEALLOCATE', 'ADD', 'DUMP', 'LOAD', 'RENAME',
 ]);
+
+/** Session options that take ON or OFF. */
+const SESSION_ON_OFF: ReadonlySet<string> = new Set(['NOCOUNT', 'ANSI_NULLS', 'ANSI_WARNINGS', 'ANSI_PADDING', 'ARITHABORT', 'QUOTED_IDENTIFIER', 'CONCAT_NULL_YIELDS_NULL', 'XACT_ABORT']);
+/** Session options that take one plain whole number. */
+const SESSION_NUMBER: ReadonlySet<string> = new Set(['DATEFIRST', 'LOCK_TIMEOUT', 'ROWCOUNT', 'TEXTSIZE']);
+/** The six orders SET DATEFORMAT knows. */
+const SESSION_DATEFORMATS: ReadonlySet<string> = new Set(['MDY', 'DMY', 'YMD', 'YDM', 'MYD', 'DYM']);
+const SESSION_DEADLOCK: ReadonlySet<string> = new Set(['LOW', 'NORMAL', 'HIGH']);
+/** The words after SET TRANSACTION ISOLATION LEVEL, joined by one space. */
+const SESSION_ISOLATION: ReadonlySet<string> = new Set(['READ UNCOMMITTED', 'READ COMMITTED', 'REPEATABLE READ', 'SNAPSHOT', 'SERIALIZABLE']);
+
+/** The session settings a read-only target accepts, for the denial of any other SET (one line). */
+export const SESSION_SET_HINT =
+  'A read-only database accepts only these session settings, each as its own statement (on its own line or ending with ";") and with a SELECT in the same command: ' +
+  'SET NOCOUNT, ANSI_NULLS, ANSI_WARNINGS, ANSI_PADDING, ARITHABORT, QUOTED_IDENTIFIER, CONCAT_NULL_YIELDS_NULL or XACT_ABORT, then ON or OFF; ' +
+  'SET STATISTICS IO or TIME (or both: IO, TIME), then ON or OFF; SET DATEFORMAT mdy (or dmy, ymd, ydm, myd, dym); SET LANGUAGE <one word>; ' +
+  'SET DATEFIRST, LOCK_TIMEOUT, ROWCOUNT or TEXTSIZE, then a plain whole number (LOCK_TIMEOUT also -1); SET DEADLOCK_PRIORITY LOW, NORMAL or HIGH; ' +
+  'SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED, READ COMMITTED, REPEATABLE READ, SNAPSHOT or SERIALIZABLE. ' +
+  'No variable, quoted value or expression. Drop any other SET, or ask the user to run the statement.';
 
 type TokKind = 'word' | 'bracket' | 'qident' | 'string' | 'number' | 'punct';
 interface Tok {
@@ -204,6 +236,40 @@ function nameChains(toks: Tok[]): Array<{ parts: number; first: Tok; firstIndex:
   return out;
 }
 
+/**
+ * Is this whole statement one of the allowed session settings? Exact shapes
+ * only: every token is a bare word or a plain whole number (no variable, no
+ * literal, no quoted name, no punctuation), and nothing follows the value.
+ */
+function isSessionSet(st: Tok[]): boolean {
+  if (st.length < 3 || st.length > 6) return false;
+  const u = (i: number): string => (st[i]?.kind === 'word' ? st[i].text.toUpperCase() : '');
+  // two shapes with punctuation, each exact: `SET LOCK_TIMEOUT -1` (wait without a limit, the server's default) and
+  // `SET STATISTICS IO, TIME ON|OFF`
+  if (st.length === 4 && u(0) === 'SET' && u(1) === 'LOCK_TIMEOUT' && isPunct(st[2], '-') && st[3].kind === 'number' && st[3].text === '1') return true;
+  if (st.length === 6 && u(0) === 'SET' && u(1) === 'STATISTICS' && (u(2) === 'IO' || u(2) === 'TIME') && isPunct(st[3], ',') && (u(4) === 'IO' || u(4) === 'TIME') && u(2) !== u(4) && (u(5) === 'ON' || u(5) === 'OFF')) return true;
+  if (st.some((t) => t.kind !== 'word' && t.kind !== 'number')) return false;
+  if (st.some((t) => t.kind === 'word' && !/^[A-Za-z][A-Za-z0-9_]*$/.test(t.text))) return false;
+  if (st.some((t) => t.kind === 'number' && !/^[0-9]{1,10}$/.test(t.text))) return false;
+  const w = st.map((t) => (t.kind === 'word' ? t.text.toUpperCase() : ''));
+  if (w[0] !== 'SET') return false;
+  const onOff = (x: string): boolean => x === 'ON' || x === 'OFF';
+  if (st.length === 3) {
+    if (SESSION_ON_OFF.has(w[1])) return onOff(w[2]);
+    if (SESSION_NUMBER.has(w[1])) return st[2].kind === 'number';
+    if (w[1] === 'DATEFORMAT') return SESSION_DATEFORMATS.has(w[2]);
+    if (w[1] === 'DEADLOCK_PRIORITY') return SESSION_DEADLOCK.has(w[2]);
+    // A language name is one bare word (us_english, British, Deutsch); the forbidden-word check still reads it.
+    if (w[1] === 'LANGUAGE') return st[2].kind === 'word';
+    return false;
+  }
+  if (st.length === 4) return w[1] === 'STATISTICS' && (w[2] === 'IO' || w[2] === 'TIME') && onOff(w[3]);
+  // SET TRANSACTION ISOLATION LEVEL <one or two words>
+  if (w[1] !== 'TRANSACTION' || w[2] !== 'ISOLATION' || w[3] !== 'LEVEL') return false;
+  if (st.slice(4).some((t) => t.kind !== 'word')) return false;
+  return SESSION_ISOLATION.has(w.slice(4).join(' '));
+}
+
 /** Can this T-SQL text only read? See the module comment for the rules. */
 export function classifyReadOnlySql(sql: string, opts: ReadOnlyOptions = {}): ReadOnlyVerdict {
   const raw = rawCheck(sql);
@@ -232,16 +298,44 @@ export function classifyReadOnlySql(sql: string, opts: ReadOnlyOptions = {}): Re
   }
   if (cur.length) statements.push(cur);
   if (!statements.length) return { ok: false, word: 'no statement' };
+  // T-SQL needs no `;` between statements, and scripts are written that way (`SET NOCOUNT ON` on its own line, then
+  // the query; the header a query tool writes). An allowed session setting ends at its value when the next word
+  // starts a statement the rules below read on its own: SELECT, WITH or another SET.
+  for (let i = 0; i < statements.length; i++) {
+    const st = statements[i];
+    if (upper(st[0]) !== 'SET') continue;
+    for (const len of [3, 4, 5, 6]) {
+      const next = upper(st[len]);
+      if (st.length > len && (next === 'SELECT' || next === 'WITH' || next === 'SET') && isSessionSet(st.slice(0, len))) {
+        statements.splice(i, 1, st.slice(0, len), st.slice(len));
+        break;
+      }
+    }
+  }
+  /** The SET tokens that start an accepted session setting: the only SET words the scan below lets through. */
+  const sessionSets = new Set<Tok>();
+  let reads = 0;
   for (const st of statements) {
     const first = upper(st[0]);
-    if (first !== 'SELECT' && first !== 'WITH') return { ok: false, word: st[0].kind === 'word' ? label(st[0].text).toUpperCase() : 'a statement that does not start with SELECT' };
+    if (first === 'SELECT' || first === 'WITH') {
+      reads++;
+      continue;
+    }
+    if (first === 'SET') {
+      if (!isSessionSet(st)) return { ok: false, word: 'SET', hint: SESSION_SET_HINT };
+      sessionSets.add(st[0]);
+      continue;
+    }
+    return { ok: false, word: st[0].kind === 'word' ? label(st[0].text).toUpperCase() : 'a statement that does not start with SELECT' };
   }
+  if (!reads) return { ok: false, word: 'SET with no SELECT', hint: SESSION_SET_HINT };
 
   for (let k = 0; k < toks.length; k++) {
     const t = toks[k];
     if (t.kind === 'word') {
       const w = t.text.toUpperCase();
-      if (READ_ONLY_FORBIDDEN.has(w)) return { ok: false, word: w };
+      if (w === 'SET' && sessionSets.has(t)) continue;
+      if (READ_ONLY_FORBIDDEN.has(w)) return w === 'SET' ? { ok: false, word: w, hint: SESSION_SET_HINT } : { ok: false, word: w };
       if (/^(SP|XP)_/.test(w)) return { ok: false, word: label(t.text) };
       if (w === 'NEXT' && upper(toks[k + 1]) === 'VALUE') return { ok: false, word: 'NEXT VALUE FOR' };
       if ((w === 'END' || w === 'GET' || w === 'MOVE') && upper(toks[k + 1]) === 'CONVERSATION') return { ok: false, word: `${w} CONVERSATION` };

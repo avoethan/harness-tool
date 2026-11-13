@@ -115,9 +115,65 @@ export function blockedReason(reasons: string[]): string | null {
 
 export const AC_HEADING = 'h2. Acceptance Criteria';
 
+/** The start of a marked criterion: `# x`, `1. x`, `1) x`, `- x`, `* x`. */
+const AC_MARK_RE = /^(#|\d+[.)]|[-*])\s+/;
+
 /** The acceptance criteria as a wiki numbered list, one `# ...` line each. */
 export function acceptanceList(lines: string[]): string {
-  return lines.map((l) => clean(l).trim()).filter(Boolean).map((l) => `# ${l.replace(/^(#|\d+[.)]|[-*])\s+/, '')}`).join('\n');
+  return lines.map((l) => clean(l).trim()).filter(Boolean).map((l) => `# ${l.replace(AC_MARK_RE, '')}`).join('\n');
+}
+
+/**
+ * The criteria of an `--acceptance-file`, one entry each (markers kept;
+ * `acceptanceList` strips them). A sentence wrapped over several lines stays
+ * one criterion:
+ *  - some lines are marked (`#`, `1.`, `1)`, `-`, `*`): each marked line
+ *    starts an item and an unmarked line joins the item before it;
+ *  - no line is marked and blank lines stand between the lines: each block
+ *    of lines is one item;
+ *  - no line is marked and there is no blank line between them: each line
+ *    is one item.
+ */
+export function acceptanceItems(text: string): string[] {
+  const lines = text
+    .replace(/^\uFEFF/, '')
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((l) => l.trim())
+    // a heading over the list ("# Acceptance criteria", "h2. Acceptance Criteria") is not a criterion
+    .filter((l) => !/^(?:#{1,6}|h[1-6]\.)?\s*acceptance criteria:?\s*$/i.test(l));
+  const items: string[] = [];
+  if (lines.some((l) => AC_MARK_RE.test(l))) {
+    let lastNumber: number | null = null;
+    for (const l of lines) {
+      if (!l) continue;
+      // a number starts an item when it is a list number (up to 99, or the next one after the last); a wrapped
+      // line that begins "404. otherwise" belongs to the item before it
+      const num = /^(\d+)[.)]\s/.exec(l);
+      let marked = AC_MARK_RE.test(l);
+      if (marked && num) {
+        const n = Number(num[1]);
+        if (n > 99 && !(lastNumber !== null && n === lastNumber + 1)) marked = false;
+        else lastNumber = n;
+      }
+      if (marked || !items.length) items.push(l);
+      else items[items.length - 1] += ` ${l}`;
+    }
+    return items;
+  }
+  const blocks = lines.join('\n').trim().split(/\n{2,}/).map((b) => b.split('\n').join(' ').trim()).filter(Boolean);
+  return blocks.length > 1 ? blocks : lines.filter(Boolean);
+}
+
+/** The preview line: how many criteria, which field (or the description) receives them, and why. */
+export function acceptanceWhere(list: string, field: string | null, why: string): string {
+  return `Acceptance criteria: ${acceptanceCount(list)}, ${field ? `to the field ${field}` : 'in the description under "Acceptance Criteria"'} (${why})`;
+}
+
+/** "1 item" / "3 items": how many criteria a wiki list (`acceptanceList`) holds. */
+export function acceptanceCount(list: string): string {
+  const n = list.split('\n').filter((l) => l.trim()).length;
+  return `${n} item${n === 1 ? '' : 's'}`;
 }
 
 /**

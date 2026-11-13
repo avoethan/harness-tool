@@ -15,6 +15,8 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { GateContext, PackageJson } from './context';
+import { installArgv } from '../lib/config';
+import type { HarnessConfig } from '../types';
 import { run, type ExecResult } from '../lib/exec';
 import { tryParseJsonc } from '../lib/jsonc';
 import { redactText } from '../lib/redact';
@@ -143,6 +145,16 @@ export function resolveBin(from: string, root: string, name: string): string[] |
   return null;
 }
 
+/**
+ * What to do about a declared tool that is not installed: the install command
+ * the user set for this machine (`verify.installCommand`) when there is one,
+ * else "the repository's install". The gate never installs.
+ */
+export function installAdvice(config: HarnessConfig | null | undefined): string {
+  const argv = installArgv(config);
+  return argv ? `run \`${argv.join(' ')}\` in the repository (the install command set for this machine)` : "run the repository's install";
+}
+
 /** Whether package.json (at the base) declares the package that provides a binary. */
 export function declaresBin(pkg: PackageJson | null, bin: string): boolean {
   if (!pkg) return false;
@@ -182,7 +194,7 @@ function display(env: Record<string, string>, tokens: string[]): string {
  * The command for script `name` of the package at `pkgRel` (repo-relative
  * folder; '' for the root), read from package.json at the base commit.
  */
-export function scriptCommand(ctx: Pick<GateContext, 'root' | 'baseText' | 'nowText' | 'pm'>, name: string, pkgRel = '', depth = 0): ScriptLookup {
+export function scriptCommand(ctx: Pick<GateContext, 'root' | 'baseText' | 'nowText' | 'pm'> & { config?: HarnessConfig }, name: string, pkgRel = '', depth = 0): ScriptLookup {
   const pjRel = pkgRel ? `${pkgRel.replace(/\/+$/, '')}/package.json` : 'package.json';
   const pkg = readPackageJson(ctx.baseText(pjRel));
   if (!pkg) return { ok: false, reason: `no ${pjRel} at the base commit`, missing: true };
@@ -224,7 +236,7 @@ export function scriptCommand(ctx: Pick<GateContext, 'root' | 'baseText' | 'nowT
         };
       }
       if (!/^(?:sh|bash|cmd|pwsh|powershell)$/.test(tokens[0]) && !fs.existsSync(path.join(cwd, tokens[0]))) {
-        return { ok: false, reason: `"${name}" runs ${tokens[0]}, which is not installed in the repository (run the repository's install; the gate never installs)`, missing: false };
+        return { ok: false, reason: `"${name}" runs ${tokens[0]}, which is not installed in the repository (${installAdvice(ctx.config)}; the gate never installs)`, missing: false };
       }
     }
   }

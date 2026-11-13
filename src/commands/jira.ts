@@ -22,6 +22,7 @@ import { isSecretPath, SECRET_EXTRA_RE } from '../lib/redact';
 import { instrument } from '../lib/log';
 import * as fs from 'node:fs';
 import { jiraComment, jiraCreate, jiraCreateDraft, jiraDraft, jiraDraftCheck, jiraUpdate, type DraftOutcome, type JiraOutcome, type TicketFields } from '../jira/run';
+import { acceptanceItems } from '../jira/compose';
 import * as path from 'node:path';
 import { ask, askHidden, isInteractive } from '../lib/prompt';
 import { loadConfig } from '../lib/config';
@@ -37,6 +38,7 @@ import { JIRA_KEY_RE } from '../intake/jira';
 
 const USAGE = [
   'harness jira comment [--task <id>] [--repo <path>] [--key <KEY>] [--pr <url>] [--dry-run] [--json]',
+  'harness jira comment --key <KEY> --body-file <file> [--dry-run] [--json]',
   'harness jira create [--task <id>] [--repo <path>] [--key <KEY>] [--from blocked|feedback|"<text>"] [--one] [--project <KEY>] [--type <name>] [--pr <url>] [--yes] [--dry-run] [--json]',
   'harness jira create --title "<text>" [--description "<text>" | --description-file <file>] [--acceptance "<criterion>"]... [--acceptance-file <file>] [--from-brief [<id>]] [--project <KEY>] [--type <name>] [--key <KEY>] [--yes] [--dry-run] [--json]',
   'harness jira create --draft <file> [--project <KEY>] [--type <name>] [--key <KEY>] [--yes] [--dry-run] [--json]',
@@ -92,6 +94,23 @@ export async function main(argv: string[]): Promise<number> {
       return 2;
     }
   }
+  // `comment --body-file <file>`: the file is the comment, as written (Jira markup); the task write-up is not used.
+  let body: string | undefined;
+  if (p.flags['body-file'] !== undefined) {
+    const file = flagStr(p, 'body-file');
+    const mixed = ['task', 'repo', 'pr'].filter((f) => p.flags[f] !== undefined);
+    const why = sub !== 'comment' ? '--body-file belongs to jira comment' : !file ? '--body-file takes the file that holds the comment' : mixed.length ? `--body-file sends the file as the comment; it does not combine with ${mixed.map((f) => `--${f}`).join(', ')}` : !base.key ? '--body-file needs --key <KEY>, the ticket the comment goes on' : null;
+    if (why) {
+      process.stderr.write(`jira: ${why}\nUsage: ${meta.usage}\n`);
+      return 2;
+    }
+    const read = readFieldFile(file as string, '--body-file');
+    if ('error' in read) {
+      process.stderr.write(`jira: ${read.error}\n`);
+      return 2;
+    }
+    body = read.text;
+  }
   const fields = draft !== undefined ? {} : ticketFields(p);
   if ('error' in fields) {
     process.stderr.write(`jira: ${fields.error}\n`);
@@ -107,7 +126,7 @@ export async function main(argv: string[]): Promise<number> {
       dryRun: base.dryRun,
       yes: p.flags.yes === true || p.flags.y === true,
     });
-  } else if (sub === 'comment') r = await jiraComment(base);
+  } else if (sub === 'comment') r = await jiraComment(body !== undefined ? { key: base.key, dryRun: base.dryRun, body } : base);
   else if (sub === 'update') r = await jiraUpdate({ key: p.positional[1] ?? '', ...fields, dryRun: base.dryRun, yes: p.flags.yes === true || p.flags.y === true });
   else {
     r = await jiraCreate({
@@ -120,7 +139,7 @@ export async function main(argv: string[]): Promise<number> {
       yes: p.flags.yes === true || p.flags.y === true,
     });
   }
-  instrument({ event: `jira.${sub}`, ids: { outcome: r.exitCode !== 0 ? 'refused' : r.sent ? 'sent' : 'not-sent' }, counts: { exitCode: r.exitCode, ...(draft !== undefined ? { draft: 1 } : {}) } });
+  instrument({ event: `jira.${sub}`, ids: { outcome: r.exitCode !== 0 ? 'refused' : r.sent ? 'sent' : 'not-sent' }, counts: { exitCode: r.exitCode, ...(draft !== undefined ? { draft: 1 } : {}), ...(body !== undefined ? { bodyFile: 1 } : {}) } });
   if (json) {
     process.stdout.write(
       JSON.stringify({ exitCode: r.exitCode, message: r.message, sent: !!r.sent, ...(r.requests ? { requests: r.requests } : {}), ...(r.drafts ? { drafts: r.drafts } : {}), ...(r.created ? { created: r.created } : {}), ...(r.commentId ? { commentId: r.commentId } : {}) }, null, 2) + '\n',
@@ -191,12 +210,12 @@ async function tokenMain(action: string | undefined, emailFlag: string | undefin
 const MAX_FIELD_FILE_BYTES = 64 * 1024;
 
 /**
- * A text file named by `--description-file` / `--acceptance-file`: a plain file (no link), small,
- * not a secret by its name and not under the harness home. The preview of `create`/`update` prints
- * what it read, and an agent may run that preview, so these flags must not be a way to print a
- * file into the transcript.
+ * A text file named by `--description-file` / `--acceptance-file` / `--body-file` (and the `--from`
+ * of `harness investigate`): a plain file (no link), small, not a secret by its name and not under
+ * the harness home. The preview of `create`/`update`/`comment` prints what it read, and an agent may
+ * run that preview, so these flags must not be a way to print a file into the transcript.
  */
-function readFieldFile(file: string, flag: string): { text: string } | { error: string } {
+export function readFieldFile(file: string, flag: string): { text: string } | { error: string } {
   const abs = path.resolve(file);
   let st: fs.Stats;
   try {
@@ -244,7 +263,8 @@ function ticketFields(p: ReturnType<typeof parseArgv>): TicketFields | { error: 
   if (acFile) {
     const r = readFieldFile(acFile, '--acceptance-file');
     if ('error' in r) return r;
-    ac.push(...r.text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean));
+    // Marked items keep their wrapped lines; see acceptanceItems for the three shapes a file may have.
+    ac.push(...acceptanceItems(r.text));
   }
   if (ac.length) out.acceptance = ac;
   const fb = p.flags['from-brief'];

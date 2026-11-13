@@ -148,11 +148,19 @@ export function noCi(): CiProvider {
   return { name: 'none', canRerun: false, wait: async () => ({ status: 'none', detail: 'CI skipped (--ci none): nothing checked main after the landing', durationMs: 0 }) };
 }
 
-/** owner/repo of a github.com remote URL (https, ssh or scp form); null for anything else. */
-export function githubRepoFromUrl(url: string | null | undefined): { owner: string; repo: string } | null {
+/**
+ * owner/repo of a remote URL on a GitHub host (https, ssh or scp form); null for anything else.
+ * `host` is github.com unless the caller passes the configured GitHub Enterprise Server host
+ * (`GithubHost.host`, src/github/api.ts); a remote on any other host is never a match.
+ */
+export function githubRepoFromUrl(url: string | null | undefined, host = 'github.com'): { owner: string; repo: string } | null {
   if (!url) return null;
   const u = url.trim();
-  const m = /^(?:https:\/\/(?:[^@/]+@)?github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(u);
+  // the host as a literal: every character that is not a letter or a digit is escaped
+  const h = host.toLowerCase().replace(/[^a-z0-9]/g, (c) => `\\${c}`);
+  // an ssh remote names the host without the web port
+  const sshHost = host.toLowerCase().replace(/:\d+$/, '').replace(/[^a-z0-9]/g, (c) => `\\${c}`);
+  const m = new RegExp(`^(?:https:\\/\\/(?:[^@/]+@)?${h}\\/|ssh:\\/\\/git@${sshHost}(?::\\d+)?\\/|git@${sshHost}:)([A-Za-z0-9_.-]+)\\/([A-Za-z0-9_.-]+?)(?:\\.git)?\\/?$`).exec(u);
   if (!m) return null;
   return { owner: m[1], repo: m[2] };
 }

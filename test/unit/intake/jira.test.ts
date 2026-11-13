@@ -248,7 +248,8 @@ test('Data Center, no field catalogue yet: one GET of /field resolves the Epic L
   const r = await capture(() => intakeMain(['--jira', 'SHOP-102', '--json']));
   assert.equal(seen.length, 2, seen.join('\n'));
   assert.equal(seen[0], 'https://jira.example.test/rest/api/2/field');
-  assert.equal(seen[1], `https://jira.example.test/rest/api/2/issue/SHOP-102?fields=summary,description,${META},customfield_10014,customfield_10030,customfield_10020,customfield_10016`);
+  // customfield_10042: the field named "Acceptance Criteria" in the catalogue, read for the criteria since no acceptance field is configured.
+  assert.equal(seen[1], `https://jira.example.test/rest/api/2/issue/SHOP-102?fields=summary,description,${META},customfield_10014,customfield_10030,customfield_10020,customfield_10016,customfield_10042`);
   const fields = JSON.parse(fs.readFileSync(path.join(h.harnessHome, 'jira', 'SHOP', 'fields.json'), 'utf8'));
   assert.equal(fields.partial, true);
   assert.equal(fields.named.epicLink, 'customfield_10014');
@@ -280,6 +281,67 @@ test('Data Center, no field catalogue yet: one GET of /field resolves the Epic L
   const again = await capture(() => intakeMain(['--jira', 'SHOP-102']));
   assert.equal(seen2.length, 1);
   assert.match(again.stdout, /Epic: SHOP-40 \(from Jira\); siblings unknown: no Jira cache for SHOP yet\n {2}run: harness jira fetch --from SHOP-102 --all\n/);
+});
+
+test('the criteria are read from jira.acceptanceField when set, else from the field the cache found by name, else they stay in the description', async () => {
+  fs.rmSync(path.join(h.harnessHome, 'jira'), { recursive: true, force: true });
+  process.env.HARNESS_JIRA_TOKEN = TOKEN;
+  const withField = (field: string): HttpGet =>
+    jiraMock(loadFixture(), [], {
+      answer: (u) => (u.pathname === '/rest/api/2/issue/SHOP-102' ? { status: 200, body: { key: 'SHOP-102', fields: { ...(shop102().fields as Record<string, unknown>), description: 'Staff need to see low stock.', [field]: '# GET /products/low-stock returns 200' } } } : undefined),
+    });
+  // 1. No config key: the field named "Acceptance Criteria" (customfield_10042 in the catalogue) is read and composed.
+  setJira({ baseUrl: 'https://jira.example.test' });
+  setHttpGet(withField('customfield_10042'));
+  const byName = await capture(() => intakeMain(['--jira', 'SHOP-102', '--json']));
+  assert.equal(byName.code, 0, byName.stderr);
+  assert.equal(fs.readFileSync(path.join(inboxHome(), 'SHOP-102.txt'), 'utf8'), composeTicket('Low-stock endpoint', 'Staff need to see low stock.', '# GET /products/low-stock returns 200'));
+  assert.equal(JSON.parse(byName.stdout).criteria.length, 1);
+  // 2. The config key wins over the field found by name.
+  setJira({ baseUrl: 'https://jira.example.test', acceptanceField: 'customfield_10099' });
+  const seen: string[] = [];
+  const m = withField('customfield_10099');
+  setHttpGet(async (url, headers, t) => {
+    seen.push(url);
+    return m(url, headers, t);
+  });
+  const byConfig = await capture(() => intakeMain(['--jira', 'SHOP-102', '--json']));
+  assert.equal(byConfig.code, 0, byConfig.stderr);
+  const issueUrl = seen.find((u) => u.includes('/issue/SHOP-102')) ?? '';
+  assert.match(issueUrl, /fields=summary,description,customfield_10099,/);
+  assert.doesNotMatch(issueUrl, /customfield_10042/);
+  assert.equal(fs.readFileSync(path.join(inboxHome(), 'SHOP-102.txt'), 'utf8'), composeTicket('Low-stock endpoint', 'Staff need to see low stock.', '# GET /products/low-stock returns 200'));
+  // 3. Neither: a catalogue with no such field leaves the criteria where the description has them.
+  fs.rmSync(path.join(h.harnessHome, 'jira'), { recursive: true, force: true });
+  setJira({ baseUrl: 'https://jira.example.test' });
+  const fx = loadFixture();
+  fx.field = (fx.field as Array<{ name?: string }>).filter((f) => f.name !== 'Acceptance Criteria');
+  const seen3: string[] = [];
+  setHttpGet(jiraMock(fx, seen3, { answer: (u) => (u.pathname === '/rest/api/2/issue/SHOP-102' ? { status: 200, body: shop102() } : undefined) }));
+  const none = await capture(() => intakeMain(['--jira', 'SHOP-102', '--json']));
+  assert.equal(none.code, 0, none.stderr);
+  assert.doesNotMatch(seen3.find((u) => u.includes('/issue/SHOP-102')) ?? '', /customfield_10042/);
+  assert.equal(fs.readFileSync(path.join(inboxHome(), 'SHOP-102.txt'), 'utf8'), composeTicket('Low-stock endpoint', 'Staff need to see low stock.\n\nh3. Acceptance Criteria\n# GET /products/low-stock returns the products below their threshold', null));
+  delete process.env.HARNESS_JIRA_TOKEN;
+});
+
+test('--jira never refuses: a ticket read from Jira whose text reads like a chore still gets its brief', async () => {
+  fs.rmSync(path.join(h.harnessHome, 'jira'), { recursive: true, force: true });
+  setJira({ baseUrl: 'https://jira.example.test' });
+  process.env.HARNESS_JIRA_TOKEN = TOKEN;
+  // The composed text is "h1. <summary> / h2. Description / ...": the key is not in it, and neither are criteria.
+  setHttpGet(
+    jiraMock(loadFixture(), [], {
+      answer: (u) => (u.pathname === '/rest/api/2/issue/SHOP-102' ? { status: 200, body: { key: 'SHOP-102', fields: { ...(shop102().fields as Record<string, unknown>), summary: 'Install the dependencies in every repository', description: 'Use the lockfile.' } } } : undefined),
+    }),
+  );
+  const r = await capture(() => intakeMain(['--jira', 'SHOP-102', '--json']));
+  assert.doesNotMatch(r.stderr, /not a ticket/);
+  assert.notEqual(r.code, 2, r.stderr);
+  const brief = JSON.parse(r.stdout);
+  assert.equal(brief.jiraKey, 'SHOP-102');
+  assert.match(brief.title, /Install the dependencies in every repository/);
+  delete process.env.HARNESS_JIRA_TOKEN;
 });
 
 test('Jira Cloud: the epic is the parent at the epic level, with its summary', async () => {

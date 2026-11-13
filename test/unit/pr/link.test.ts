@@ -123,3 +123,14 @@ test('without --task, the same address again says where it is linked and writes 
   r = await link(repo, '--pr', 'https://github.com/acme/app/pull/8');
   assert.match(r.stdout, /Linked pull request #8 to t-bbbbbbbbbb/);
 }));
+
+test('a pull request on a GitHub Enterprise Server links like any other, also when the server has its own port', withRepo(async (h, repo, run) => {
+  brief(h, 't-1a2b3c4d5e');
+  const url = 'https://github.example.test:8443/acme/app/pull/12';
+  const r = await link(repo, '--pr', url, '--task', 't-1a2b3c4d5e');
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(run('t-1a2b3c4d5e'), 'pr.json'), 'utf8')).url, url);
+  for (const bad of ['https://github.example.test:/acme/app/pull/12', 'https://github.example.test:x/acme/app/pull/12', 'http://github.example.test:8443/acme/app/pull/12']) {
+    assert.equal((await link(repo, '--pr', bad, '--task', 't-1a2b3c4d5e')).code, 2, bad);
+  }
+}));

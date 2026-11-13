@@ -54,6 +54,17 @@ const DENY = [
   'node /opt/tools/harness/dist/src/cli.js jira token status',
   'harness jira --project SHOP token status',
   'harness jira --repo token status',
+  // Workstream G: the GitHub token is a user-only second word, in every spelling (`github status` only reads: see ALLOW)
+  'harness github token status',
+  'harness github token set',
+  'harness github token set --from-env GH_ENTERPRISE_TOKEN',
+  'harness github token clear',
+  'node /opt/tools/harness/dist/src/cli.js github token status',
+  'harness github --json token status',
+  'bash -c "harness github token set"',
+  // a credential variable in front of the read would send that token wherever the config points
+  'GH_ENTERPRISE_TOKEN=abc harness github status https://github.example.test/acme/app/pull/7',
+  'GITHUB_TOKEN=abc harness github status',
   // the later-word rule fails closed on a flag value (documented)
   // a redirected home or credential variable on a harness run (the token would follow a config the agent wrote)
   'HARNESS_HOME=/tmp/x harness jira fetch --from SHOP-1',
@@ -121,11 +132,38 @@ const ASK = [
   'harness jira --project create update SHOP-1 --title x --yes',
   'cd /repo && harness jira comment',
   'for i in 1; do harness jira comment; done',
+  // the free-text comment (`--body-file`): the same verb, so the same prompt
+  'harness jira comment --key ABC-123 --body-file /home/u/.harness-inbox/investigations/i-1a2b3c4d5e/report.jira.txt',
+  'harness jira comment --body-file=/home/u/.harness-inbox/investigations/i-1a2b3c4d5e/report.jira.txt --key ABC-123',
+  'harness jira comment --key ABC-123 --body-file /tmp/notes/comment.txt --dry-run=no',
+  'harness jira comment --key ABC-123 --body-file /tmp/notes/comment.txt --json',
+  'node /opt/tools/harness/dist/src/cli.js jira comment --key ABC-123 --body-file /tmp/notes/comment.txt',
 ];
 
 const ALLOW = [
   // the preview forms of the Jira writes send nothing
   'harness jira comment --dry-run',
+  'harness jira comment --key ABC-123 --body-file /home/u/.harness-inbox/investigations/i-1a2b3c4d5e/report.jira.txt --dry-run',
+  'harness jira comment --dry-run --key ABC-123 --body-file=/tmp/notes/comment.txt',
+  'node /opt/tools/harness/dist/src/cli.js jira comment --key ABC-123 --body-file /tmp/notes/comment.txt --dry-run --json',
+  // investigation mode: every verb is the agent's (it reads, and writes only its own record and inbox folder)
+  'harness investigate start --jira ABC-123',
+  'harness investigate start --question "Why do retries stop after three failures?" --repo ../api',
+  'harness investigate start --from /home/u/.harness-inbox/question.txt',
+  'harness investigate check',
+  'harness investigate check i-1a2b3c4d5e --json',
+  'harness investigate verify',
+  'harness investigate verify i-1a2b3c4d5e --from /home/u/.harness-inbox/investigations/i-1a2b3c4d5e/verdicts.json',
+  'harness investigate finish',
+  'harness investigate show i-1a2b3c4d5e',
+  'harness investigate list',
+  // review mode: the start of a peer review (reads GitHub, fetches one commit), and giving one up
+  'harness investigate start --pr https://github.example.test/acme/app/pull/7',
+  'harness investigate start --pr https://github.example.test/acme/app/pull/7 --quick --repo ../app',
+  'harness investigate close',
+  'harness investigate close i-1a2b3c4d5e --json',
+  'node /opt/tools/harness/dist/src/cli.js investigate check',
+  'harness intake --jira ABC-123 --as-ticket',
   'harness jira create --dry-run',
   'harness jira create --draft /tmp/x.ticket.txt',
   'harness jira create --draft /tmp/x.ticket.txt --yes --dry-run',
@@ -184,6 +222,13 @@ const ALLOW = [
   'harness learn retro --since 7d',
   'harness task link --pr https://github.com/acme/app/pull/7',
   'harness reviews fetch --repo acme/app',
+  // Workstream G: the pull request status only reads GitHub
+  'harness github',
+  'harness github status',
+  'harness github status https://github.com/acme/app/pull/7',
+  'harness github status https://github.example.test/acme/app/pull/7 --json',
+  'harness github status --task t-1a2b3c4d5e --no-comments',
+  'node /opt/tools/harness/dist/src/cli.js github status https://github.example.test/acme/app/pull/7',
   'harness intake --from -',
   'harness task next',
   'harness task claim T-003 --by claude',
@@ -231,12 +276,48 @@ test('the Jira writes ask the user through the agent prompt when they would send
     ['harness jira update SHOP-1 --acceptance-file .env --dry-run', 'secrets'],
     ['harness jira create --draft /tmp/hh/x.ticket.txt', 'protect'],
     ['harness jira create --draft=/tmp/hh/judgment/x.ticket.txt --yes', 'protect'],
+    // --body-file is a file argument like the others: the preview would print it, the send would post it
+    ['harness jira comment --key ABC-123 --body-file ~/.harness/secrets/jira.json --dry-run', 'secrets'],
+    ['harness jira comment --key ABC-123 --body-file=.env', 'secrets'],
+    ['harness jira comment --dry-run --key ABC-123 --body-file /home/u/.ssh/id_rsa', 'secrets'],
+    ['harness jira comment --key ABC-123 --body-file ../app/.env.production --dry-run', 'secrets'],
+    ['harness jira comment --key ABC-123 --body-file /tmp/hh/investigations/i-1a2b3c4d5e.json --dry-run', 'protect'],
+    ['harness jira comment --key ABC-123 --body-file=/tmp/hh/config.json', 'protect'],
+    ['node /opt/tools/harness/dist/src/cli.js jira comment --key ABC-123 --body-file /tmp/hh/investigations/i-1a2b3c4d5e/verdicts.json', 'protect'],
   ] as const) {
     const d = run(c);
     assert.equal(d.decision, 'deny', `expected deny: ${c} -> ${d.decision} ${d.rail}: ${d.reason}`);
     assert.equal(d.rail, rail, c);
   }
   assert.equal(run('harness jira create --description-file /tmp/notes/desc.txt --dry-run').decision, 'allow');
+  // the preview of a --body-file comment is stated as an explicit allow, so the agent's own ask rule on the verb does not prompt for it
+  const preview = run('harness jira comment --key ABC-123 --body-file /tmp/notes/comment.txt --dry-run');
+  assert.deepEqual([preview.decision, preview.explicit], ['allow', true]);
+  // jira.agentWrites user: the free-text comment is denied in both forms, like every other Jira write
+  for (const c of ['harness jira comment --key ABC-123 --body-file /tmp/notes/comment.txt', 'harness jira comment --key ABC-123 --body-file /tmp/notes/comment.txt --dry-run']) {
+    const d = user(c);
+    assert.equal(d.decision, 'deny', c);
+    assert.match(d.reason, /jira\.agentWrites is set to user/);
+  }
+});
+
+test('investigation mode: its code is not loaded from interpreter code (the guard could not read which command runs), and its verbs carry no admin word', () => {
+  for (const c of [
+    'node -e "require(\'/opt/h/dist/src/investigate/store\').saveInvestigation({})"',
+    'node -e "require(\'/opt/h/dist/src/investigate/verify.js\').saveVerdicts({})"',
+    'node -e "import(\'/opt/h/dist/src/investigate/who.js\')"',
+    'node -e "require(\'C:\\\\h\\\\dist\\\\src\\\\investigate\\\\store\')"',
+    'node -e "require(\'/opt/h/dist/src/commands/investigate\').main([\'finish\'])"',
+  ]) {
+    const d = run(c);
+    assert.equal(d.decision, 'deny', `expected deny: ${c} -> ${d.decision} ${d.rail}: ${d.reason}`);
+    assert.equal(d.rail, 'harness-admin', c);
+    assert.match(d.reason, /loads the harness CLI from interpreter code/);
+  }
+  // an admin flag on an investigate verb is still the user's, and a redirected home is still refused
+  for (const c of ['harness investigate start --question x --from-install', 'HARNESS_HOME=/tmp/x harness investigate check', 'harness investigate $(echo finish)']) {
+    assert.equal(run(c).decision, 'deny', c);
+  }
 });
 
 test('understand area --force brings back a note the user reverted: the flag is the user\'s in any argument order', () => {
@@ -380,7 +461,7 @@ test('a later admin word is named as a user-only verb (it may be a flag value); 
   const env = run('HARNESS_HOME=/tmp/x harness jira fetch --from SHOP-1');
   assert.equal(env.decision, 'deny');
   assert.equal(env.rail, 'harness-admin');
-  assert.match(env.reason, /the harness is being run with a redirected home or credential variable \(HARNESS_HOME\)/);
+  assert.match(env.reason, /the harness is being run with a variable that redirects its home, a credential, or what its own process loads or talks to \(HARNESS_HOME\)/);
   for (const agent of ['claude', 'codex', 'devin'] as const) {
     for (const c of ['harness jira token status', 'HARNESS_HOME=/tmp/x harness jira fetch --from SHOP-1']) {
       const d = evaluate({ ...base, agent, toolName: agent === 'devin' ? 'exec' : 'Bash', toolInput: { command: c } });
@@ -518,6 +599,28 @@ test('F29: every way of running the CLI is recognised as the harness (path spell
     const d = run(c);
     assert.equal(d.decision, 'allow', `expected allow: ${c} -> ${d.rail}: ${d.reason}`);
   }
+});
+
+test('code that loads the GitHub client, the token store or a command module from an interpreter is denied like the CLI itself', () => {
+  for (const c of [
+    'node -e "require(\'/opt/h/dist/src/github/token\').loadGithubCredentials()"',
+    'node -e "console.log(require(\'/opt/h/dist/src/github/token.js\').resolveGithubToken({ host: \'github.com\' }))"',
+    'node -e "import(\'/opt/h/dist/src/github/api.js\').then((m) => m.githubGet())"',
+    'node -e "require(\'agent-harness/dist/src/github/status\')"',
+    'node -e "require(\'/opt/h/dist/src/./github/token\')"',
+    'node -e "require(\'/opt/h/dist/src/commands/github\').main([\'token\',\'status\'])"',
+  ]) {
+    const d = run(c);
+    assert.equal(d.decision, 'deny', `expected deny: ${c} -> ${d.decision} ${d.rail}: ${d.reason}`);
+    assert.equal(d.rail, 'harness-admin', c);
+    assert.match(d.reason, /loads the harness CLI from interpreter code/);
+  }
+  // the token file itself is a secret by its path, whatever reads it
+  for (const c of ['cat ~/.harness/secrets/github.json', 'node -e "console.log(require(\'fs\').readFileSync(process.env.HOME + \'/.harness/secrets/github.json\', \'utf8\'))"']) {
+    const d = run(c);
+    assert.equal(d.decision, 'deny', `expected deny: ${c} -> ${d.decision}`);
+  }
+  for (const c of ['node -e "require(\'./lib/github/client\')"', 'node -e "require(\'./src/github\')"']) assert.equal(run(c).decision, 'allow', c);
 });
 
 test('F29: shell keywords do not hide a command from the other rails', () => {

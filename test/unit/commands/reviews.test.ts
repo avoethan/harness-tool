@@ -143,3 +143,81 @@ test('import: pasted comments, one per paragraph, into the same file', async () 
     h.cleanup();
   }
 });
+
+// ---------------------------------------------------------------------------
+// The configured GitHub host (github.baseUrl, machine config only)
+// ---------------------------------------------------------------------------
+
+test('with github.baseUrl set, fetch reads that server (<baseUrl>/api/v3) with the kept token, follows the Link header there only, and writes the host into the file; a repository overlay cannot change the host', async () => {
+  const { defaultConfig, saveConfig } = await import('../../../src/lib/config');
+  const { saveGithubCredentials } = await import('../../../src/github/token');
+  const h = tempHome('harness-reviews-ghe-');
+  const names = ['GITHUB_TOKEN', 'GH_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN'];
+  const prev = names.map((n) => process.env[n]);
+  for (const n of names) delete process.env[n];
+  // a github.com token in the environment must not go to the enterprise host
+  process.env.GITHUB_TOKEN = TOKEN;
+  const kept = 'kept-enterprise-token-not-real';
+  const cwd = process.cwd();
+  const seen: Array<{ url: string; auth: string }> = [];
+  const first = 'https://github.example.test/api/v3/repos/acme/app/pulls/comments?per_page=100&sort=created&direction=desc';
+  const second = 'https://github.example.test/api/v3/repositories/1/pulls/comments?per_page=100&page=2';
+  const restore = setHttpGet(
+    mock(
+      {
+        [first]: { status: 200, link: `<${second}>; rel="next"`, body: [{ ...comment(1, 'Please use the logger instead of console.log here.', 'alice'), pull_request_url: 'https://github.example.test/api/v3/repos/acme/app/pulls/7' }] },
+        // the second page points at another host: it is not followed
+        [second]: { status: 200, link: '<https://evil.example.test/api/v3/more?page=3>; rel="next"', body: [{ ...comment(2, 'Wrap this handler in asyncHandler.', 'bob'), pull_request_url: 'https://github.example.test/api/v3/repos/acme/app/pulls/7' }] },
+      },
+      seen,
+    ),
+  );
+  try {
+    saveConfig(defaultConfig({ workspaceRoot: h.workspace, github: { baseUrl: 'https://github.example.test' } }));
+    const repo = gitRepo(path.join(h.root, 'app'), { 'README.md': '# app\n', '.harness/config.json': JSON.stringify({ github: { baseUrl: 'https://evil.example.test' } }) });
+    process.chdir(repo);
+    // no kept token yet: the fallback names the token command, and nothing is sent
+    const none = await capture(() => reviews(['fetch', '--repo', 'acme/app', '--path', repo]));
+    assert.equal(none.code, 0);
+    assert.match(none.stdout, /no token for github\.example\.test: the user runs `harness github token set` in a terminal/);
+    assert.equal(seen.length, 0);
+    saveGithubCredentials({ host: 'github.example.test', token: kept });
+    const r = await capture(() => reviews(['fetch', '--repo', 'acme/app', '--path', repo]));
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(seen.map((s) => s.url), [first, second], 'the configured host only: not the overlay host, not the other host of the Link header');
+    assert.ok(seen.every((s) => s.auth === `Bearer ${kept}`), 'the kept enterprise token, not the github.com one');
+    assert.match(r.stdout, /Fetched 2 review comment\(s\) from 2 page\(s\) for acme\/app/);
+    const text = fs.readFileSync(path.join(h.harnessHome, 'reviews', `${repoIdFor(repo)}.json`), 'utf8');
+    const j = JSON.parse(text);
+    assert.equal(j.host, 'github.example.test');
+    assert.deepEqual(j.comments.map((c: { pr: string }) => c.pr), ['7', '7']);
+    assert.ok(!text.includes(kept) && !r.stdout.includes(kept) && !r.stderr.includes(kept), 'token never stored in the file or printed');
+  } finally {
+    process.chdir(cwd);
+    setHttpGet(restore);
+    names.forEach((n, i) => {
+      if (prev[i] === undefined) delete process.env[n];
+      else process.env[n] = prev[i];
+    });
+    h.cleanup();
+  }
+});
+
+test('a file read from github.com carries no host; one read from another host is replaced, not merged, when the host changes', async () => {
+  const { saveReviews } = await import('../../../src/commands/reviews');
+  const { GITHUB_COM } = await import('../../../src/github/api');
+  const h = tempHome('harness-reviews-host-');
+  try {
+    const one = { body: 'Use the logger here.', pr: '7', author: 'x', accepted: false };
+    const two = { body: 'Name files in kebab-case.', pr: '7', author: 'y', accepted: false };
+    const com = saveReviews('app-1a2b3c', 'acme/app', 'github-api', [one], []);
+    assert.equal('host' in com, false);
+    assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(h.harnessHome, 'reviews', 'app-1a2b3c.json'), 'utf8'))), ['version', 'repo', 'source', 'fetchedAt', 'notes', 'comments', 'clusters'], 'the github.com file is as before');
+    assert.equal(saveReviews('app-1a2b3c', 'acme/app', 'github-api', [two], [], GITHUB_COM).comments.length, 2, 'same host: merged');
+    const ghe = saveReviews('app-1a2b3c', 'acme/app', 'github-api', [two], [], { host: 'github.example.test', web: 'https://github.example.test', api: 'https://github.example.test/api/v3', enterprise: true });
+    assert.equal(ghe.host, 'github.example.test');
+    assert.equal(ghe.comments.length, 1, 'another server: acme/app#7 there is another pull request');
+  } finally {
+    h.cleanup();
+  }
+});

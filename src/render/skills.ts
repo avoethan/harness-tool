@@ -9,7 +9,9 @@
  *                 nothing else.
  *   body          `{{#team}}...{{/team}}` / `{{#personal}}...{{/personal}}`
  *                 sections kept for the setting; `{{CLI_NOTE}}` and
- *                 `{{GATE_ATTEMPTS}}` and `{{INBOX}}` (the pasted-ticket folder) filled in.
+ *                 `{{GATE_ATTEMPTS}}` and `{{INBOX}}` (the pasted-ticket folder) filled in,
+ *                 and `{{INSTALL}}` (how to install a repository's dependencies:
+ *                 the machine's `verify.installCommand`, else the lockfile's tool).
  *
  * Locations (RESEARCH 7.4):
  *   team      Claude ~/.claude/skills/<name>/SKILL.md; Devin and Codex share
@@ -22,6 +24,7 @@
  * `references/house-notes.md`, which the skill tells the agent to read.
  */
 import * as path from 'node:path';
+import { installArgv } from '../lib/config';
 import { inboxHomeFor } from '../lib/paths';
 import type { AgentId } from '../types';
 import { readTextOr } from '../lib/fsx';
@@ -63,6 +66,18 @@ export function applyConditionals(text: string, flags: Record<string, boolean>):
   return out;
 }
 
+/**
+ * How the agent installs a repository's dependencies, as the sentence the task
+ * skill completes: the command the user set for this machine
+ * (`verify.installCommand`, checked again by `installArgv`), else the tool the
+ * repository's lockfile belongs to. The rendered permissions allow the set command.
+ */
+export function installRule(ctx: RenderContext): string {
+  const argv = installArgv(ctx.config);
+  if (argv) return `run \`${argv.join(' ')}\` (the install command the user set for this machine).`;
+  return "use the lockfile's tool (`npm ci`, `pnpm install --frozen-lockfile` or `yarn install --frozen-lockfile`).";
+}
+
 export function renderSkill(name: SkillName, ctx: RenderContext, agent: AgentId): string {
   const tpl = readTemplate(ctx.packageRoot, `skills/${name}/SKILL.md`);
   const fm = parseFrontMatter(tpl);
@@ -80,7 +95,8 @@ export function renderSkill(name: SkillName, ctx: RenderContext, agent: AgentId)
   body = body
     .replace(/\{\{CLI_NOTE\}\}/g, note)
     .replace(/\{\{GATE_ATTEMPTS\}\}/g, String(ctx.config?.caps?.gateAttempts ?? DEFAULT_CAPS.gateAttempts))
-    .replace(/\{\{INBOX\}\}/g, inboxHomeFor(ctx.harnessHome).split(path.sep).join('/'));
+    .replace(/\{\{INBOX\}\}/g, inboxHomeFor(ctx.harnessHome).split(path.sep).join('/'))
+    .replace(/\{\{INSTALL\}\}/g, () => installRule(ctx));
   body = body.replace(/\n{3,}/g, '\n\n');
   return renderFrontMatter(data) + '\n' + body.replace(/^\n+/, '');
 }
@@ -168,7 +184,7 @@ export function renderSkills(ctx: RenderContext): RenderedFile[] {
         hunks: [
           {
             checkId: `render.skill.${name}`,
-            reason: `${name} skill for ${home.agents.join(' and ')}${USER_INVOKED.has(name) ? ' (user-invoked only)' : ' (the order of work for every task)'}`,
+            reason: `${name} skill for ${home.agents.join(' and ')}${USER_INVOKED.has(name) ? ' (user-invoked only)' : ' (the order of work for every change to code)'}`,
             provenance: `template skills/${name}/SKILL.md (harness ${ctx.harnessVersion})`,
             contentHash: sha256(content),
           },

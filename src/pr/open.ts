@@ -3,7 +3,9 @@
  * See src/pr/README.md.
  *
  * The one place the harness writes to GitHub. The guard denies `harness pr ...` from every agent
- * (HARNESS_ADMIN_SUBS), so only a person in a terminal reaches it.
+ * (HARNESS_ADMIN_SUBS), so only a person in a terminal reaches it. The host is github.com, or the
+ * GitHub Enterprise Server named by `github.baseUrl` in the machine config (src/github/api.ts); the
+ * token comes from the shared resolver (src/github/token.ts) and goes to that host's API only.
  */
 import * as fs from 'node:fs';
 import * as https from 'node:https';
@@ -20,10 +22,10 @@ import { branchExists, git, gitOk, mainBranchName, mainWorktreeRoot, remoteFor, 
 import { inferTask } from '../land/land';
 import { readLanding } from '../land/record';
 import { readRunState } from '../runctl/run';
-import { resolveToken } from '../commands/reviews';
-import type { HttpResponse } from '../commands/reviews';
+import type { HttpResponse } from '../lib/http';
+import { configuredGithubHost, GITHUB_COM, headerSafeToken, type GithubHost } from '../github/api';
+import { resolveGithubToken } from '../github/token';
 
-export const API_HOST = 'api.github.com';
 const MAX_BODY = 60_000;
 
 export type HttpSend = (method: 'GET' | 'POST', url: string, headers: Record<string, string>, body: string | null, timeoutMs: number) => Promise<HttpResponse>;
@@ -162,14 +164,18 @@ function remoteTip(mainRoot: string, remote: string, branch: string): { ok: true
   return { ok: true, sha: line ? line.split('\t')[0].trim() : null };
 }
 
-async function call(method: 'GET' | 'POST', url: string, token: string, body: string | null): Promise<{ ok: true; res: HttpResponse } | { ok: false; message: string }> {
+async function call(method: 'GET' | 'POST', url: string, token: string, body: string | null, host: GithubHost = GITHUB_COM): Promise<{ ok: true; res: HttpResponse } | { ok: false; message: string }> {
   let u: URL;
   try {
     u = new URL(url);
   } catch {
     return { ok: false, message: 'bad url' };
   }
-  if (u.protocol !== 'https:' || u.hostname !== API_HOST) return { ok: false, message: `refusing to call ${u.hostname}: only ${API_HOST} is allowed` };
+  // only the API of the configured host, under its API path, is ever called
+  const api = new URL(host.api);
+  const prefix = api.pathname.replace(/\/+$/, '');
+  if (u.protocol !== 'https:' || u.username || u.password || u.host !== api.host || (prefix !== '' && !u.pathname.startsWith(`${prefix}/`))) return { ok: false, message: `refusing to call ${u.hostname}: only ${api.host} is allowed` };
+  if (!headerSafeToken(token)) return { ok: false, message: 'the GitHub token has characters a token never has (a space, a line break); set it again' };
   const headers = { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`, 'User-Agent': 'harness-pr', 'X-GitHub-Api-Version': '2022-11-28' };
   try {
     return { ok: true, res: await httpSend(method, url, headers, body, 30_000) };
@@ -215,8 +221,12 @@ export async function openPr(opts: PrOptions): Promise<PrResult> {
   if (!local) return fail(`no branch ${branch} in ${path.basename(mainRoot)}; the task's work must be committed on it, then push the branch yourself: git push -u origin ${branch}`);
   const remote = remoteFor(mainRoot, branch);
   if (!remote) return fail(`${path.basename(mainRoot)} has no remote; add one and push the branch yourself first: git push -u origin ${branch}`);
-  const gh = githubRepoFromUrl(gitOk(mainRoot, ['config', '--get', `remote.${remote}.url`], 5000));
-  if (!gh) return fail(`remote ${remote} is not a github.com repository; \`harness pr open\` only opens GitHub pull requests`);
+  // github.com, or the server named by github.baseUrl in the machine config (never a repository overlay)
+  const hostR = configuredGithubHost();
+  if (!hostR.ok) return fail(hostR.message, 2);
+  const host = hostR.host;
+  const gh = githubRepoFromUrl(gitOk(mainRoot, ['config', '--get', `remote.${remote}.url`], 5000), host.host);
+  if (!gh) return fail(`remote ${remote} is not a ${host.host} repository; \`harness pr open\` only opens GitHub pull requests${host.enterprise ? ' on the host github.baseUrl names' : ''}`);
   const tip = remoteTip(mainRoot, remote, branch);
   if (!tip.ok) return fail(`cannot read ${remote}: ${tip.detail}; check the remote, then push the branch yourself: git push -u ${remote} ${branch}`);
   if (tip.sha !== local) {
@@ -233,13 +243,13 @@ export async function openPr(opts: PrOptions): Promise<PrResult> {
   const base = defaultBase(mainRoot, remote, opts.base);
   const request: PrRequest = {
     method: 'POST',
-    url: `https://${API_HOST}/repos/${gh.owner}/${gh.repo}/pulls`,
+    url: `${host.api}/repos/${gh.owner}/${gh.repo}/pulls`,
     body: { title: titleFor(mainRoot, taskId), body: text, head: branch, base, draft: !!opts.draft },
   };
   if (opts.dryRun) return { exitCode: 0, message: `Dry run: would open a pull request ${branch} -> ${base} in ${gh.owner}/${gh.repo}; nothing was sent.`, request };
 
-  const tok = resolveToken(env);
-  if (!tok) return fail('no GitHub token: set GITHUB_TOKEN or GH_TOKEN, or sign in with `gh auth login`, then run this again');
+  const tok = resolveGithubToken(host, env);
+  if (!tok) return fail(host.enterprise ? `no GitHub token for ${host.host}: run \`harness github token set\`, then run this again` : 'no GitHub token: set GITHUB_TOKEN or GH_TOKEN, or sign in with `gh auth login`, then run this again');
   const save = (rec: PrRecord): void => {
     try {
       writeJson(path.join(wu.dir, 'pr.json'), rec);
@@ -248,8 +258,8 @@ export async function openPr(opts: PrOptions): Promise<PrResult> {
     }
   };
 
-  const listUrl = `https://${API_HOST}/repos/${gh.owner}/${gh.repo}/pulls?state=open&per_page=5&head=${encodeURIComponent(`${gh.owner}:${branch}`)}`;
-  const found = await call('GET', listUrl, tok.token, null);
+  const listUrl = `${host.api}/repos/${gh.owner}/${gh.repo}/pulls?state=open&per_page=5&head=${encodeURIComponent(`${gh.owner}:${branch}`)}`;
+  const found = await call('GET', listUrl, tok.token, null, host);
   if (!found.ok) return fail(found.message);
   if (found.res.status !== 200) return fail(apiError(found.res.status, found.res.body));
   try {
@@ -264,7 +274,7 @@ export async function openPr(opts: PrOptions): Promise<PrResult> {
     return fail('GitHub answered with something that is not JSON');
   }
 
-  const made = await call('POST', request.url, tok.token, JSON.stringify(request.body));
+  const made = await call('POST', request.url, tok.token, JSON.stringify(request.body), host);
   if (!made.ok) return fail(made.message);
   if (made.res.status !== 201 && made.res.status !== 200) return fail(apiError(made.res.status, made.res.body));
   try {

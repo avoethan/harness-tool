@@ -17,10 +17,30 @@ const SECTION_TEXT = {
   tasks: 'One row per task, keyed by the first 12 characters of the ticket hash (never the title).',
   learning: 'Mistakes the learning loop captured and what became of them.',
   caps: 'Times a cap stopped work.',
+  checkCorrections: 'Acceptance checks set right by hand with `harness correct`, by what was corrected. Each one is a check intake picked wrongly.',
+  peerReviews: 'Peer reviews of pull requests drafted with `harness investigate start --pr`, and those sent with `harness github review send` after the user approved. Comments are the ones on changed lines; a pre-existing finding goes into the review body.',
   perTicket: 'One row per task folder with the headline numbers of its digest (`harness digest` prints the whole page); the ticket is the first 12 characters of the ticket hash.',
   rails: 'Tool calls the guard denied, by the rail that denied them.',
   selfcheck: 'Self-check steps the user ran on the work machine and recorded.',
 } as const;
+
+const CORRECTION_WORDS: Record<string, string> = {
+  repo: 'the repository',
+  method: 'the request method',
+  path: 'the route',
+  status: 'the expected status',
+  kind: 'the kind of check',
+  existingTest: 'linked an existing test',
+  keepsPassing: 'already true before the change',
+  other: 'something else',
+};
+
+const REVIEW_CLASS_WORDS: Record<string, string> = {
+  correctness: 'correctness',
+  criteria: 'acceptance criteria',
+  standards: 'team standards',
+  preExisting: 'pre-existing (not changed by the pull request)',
+};
 
 const OUTCOME_WORDS: Record<string, string> = {
   merged: 'merged',
@@ -119,6 +139,18 @@ export function renderMarkdown(r: Report): string {
   L.push('## Learning loop', '', SECTION_TEXT.learning, '', ...table(['Event', 'Lessons'], [['captured', l.captured], ['proven', l.proven], ['approved', l.approved], ['expired', l.expired]]), '');
   const c = r.caps ?? { tasksAtGateCap: 0, stopReleasesAtCap: 0 };
   L.push('## Caps', '', SECTION_TEXT.caps, '', ...table(['Cap', 'Hits'], [['tasks released at the gate attempt cap', c.tasksAtGateCap], ['Stop hook releases at the cap', c.stopReleasesAtCap]]), '');
+
+  const cc = r.checkCorrections;
+  if (cc && cc.corrections) {
+    const rows: Array<[string, number]> = [['corrections', cc.corrections], ['tickets with a correction', cc.tickets], ...Object.entries(cc.byField).map(([k, v]) => [`corrected: ${CORRECTION_WORDS[k] ?? k}`, v] as [string, number])];
+    L.push('## Check corrections', '', SECTION_TEXT.checkCorrections, '', ...table(['Item', 'Count'], rows), '');
+  }
+
+  const pr = r.peerReviews;
+  if (pr && (pr.drafted || pr.sent)) {
+    const rows: Array<[string, number]> = [['reviews drafted', pr.drafted], ['reviews sent', pr.sent], ['comments drafted', pr.commentsDrafted], ['comments sent', pr.commentsSent], ...Object.entries(pr.byClass).map(([k, v]) => [`findings drafted: ${REVIEW_CLASS_WORDS[k] ?? 'other'}`, v] as [string, number])];
+    L.push('## Peer reviews', '', SECTION_TEXT.peerReviews, '', ...table(['Item', 'Count'], rows), '');
+  }
 
   L.push('## Self-checks', '', SECTION_TEXT.selfcheck, '');
   const sc = r.selfcheck ?? {};

@@ -17,7 +17,7 @@
 import type { GateContext } from './context';
 import { matchGlob } from '../discover/glob';
 import { run } from '../lib/exec';
-import { declaresBin, failureLines, readPackageJson, resolveBin, runScript, scriptCommand } from './scripts';
+import { declaresBin, failureLines, installAdvice, readPackageJson, resolveBin, runScript, scriptCommand } from './scripts';
 import { capReasons, fail, pass, skip, type FailureIdentity, type StepDef, type StepOutcome } from './steps';
 import { inCheckout, outputIdentity, rootsFor } from './baseline';
 
@@ -92,13 +92,13 @@ export function runAffected(ctx: GateContext, at?: string): StepOutcome {
   const changed = ctx.diff.flatMap((d) => (d.oldPath ? [d.oldPath, d.path] : [d.path]));
   if (ctx.baseEntries.has('nx.json')) {
     const nx = resolveBin(ctx.root, ctx.root, 'nx');
-    if (!nx) return declaresBin(ctx.basePkg, 'nx') ? fail(["nx is declared in package.json but not installed; run the repository's install, then the gate again"]) : skip('nx.json is present but nx is neither declared nor installed; the affected projects were not run');
+    if (!nx) return declaresBin(ctx.basePkg, 'nx') ? fail([`nx is declared in package.json but not installed; ${installAdvice(ctx.config)}, then the gate again`]) : skip('nx.json is present but nx is neither declared nor installed; the affected projects were not run');
     if (!changed.length) return pass('no changed files, so no affected projects');
     return runTool(ctx, nx, ['affected', '-t', 'test', 'lint', `--files=${changed.join(',')}`], 'nx affected -t test lint', at);
   }
   if (ctx.baseEntries.has('turbo.json')) {
     const turbo = resolveBin(ctx.root, ctx.root, 'turbo');
-    if (!turbo) return declaresBin(ctx.basePkg, 'turbo') ? fail(["turbo is declared in package.json but not installed; run the repository's install, then the gate again"]) : skip('turbo.json is present but turbo is neither declared nor installed; the affected packages were not run');
+    if (!turbo) return declaresBin(ctx.basePkg, 'turbo') ? fail([`turbo is declared in package.json but not installed; ${installAdvice(ctx.config)}, then the gate again`]) : skip('turbo.json is present but turbo is neither declared nor installed; the affected packages were not run');
     if (!changed.length) return pass('no changed files, so no affected packages');
     return runTool(ctx, turbo, ['run', 'test', 'lint', `--filter=...[${ctx.base}]`], 'turbo run test lint (affected since the base)', at);
   }

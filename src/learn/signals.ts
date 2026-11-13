@@ -27,10 +27,12 @@ import { sha256 } from '../lib/hash';
 import { instrumentAt } from '../lib/log';
 import { harnessHome, runsDir } from '../lib/paths';
 import { classifyCorrection, type CorrectionClass } from '../hooks/capture';
-import { fetchReviewComments, localRepoFor, resolveToken, saveReviews, toStored, type ReviewFile, type StoredComment, type TokenRunner } from '../commands/reviews';
+import { fetchReviewComments, localRepoFor, saveReviews, toStored, type ReviewFile, type StoredComment } from '../commands/reviews';
+import { configuredGithubHost, GITHUB_COM } from '../github/api';
+import { resolveGithubToken, type TokenRunner } from '../github/token';
 
 const MAX_SEEN = 5000;
-const PR_URL_RE = /^https:\/\/([A-Za-z0-9.-]+)\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)\/?$/;
+const PR_URL_RE = /^https:\/\/([A-Za-z0-9.-]+(?::\d{1,5})?)\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)\/?$/;
 
 export interface PrLink {
   /** `<host>/<owner>/<repo>/<number>`, lower case. */
@@ -90,32 +92,40 @@ export interface FetchOutcome {
 }
 
 /**
- * Fetch the review comments of every GitHub repository a linked pull request
- * belongs to (read-only, `harness reviews fetch`'s reader and file). No token
- * is one line, never an error.
+ * Fetch the review comments of every repository a linked pull request
+ * belongs to, on the configured GitHub host (`github.baseUrl` of the machine
+ * config; unset: github.com), read-only, through `harness reviews fetch`'s
+ * reader and file. No token is one line, never an error; a pull request on
+ * any other host is named in one line and never asked.
  */
 export async function fetchLinkedReviews(index: Map<string, PrLink>, o: { maxPages?: number; env?: NodeJS.ProcessEnv; gh?: TokenRunner } = {}): Promise<FetchOutcome> {
-  const slugs = [...new Set([...index.values()].filter((l) => l.host === 'github.com').map((l) => l.slug))].sort();
   const out: FetchOutcome = { repos: 0, fetched: 0, lines: [] };
-  // Another host (GitHub Enterprise) is never asked: say so once per host instead of skipping it silently.
+  const hostR = configuredGithubHost();
+  if (!hostR.ok) {
+    out.lines.push('Reviews: github.baseUrl in the config is not a valid address, so review comments were not fetched (the user fixes it with harness config set github.baseUrl)');
+    return out;
+  }
+  const host = hostR.host;
+  const slugs = [...new Set([...index.values()].filter((l) => l.host === host.host).map((l) => l.slug))].sort();
+  // Another host is never asked: say so once per host instead of skipping it silently.
   const elsewhere = new Map<string, number>();
-  for (const l of index.values()) if (l.host !== 'github.com') elsewhere.set(l.host, (elsewhere.get(l.host) ?? 0) + 1);
-  for (const [host, n] of [...elsewhere].sort()) out.lines.push(`Reviews: ${n} linked pull request${n === 1 ? '' : 's'} on ${host} not read; review comments are read from github.com only`);
+  for (const l of index.values()) if (l.host !== host.host) elsewhere.set(l.host, (elsewhere.get(l.host) ?? 0) + 1);
+  for (const [h, n] of [...elsewhere].sort()) out.lines.push(`Reviews: ${n} linked pull request${n === 1 ? '' : 's'} on ${h} not read; review comments are read from ${host.host} only`);
   if (!slugs.length) return out;
-  const tok = resolveToken(o.env, o.gh);
+  const tok = resolveGithubToken(host, o.env, { gh: o.gh });
   if (!tok) {
-    out.lines.push('Reviews: no GitHub token (GITHUB_TOKEN, GH_TOKEN or gh auth login), so review comments were not fetched');
+    out.lines.push(host.enterprise ? `Reviews: no GitHub token for ${host.host} (the user runs harness github token set), so review comments were not fetched` : 'Reviews: no GitHub token (GITHUB_TOKEN, GH_TOKEN or gh auth login), so review comments were not fetched');
     return out;
   }
   for (const slug of slugs) {
-    const res = await fetchReviewComments(slug, tok.token, o.maxPages ?? 3);
+    const res = await fetchReviewComments(slug, tok.token, o.maxPages ?? 3, 30000, host);
     if (!res.ok) {
       out.lines.push(`Reviews: ${slug} not fetched (${res.status ? `GitHub answered ${res.status}` : res.message})`);
       continue;
     }
     const stored = res.comments.map(toStored).filter((x): x is StoredComment => !!x);
     const local = localRepoFor(slug);
-    saveReviews(local.id, slug, 'github-api', stored, ['fetched by harness learn cycle for a linked pull request']);
+    saveReviews(local.id, slug, 'github-api', stored, ['fetched by harness learn cycle for a linked pull request'], host);
     out.repos++;
     out.fetched += stored.length;
     out.lines.push(`Reviews: fetched ${stored.length} comment(s) for ${slug}`);
@@ -166,9 +176,11 @@ export function emitReviewSignals(o: { now?: Date; index?: Map<string, PrLink>; 
     const id = name.slice(0, -'.json'.length);
     const seen = new Set(cursor.seen[id] ?? []);
     const slug = file.repo.toLowerCase();
+    // the host the file was read from (written down only when it is not github.com)
+    const host = typeof file.host === 'string' && file.host ? file.host.toLowerCase() : GITHUB_COM.host;
     for (const c of file.comments) {
       if (!c || !c.pr || typeof c.body !== 'string') continue;
-      const link = index.get(`github.com/${slug}/${c.pr}`);
+      const link = index.get(`${host}/${slug}/${c.pr}`);
       if (!link) continue;
       const key = sha256(`${c.pr}\n${c.body}`);
       if (seen.has(key)) continue;

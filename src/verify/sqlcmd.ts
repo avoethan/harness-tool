@@ -295,7 +295,7 @@ export function checkSelectOnly(sql: string, runDb: string): string | null {
 /** A recipe or query against a database marked read-only: refused unless the classifier proves it reads. */
 export function checkReadOnlyTarget(sql: string, database: string): string | null {
   const v = classifyReadOnlySql(sql, { databases: [database] });
-  return v.ok ? null : `${database} is marked read-only: this statement could write (${v.word}); stop and ask the user to run it or approve it`;
+  return v.ok ? null : `${database} is marked read-only: this statement could write (${v.word}); stop and ask the user to run it or approve it${v.hint ? '. ' + v.hint.replace(/\.$/, '') : ''}`;
 }
 
 /** Hand-written recipe SQL: data statements allowed, nothing that leaves the run database. */

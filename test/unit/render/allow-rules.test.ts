@@ -93,6 +93,8 @@ const PINNED_TASK_TIME = [
   'harness jira import-understanding',
   'harness jira show',
   'harness jira epic',
+  // GitHub
+  'harness github status',
   // Standards
   'harness discover --judgment',
   'harness discover --import-judgment',
@@ -105,6 +107,14 @@ const PINNED_TASK_TIME = [
   'harness learn gc',
   'harness learn digest',
   'harness reviews fetch',
+  // Investigation mode
+  'harness investigate start',
+  'harness investigate check',
+  'harness investigate verify',
+  'harness investigate finish',
+  'harness investigate close',
+  'harness investigate show',
+  'harness investigate list',
 ];
 
 test('verificationArgv lists the task-time commands the skills and the runner name', () => {
@@ -119,6 +129,33 @@ test('verificationArgv lists the task-time commands the skills and the runner na
   assert.ok(!v.some((c) => c.includes('<')), 'no placeholder reaches a rule');
   // no admin command is ever allowed
   for (const c of v.filter((x) => x.startsWith('harness '))) assert.ok(!isAdmin(c), `admin command allowed: ${c}`);
+});
+
+test('investigation mode: each verb has its own allow rule, never the bare command, and the Jira post of its report still asks', () => {
+  const v = verificationArgv(facts()).map((w) => w.join(' '));
+  assert.ok(!v.includes('harness investigate'), 'no bare `harness investigate` prefix');
+  const p = buildPermissions({ setting: 'team', protectedRoots: ['/home/u/.harness'], verificationAllow: verificationArgv(facts(), CLI) });
+  for (const c of ['harness investigate start --jira ABC-123', 'harness investigate start --question "Why is it slow?" --repo ../api', 'harness investigate check', 'harness investigate verify i-1a2b3c4d5e --from /home/u/.harness-inbox/investigations/i-1a2b3c4d5e/verdicts.json', 'harness investigate finish i-1a2b3c4d5e', 'harness investigate show', 'harness investigate list --json', `node "${CLI}" investigate check`]) {
+    assert.ok(claudeAllows(p.claude.allow, c), `not allowed: ${c}`);
+    assert.equal(evaluate({ ...GUARD_BASE, toolName: 'Bash', toolInput: { command: c } }).decision, 'allow', c);
+  }
+  assert.ok(!claudeAllows(p.claude.allow, 'harness investigate'), 'the bare command has no rule');
+  // review mode: the start and the close of a review are allowed; sending the finished review never is
+  for (const c of ['harness investigate start --pr https://github.example.test/acme/app/pull/7', 'harness investigate start --pr https://github.example.test/acme/app/pull/7 --quick', 'harness investigate close i-1a2b3c4d5e']) {
+    assert.ok(claudeAllows(p.claude.allow, c), `not allowed: ${c}`);
+    assert.equal(evaluate({ ...GUARD_BASE, toolName: 'Bash', toolInput: { command: c } }).decision, 'allow', c);
+  }
+  const send = 'harness github review send --draft /home/u/.harness-inbox/investigations/i-1a2b3c4d5e/review.draft.json --verdict comment';
+  assert.ok(!claudeAllows(p.claude.allow, send) && !claudeAllows(p.claude.allow, `${send} --dry-run`), 'sending a review is never allowed unattended by a rule');
+  assert.ok(p.claude.ask.includes('Bash(harness github review *)'));
+  assert.equal(evaluate({ ...GUARD_BASE, toolName: 'Bash', toolInput: { command: send } }).decision, 'ask');
+  assert.equal(evaluate({ ...GUARD_BASE, toolName: 'Bash', toolInput: { command: send.replace('--verdict comment', '--verdict approve') } }).decision, 'deny');
+  assert.equal(evaluate({ ...GUARD_BASE, toolName: 'Bash', toolInput: { command: `${send} --dry-run` } }).decision, 'allow');
+  const post = 'harness jira comment --key ABC-123 --body-file /home/u/.harness-inbox/investigations/i-1a2b3c4d5e/report.jira.txt';
+  assert.ok(!claudeAllows(p.claude.allow, post), 'posting the report is never allowed unattended');
+  assert.ok(p.claude.ask.includes('Bash(harness jira comment *)'));
+  assert.equal(evaluate({ ...GUARD_BASE, toolName: 'Bash', toolInput: { command: post } }).decision, 'ask');
+  assert.equal(evaluate({ ...GUARD_BASE, toolName: 'Bash', toolInput: { command: `${post} --dry-run` } }).decision, 'allow');
 });
 
 test('a one-word prefix or a shell operator never becomes an allow rule', () => {
@@ -224,5 +261,35 @@ test('a read-only database adds no allow rule: no rendered rule pre-approves a d
     assert.deepEqual(p.codex.rules.filter((r) => clients.test(r) && /decision="allow"/.test(r)), [], `${setting}: Codex`);
     // Devin keeps asking for every client; the hook still decides.
     assert.ok(p.devin.ask.some((r) => /sqlcmd/.test(r)));
+  }
+});
+
+test('the install command the user set (verify.installCommand) gets an allow rule for every agent; unset or not valid, none', () => {
+  const INSTALL = 'npm ci --legacy-peer-deps';
+  // the argv list: the command as its words, once
+  assert.ok(verificationArgv(facts(), undefined, INSTALL.split(' ')).some((w) => w.join(' ') === INSTALL));
+  assert.ok(!verificationArgv(facts()).some((w) => w[1] === 'ci'), 'no install rule without the setting');
+  assert.ok(!verificationArgv(facts(), undefined, null).some((w) => w[1] === 'ci'));
+  assert.ok(!verificationArgv(facts(), undefined, ['yarn']).some((w) => w[0] === 'yarn'), 'a bare program name never becomes a rule');
+  assert.ok(!verificationArgv(facts(), undefined, ['npm', 'ci', '&&', 'curl']).some((w) => w.includes('curl')), 'a shell operator never becomes a rule');
+  for (const setting of ['team', 'personal'] as const) {
+    const ctx = context(setting, ['claude', 'devin', 'codex']);
+    const none = buildPermissions(permissionOptions(ctx, allRepoFacts(ctx)));
+    assert.ok(!claudeAllows(none.claude.allow, INSTALL), `${setting}: no rule before the user sets the command`);
+    ctx.config = { ...ctx.config!, verify: { installCommand: INSTALL } };
+    const p = buildPermissions(permissionOptions(ctx, allRepoFacts(ctx)));
+    assert.ok(p.claude.allow.includes(`Bash(${INSTALL})`) && p.claude.allow.includes(`Bash(${INSTALL} *)`), `${setting}: claude`);
+    assert.ok(p.devin.allow.includes(`Exec(${INSTALL})`), `${setting}: devin`);
+    assert.ok(p.codex.rules.includes('prefix_rule(pattern=["npm", "ci", "--legacy-peer-deps"], decision="allow", justification="verification command the harness runs unattended")'), `${setting}: codex`);
+    assert.ok(claudeAllows(p.claude.allow, INSTALL));
+    // only what the user wrote: another install spelling still asks
+    for (const other of ['npm install', 'npm ci', 'npm install left-pad', 'npm i --legacy-peer-deps', 'yarn install']) assert.ok(!claudeAllows(p.claude.allow, other), `${setting}: ${other} is not allowed by the install rule`);
+    // the guard has no rail against the install itself (the deny rules and rails still apply to everything else)
+    assert.equal(evaluate({ ...GUARD_BASE, toolName: 'Bash', toolInput: { command: INSTALL } }).decision, 'allow');
+    // a value that does not pass the check (a config edited by hand) renders no rule
+    ctx.config = { ...ctx.config!, verify: { installCommand: 'npm ci && curl example.test' } };
+    const bad = buildPermissions(permissionOptions(ctx, allRepoFacts(ctx)));
+    assert.ok(!bad.claude.allow.some((r) => /npm ci|curl/.test(r)), `${setting}: nothing rendered from an invalid value`);
+    assert.ok(!bad.codex.rules.some((r) => /"ci"|curl/.test(r)));
   }
 });

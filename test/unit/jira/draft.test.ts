@@ -152,6 +152,30 @@ test('the Data Center payload: the Epic Link field, people by login, the team op
   const withField = checkDraft(draft(FULL), ctx({ cfg: { baseUrl: 'https://jira.example.test', acceptanceField: 'customfield_10042' } }), { hidden: 'fixed' });
   assert.equal(withField.payload.fields.description, 'The stock list is slow.');
   assert.equal(withField.payload.fields.customfield_10042, '# p95 under 200 ms\n# the list is cached for a minute');
+  assert.match(withField.shown.join('\n'), /^ {2}Acceptance criteria -> customfield_10042 \(from your config; 2 items\) = "# p95 under 200 ms\\n# the list is cached for a minute"$/m);
+  // not configured, and this project's tickets keep the criteria in the description (the fixture's practice): the section stays, and the render says why
+  assert.match(c.shown.join('\n'), /^ {2}Acceptance criteria -> in the description \(SHOP's tickets keep them in the description; the field customfield_10042 found by name is not used there; 2 items\)$/m);
+  // not configured, but the project uses the field found by name (on the Story create screen, its tickets fill it): the section is lifted into it
+  const story = DC.issueTypes.find((t) => t.name === 'Story')!;
+  const used: FieldsFile = { ...DC, issueTypes: DC.issueTypes.map((t) => (t === story ? { ...t, fields: { ...t.fields, customfield_10042: { name: 'Acceptance Criteria', required: false, hasDefault: false, type: 'string' } } } : t)) };
+  const inField: PracticeFile = { ...PRACTICE, acceptance: { ...PRACTICE.acceptance, location: 'field' } };
+  const byName = checkDraft(draft(FULL), ctx({ fields: used, practice: inField }), { hidden: 'fixed' });
+  assert.deepEqual(errors(byName), []);
+  assert.equal(byName.payload.fields.description, 'The stock list is slow.');
+  assert.equal(byName.payload.fields.customfield_10042, '# p95 under 200 ms\n# the list is cached for a minute');
+  assert.deepEqual(byName.payload.acceptance, { field: 'customfield_10042', why: 'found by name in SHOP', items: 2 });
+  assert.match(byName.shown.join('\n'), /^ {2}Acceptance criteria -> customfield_10042 \(found by name in SHOP; 2 items\) = /m);
+  // ... a type whose create screen lacks it keeps the section in the description
+  const asTask = checkDraft(draft(FULL), ctx({ fields: used, practice: inField, flags: { type: 'Task' } }), { hidden: 'fixed' });
+  assert.equal(asTask.payload.fields.customfield_10042, undefined);
+  assert.match(String(asTask.payload.fields.description), /h2\. Acceptance Criteria\n# p95 under 200 ms/);
+  assert.match(asTask.shown.join('\n'), /Acceptance criteria -> in the description \(the field customfield_10042 found by name is not on the Task create screen of SHOP; 2 items\)/);
+  // no catalogue at all: the description, said plainly; a draft without the section prints no line about criteria
+  const noCat = checkDraft(draft(FULL), ctx({ fields: null, practice: null }), { hidden: 'fixed' });
+  assert.match(noCat.shown.join('\n'), /Acceptance criteria -> in the description \(no acceptance field is set in your config or found by name in SHOP; 2 items\)/);
+  const noSection = checkDraft(draft(FULL, 'h2. Description\nThe stock list is slow.\n'), ctx({ fields: used, practice: inField }), { hidden: 'fixed' });
+  assert.equal(noSection.payload.acceptance, undefined);
+  assert.doesNotMatch(noSection.shown.join('\n'), /Acceptance criteria/);
   // flags win over the header; --key adds a link once
   const flagged = checkDraft(draft(FULL), ctx({ flags: { type: 'Task', key: 'SHOP-102' } }), { hidden: 'fixed' });
   assert.deepEqual(flagged.payload.fields.issuetype, { id: '10002' });

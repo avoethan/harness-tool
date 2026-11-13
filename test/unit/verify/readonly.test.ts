@@ -71,4 +71,14 @@ test('verify db: a run database re-marked read-only passes the recheck as read-o
     assert.match(checkSelectOnly(q, 'reports') ?? '', /could write or reach outside reports/, q);
   }
   assert.equal(checkSelectOnly('SELECT * FROM reports.dbo.orders', 'reports'), null);
+  // Session settings: a recipe against a read-only database may carry the allowed ones; any other SET is refused with the list.
+  assert.equal(checkReadOnlyTarget('SET NOCOUNT ON; SELECT COUNT(*) AS n FROM dbo.orders', 'reports'), null);
+  assert.equal(checkReadOnlyTarget('SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;\nSELECT id FROM dbo.orders;', 'reports'), null);
+  const set = checkReadOnlyTarget('SET IDENTITY_INSERT dbo.orders ON; SELECT 1', 'reports') ?? '';
+  assert.match(set, /reports is marked read-only: this statement could write \(SET\); stop and ask the user to run it or approve it\. A read-only database accepts only these session settings/);
+  assert.doesNotMatch(set, /\.$/, 'the caller adds the full stop');
+  assert.match(checkReadOnlyTarget('SET NOCOUNT ON', 'reports') ?? '', /SET with no SELECT/);
+  // --query still takes one statement: a setting in front is refused by the one-statement rule, a SET inside by the classifier.
+  assert.match(checkSelectOnly('SET NOCOUNT ON; SELECT 1', 'reports') ?? '', /one statement only/);
+  assert.match(checkSelectOnly('SELECT 1 SET NOCOUNT ON', 'reports') ?? '', /could write or reach outside reports \(SET\)/);
 });

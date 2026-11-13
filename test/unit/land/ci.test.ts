@@ -80,6 +80,18 @@ test('github CI: remote URLs and run classification', async () => {
   assert.deepEqual(githubRepoFromUrl('ssh://git@github.com/acme/widget'), { owner: 'acme', repo: 'widget' });
   assert.equal(githubRepoFromUrl('https://gitlab.com/acme/widget.git'), null);
   assert.equal(githubRepoFromUrl('/srv/git/widget.git'), null);
+  // the configured GitHub Enterprise Server host: that host only, in every remote form
+  assert.deepEqual(githubRepoFromUrl('https://github.example.test/acme/widget.git', 'github.example.test'), { owner: 'acme', repo: 'widget' });
+  assert.deepEqual(githubRepoFromUrl('https://u@github.example.test/acme/widget', 'github.example.test'), { owner: 'acme', repo: 'widget' });
+  assert.deepEqual(githubRepoFromUrl('git@github.example.test:acme/widget.git', 'github.example.test'), { owner: 'acme', repo: 'widget' });
+  assert.deepEqual(githubRepoFromUrl('ssh://git@github.example.test/acme/widget', 'github.example.test'), { owner: 'acme', repo: 'widget' });
+  assert.deepEqual(githubRepoFromUrl('https://github.example.test:8443/acme/widget.git', 'github.example.test:8443'), { owner: 'acme', repo: 'widget' });
+  assert.deepEqual(githubRepoFromUrl('git@github.example.test:acme/widget.git', 'github.example.test:8443'), { owner: 'acme', repo: 'widget' }, 'ssh does not use the web port');
+  assert.equal(githubRepoFromUrl('https://github.com/acme/widget.git', 'github.example.test'), null, 'github.com is another host once a server is configured');
+  assert.equal(githubRepoFromUrl('https://github.example.test/acme/widget.git'), null, 'and the server is another host when none is');
+  assert.equal(githubRepoFromUrl('https://githubXexampleXtest/acme/widget.git', 'github.example.test'), null, 'the dots of the host are literal');
+  assert.equal(githubRepoFromUrl('https://github.example.test.evil.example/acme/widget.git', 'github.example.test'), null);
+  assert.equal(githubRepoFromUrl('https://evil.example/github.example.test/acme/widget.git', 'github.example.test'), null);
   assert.deepEqual(classifyRuns([{ status: 'completed', conclusion: 'neutral' }]), { state: 'green', failing: [], pending: 0 });
   assert.equal(classifyRuns([{ name: 'x', status: 'completed', conclusion: 'cancelled' }]).state, 'red');
   assert.equal(classifyRuns([{ status: 'in_progress' }, { name: 'x', status: 'completed', conclusion: 'failure' }]).state, 'pending');

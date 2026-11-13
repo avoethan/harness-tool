@@ -32,6 +32,56 @@ export function saveConfig(c: HarnessConfig): void {
   writeJson(configPath(), c);
 }
 
+/**
+ * Why a value cannot be `verify.installCommand`, else null. It is one command
+ * with its arguments, as the agent will type it: words of plain characters
+ * separated by single spaces, at least two of them (a bare program name would
+ * allow every subcommand), no shell operator, quote, variable, glob or line
+ * break. The value becomes an allow rule and a command the agent is told to
+ * run, so every reader checks it again (`installArgv`).
+ */
+export function installCommandProblem(value: unknown): string | null {
+  const example = 'for example: npm ci --legacy-peer-deps';
+  if (typeof value !== 'string') return `verify.installCommand must be one install command as text, ${example}`;
+  if (value.length > 200) return `verify.installCommand is longer than 200 characters; write one install command, ${example}`;
+  if (!/^[A-Za-z0-9@._\/:=,+-]+( [A-Za-z0-9@._\/:=,+-]+)+$/.test(value)) {
+    return `verify.installCommand must be one command with its arguments, separated by single spaces, with no shell operators, quotes, variables, backslashes or line breaks (no ; & | < > $ \` " ' ( ) * ? \\), ${example}`;
+  }
+  // The value becomes an allow rule, so it must be an install and nothing else: a package manager by its bare
+  // name (no folder in front, so nothing else can be put under that name) followed by its install verb.
+  const [prog, verb] = value.split(' ');
+  const manager = prog.toLowerCase().replace(/\.(?:cmd|exe|bat)$/, '');
+  const verbs = INSTALLERS[manager];
+  if (!verbs || !verbs.test(verb ?? '')) {
+    return `verify.installCommand must be a package manager's install command, written without a folder in front: ${Object.entries(INSTALLER_WORDS).map(([m, v]) => `${m} ${v}`).join(', ')} (with its options), ${example}`;
+  }
+  return null;
+}
+
+const INSTALLER_WORDS: Record<string, string> = { npm: 'ci|install', pnpm: 'install', yarn: 'install', bun: 'install', dotnet: 'restore', pip: 'install', poetry: 'install', bundle: 'install', composer: 'install' };
+const INSTALLERS: Record<string, RegExp> = Object.fromEntries([...Object.entries(INSTALLER_WORDS).map(([m, v]) => [m, new RegExp(`^(?:${v}${m === 'npm' || m === 'pnpm' || m === 'bun' ? '|i' : ''})$`)]), ['pip3', /^install$/]]);
+
+/** The machine's install command as argv, or null when unset or not valid (a hand-edited config is not trusted). */
+export function installArgv(c: Pick<HarnessConfig, 'verify'> | null | undefined): string[] | null {
+  const v = c?.verify?.installCommand;
+  return v !== undefined && installCommandProblem(v) === null ? v.split(' ') : null;
+}
+
+/**
+ * `verify.installCommand` is the machine's alone: a repository's own
+ * `.harness/config.json` never supplies it, because it becomes an allow rule
+ * and a command the agent is told to run. Applied wherever a repository
+ * config is laid over the machine config.
+ */
+export function keepMachineInstall(merged: HarnessConfig, machine: HarnessConfig | null): HarnessConfig {
+  const own = machine?.verify?.installCommand;
+  if (merged.verify?.installCommand === own) return merged;
+  const verify = { ...(merged.verify ?? {}) };
+  if (own === undefined) delete verify.installCommand;
+  else verify.installCommand = own;
+  return { ...merged, verify };
+}
+
 /** The hash the guard checks before trusting the DB allowlist. */
 export function allowlistHash(c: HarnessConfig): string {
   return hashJson(c.db.allowlist);
@@ -57,7 +107,8 @@ export interface ResolvedConfig {
 /**
  * Effective config for a working directory: the machine config overlaid with
  * `<repoRoot>/.harness/config.json` when the nearest git root carries one.
- * DB allowlist, MCP allowlist and caps always come from the machine config.
+ * DB allowlist, MCP allowlist, caps and `verify.installCommand` always come
+ * from the machine config.
  */
 export function resolveConfig(cwd: string = process.cwd()): ResolvedConfig {
   const machine = loadConfig();
@@ -75,7 +126,7 @@ export function resolveConfig(cwd: string = process.cwd()): ResolvedConfig {
     caps: base.caps,
     workspaceRoot: overlay.workspaceRoot ?? repoRoot ?? base.workspaceRoot,
   };
-  return { config: merged, repoRoot, source: 'repo+machine' };
+  return { config: keepMachineInstall(merged, machine), repoRoot, source: 'repo+machine' };
 }
 
 /** Stable repo id: slug of the folder name plus a short hash of the absolute path. */

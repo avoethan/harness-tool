@@ -1478,6 +1478,23 @@ function stripWrapper(prog: string, rest: RawTok[], seg: Segment, ctx: SegCtx): 
         const pkg = packageToProg(after[0].text);
         return { name: `${prog} ${sub}`, rest: [{ ...after[0], text: pkg }, ...after.slice(1)] };
       }
+      // A package script named after the harness (`"harness": "harness"` in package.json, which an agent can add):
+      // `npm run harness -- <args>`, `npm run-script harness`, `yarn harness <args>`, `yarn run harness`,
+      // `pnpm harness`, `pnpm run harness`, `bun run harness`, `bun harness`. The script's name is all the guard can
+      // read, so a script whose name holds "harness" is read as the harness itself. (A script under another name
+      // cannot be read here; the commands that ask have their own second check, src/lib/askrecord.ts.)
+      {
+        const run = sub === 'run' || sub === 'run-script';
+        if (!run && prog === 'npm') return null;
+        let i = run ? 1 : 0;
+        while (run && i < rest.length && rest[i].text.startsWith('-') && rest[i].text !== '--') i++;
+        const script = rest[i];
+        if (script && /harness/i.test(script.text) && !script.text.startsWith('-')) {
+          let j = i + 1;
+          if (rest[j]?.text === '--') j++;
+          return { name: `${prog} run`, rest: [{ ...script, text: 'harness' }, ...rest.slice(j)] };
+        }
+      }
       return null;
     }
     case 'uv': {

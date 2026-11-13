@@ -46,6 +46,7 @@ test('always-on block stays within 60 harness-owned lines and 4 KB even with a h
       assert.match(b.body, /more standards/);
       // the essentials always stay
       assert.match(b.body, /`task` skill/);
+      assert.match(b.body, /do them directly and report; no intake, no gate/);
       assert.match(b.body, /### Never/);
       assert.match(b.body, /Skills: `task`/);
       const file = renderAlwaysOnFile(ctx, agents, null);

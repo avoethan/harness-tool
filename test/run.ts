@@ -15,6 +15,9 @@ import { spawnSync } from 'node:child_process';
 // Devin's configuration folder follows XDG_CONFIG_HOME when set (GitHub's runners set it); the suites point
 // HARNESS_USER_HOME at temp homes and expect Devin's folder under them
 delete process.env.XDG_CONFIG_HOME;
+// No test talks to a real server: a token of the surrounding session (a CI runner's, a developer's) is taken out of
+// the environment before any test process starts, so a test that forgets its fake can at worst fail, never send it.
+for (const name of ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN', 'JIRA_API_TOKEN', 'JIRA_TOKEN', 'JIRA_PAT']) delete process.env[name];
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 

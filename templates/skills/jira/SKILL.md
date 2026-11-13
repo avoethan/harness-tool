@@ -138,7 +138,11 @@ field value you can default or leave unset.
   criteria to change, run `harness jira update <KEY> ... --dry-run` (each
   changed field is shown before and after), then run it again with `--yes` in
   place of `--dry-run` (the user approves the send at your prompt);
-  `--from-brief` writes back the brief's clarified criteria.
+  `--from-brief` writes back the brief's clarified criteria. In an
+  `--acceptance-file` write one criterion per line, or mark each one (`# `,
+  `1. `, `- `) when a criterion runs over several lines; the preview prints
+  the item count and where the criteria go (the project's acceptance field
+  or the description, and why), so check both against what you meant.
 - Follow-up tickets from a blocked criterion or the write-up's "Feedback
   wanted": `harness jira create --from blocked` (or `--from feedback`) prints
   them; with `--yes` the user approves and they are created.

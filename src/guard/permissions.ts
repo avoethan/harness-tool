@@ -10,7 +10,7 @@
  *   Codex        .rules lines: prefix_rule(pattern=["git","push","--force"], decision="forbidden").
  */
 import type { Setting } from '../types';
-import { GIT_DENY, HARNESS_SHAPED_GLOBS, RAILS, SECRET_GLOBS, TEST_GLOBS, type RailId } from './rails';
+import { GIT_DENY, HARNESS_ASK, HARNESS_SHAPED_GLOBS, RAILS, SECRET_GLOBS, TEST_GLOBS, type RailId } from './rails';
 
 export interface AgentRules {
   claude: { deny: string[]; ask: string[]; allow: string[] };
@@ -71,7 +71,9 @@ const NON_GIT_PREFIXES: Partial<Record<RailId, string[][]>> = {
     ['harness', 'uninstall'],
     ['harness', 'self-update'],
     ['harness', 'pr'],
+    ['harness', 'hook'],
     ['harness', 'jira', 'token'],
+    ['harness', 'github', 'token'],
     ['harness', 'config', 'set'],
     ['harness', 'db', 'mark'],
     ['harness', 'db', 'unmark'],
@@ -252,18 +254,36 @@ export function buildPermissions(opts: PermissionOptions): AgentRules {
   // (`jira.agentWrites prompt`); the hook asks only for the form that sends, these rules are the
   // cheap first layer in every agent's dialect. `user` keeps them the user's as in 0.13.
   const claudeAsk = new Set<string>();
+  // The same command spelled through the package's CLI file (`node "<cli.js>" jira create`), which is how agents
+  // are told to run the harness in the team setting: without an ask rule for that spelling, an agent whose hooks
+  // cannot ask (Devin reads its own rules) would get it through its default handling instead of the prompt.
+  const nodeCli = (opts.verificationAllow ?? []).find((v) => v[0] === 'node' && v.length >= 3)?.slice(0, 2);
+  const askFor = (words: string[], why: string): void => {
+    for (const x of claudeBash(['harness', ...words])) claudeAsk.add(x);
+    devinAsk.add(devinExec(['harness', ...words]));
+    codexRules.add(`prefix_rule(pattern=[${['harness', ...words].map((w) => JSON.stringify(w)).join(', ')}], decision="prompt", justification=${JSON.stringify(why)})`);
+    if (!nodeCli) return;
+    const v = [...nodeCli, ...words];
+    const spellings = [v.map(typedWord).join(' ')];
+    const bare = v.map((w) => w.replace(/\\/g, '/')).join(' ');
+    if (bare !== spellings[0] && !v.some((w) => /\s/.test(w))) spellings.push(bare);
+    for (const typed of spellings) {
+      claudeAsk.add(`Bash(${typed})`);
+      claudeAsk.add(`Bash(${typed} *)`);
+      devinAsk.add(`Exec(${typed})`);
+    }
+    codexRules.add(`prefix_rule(pattern=[${v.map((w) => JSON.stringify(w)).join(', ')}], decision="prompt", justification=${JSON.stringify(why)})`);
+  };
   for (const verb of JIRA_WRITE_VERBS) {
     const prefix = ['harness', 'jira', verb];
     if (opts.jiraAgentWrites === 'user') {
       for (const x of claudeBash(prefix)) claudeDeny.add(x);
       devinDeny.add(devinExec(prefix));
       codexRules.add(codexRule(prefix, 'writes to Jira; the user runs it (jira.agentWrites user)'));
-    } else {
-      for (const x of claudeBash(prefix)) claudeAsk.add(x);
-      devinAsk.add(devinExec(prefix));
-      codexRules.add(`prefix_rule(pattern=[${prefix.map((w) => JSON.stringify(w)).join(', ')}], decision="prompt", justification="writes to Jira; the user approves it at the prompt")`);
-    }
+    } else askFor(['jira', verb], 'writes to Jira; the user approves it at the prompt');
   }
+  // Other commands that wait for the user's approval (rails.ts HARNESS_ASK): the same first layer.
+  for (const r of HARNESS_ASK) askFor([...r.words], r.why);
   const claudeAllow: string[] = [];
   const devinAllow: string[] = [];
   for (const v of opts.verificationAllow ?? []) {

@@ -145,6 +145,53 @@ test('usage errors and logging: no ticket text or key in events.jsonl, only the 
   assert.doesNotMatch(log, /SHOP-4711|falcon/i);
 });
 
+test('intake --from refuses text that is not a ticket (a chore, a question): exit 2, nothing saved, the way out named; --as-ticket forces intake', async () => {
+  const briefs = () => (fs.existsSync(path.join(h.harnessHome, 'briefs')) ? fs.readdirSync(path.join(h.harnessHome, 'briefs')).sort() : []);
+  const before = briefs();
+  const current = getCurrentTask(repoIdFor(repo));
+  const chore = file('chore.txt', 'Install the dependencies in every repository of the workspace with npm ci --legacy-peer-deps and report which ones installed.\n');
+  const question = file('question.txt', 'How many repositories does this workspace have?\n');
+  delete process.env.HARNESS_NO_INSTRUMENT;
+  let r;
+  let q;
+  try {
+    r = await capture(() => intakeMain(['--from', chore, '--repo', repo]));
+    q = await capture(() => intakeMain(['--from', question, '--repo', repo, '--json', '--unattended']));
+  } finally {
+    process.env.HARNESS_NO_INSTRUMENT = '1';
+  }
+  assert.equal(r.code, 2);
+  assert.equal(r.stdout, '', 'no brief is printed');
+  assert.equal(
+    r.stderr,
+    'This is not a ticket: it has no ticket key and no acceptance criteria, and it asks to install or set up something.\n' +
+      'Do it directly and report the result: no intake, no brief, no gate, and no invented acceptance criteria.\n' +
+      'If it is a change to code in a repository after all, run the same command again with --as-ticket.\n',
+  );
+  assert.equal(q.code, 2);
+  assert.equal(q.stdout, '');
+  assert.match(q.stderr, /^This is not a ticket: it has no ticket key and no acceptance criteria, and it reads as a question\.\n/);
+  // nothing was saved: no brief, and the repository's current task is what it was
+  assert.deepEqual(briefs(), before);
+  assert.equal(getCurrentTask(repoIdFor(repo)), current);
+  // the event names the fixed reason, never the text
+  const log = fs.readFileSync(path.join(h.harnessHome, 'logs', 'events.jsonl'), 'utf8');
+  assert.match(log, /"event":"intake\.not-a-ticket"[^\n]*"why":"it asks to install or set up something"/);
+  assert.doesNotMatch(log, /legacy-peer-deps|How many repositories/);
+  // --as-ticket: the same text goes through intake (the brief is saved; with no criteria it carries the usual question)
+  const forced = await capture(() => intakeMain(['--from', chore, '--repo', repo, '--as-ticket']));
+  assert.notEqual(forced.code, 2, forced.stderr);
+  assert.match(forced.stdout, /Brief t-[0-9a-f]{10}/);
+  assert.doesNotMatch(forced.stderr, /not a ticket/);
+  assert.equal(briefs().length, before.length + 1);
+  // a real ticket is not refused, with or without the flag, however short
+  for (const args of [[], ['--as-ticket']]) {
+    const ok = await capture(() => intakeMain(['--from', file('real.txt', 'Add a retry with backoff to the upload client.\n'), '--repo', repo, ...args]));
+    assert.notEqual(ok.code, 2, ok.stderr);
+    assert.match(ok.stdout, /Brief t-[0-9a-f]{10}/);
+  }
+});
+
 // Tickets whose endpoint is named only in the description (integration findings on the team stand-in).
 const LOW_STOCK = `SHOP-102: Low-stock endpoint
 

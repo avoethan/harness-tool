@@ -55,8 +55,9 @@ line that starts with a sqlcmd directive (`:connect`, `:r`, `:setvar`,
 `:out`, ...) and no `!!`, no `GO` starting a line inside a string or comment;
 comments removed (a nested one is denied) and strings, `[bracket]` and
 `"quoted"` names masked; statements split on `;` and `GO` (`GO <n>` is
-denied), each one starting with `SELECT` or `WITH`; no write, control-flow
-or other-code word anywhere (`INSERT`, `UPDATE`, `DELETE`, `MERGE`,
+denied), each one starting with `SELECT` or `WITH` or being one of the
+session settings below, with at least one `SELECT` or `WITH` statement
+among them; no write, control-flow or other-code word anywhere (`INSERT`, `UPDATE`, `DELETE`, `MERGE`,
 `TRUNCATE`, `CREATE`, `ALTER`, `DROP`, `GRANT`, `REVOKE`, `DENY`, `EXEC`,
 `EXECUTE`, `INTO`, `BACKUP`, `RESTORE`, `DBCC`, `USE`, `KILL`, `SHUTDOWN`,
 `RECONFIGURE`, `BULK`, `OPENROWSET`, `OPENQUERY`, `OPENDATASOURCE`,
@@ -66,6 +67,36 @@ a `SELECT` without a `;`: `BEGIN`, `COMMIT`, `PRINT`, `RAISERROR`,
 `sp_`/`xp_` name, no `NEXT VALUE FOR`, no ODBC escape `{call ...}`, no
 label, no four-part name, and a three-part name only of the marked
 database. The deny reason names the offending word, never the statement.
+
+Session settings (0.15.0): a statement that is, token for token, one of
+these shapes is accepted beside the reads, because it changes only how
+this connection reads and reports (`SET NOCOUNT ON; SELECT ...`):
+
+- `SET NOCOUNT`, `ANSI_NULLS`, `ANSI_WARNINGS`, `ANSI_PADDING`,
+  `ARITHABORT`, `QUOTED_IDENTIFIER`, `CONCAT_NULL_YIELDS_NULL` or
+  `XACT_ABORT`, then `ON` or `OFF`
+- `SET STATISTICS IO` or `TIME` (or both, `IO, TIME`), then `ON` or `OFF`
+- `SET DATEFORMAT` with `mdy`, `dmy`, `ymd`, `ydm`, `myd` or `dym`;
+  `SET LANGUAGE` with one bare word
+- `SET DATEFIRST`, `LOCK_TIMEOUT`, `ROWCOUNT` or `TEXTSIZE` with a plain
+  whole number (digits only: no sign, no hex, no exponent; `LOCK_TIMEOUT`
+  also takes `-1`, the server's default)
+- `SET DEADLOCK_PRIORITY` with `LOW`, `NORMAL` or `HIGH`
+- `SET TRANSACTION ISOLATION LEVEL` with `READ UNCOMMITTED`,
+  `READ COMMITTED`, `REPEATABLE READ`, `SNAPSHOT` or `SERIALIZABLE`
+
+A setting ends at its value: with a `;`, or, as scripts are written, when
+the next word starts a `SELECT`, a `WITH` or another `SET` (`SET NOCOUNT ON`
+on its own line before the query). Anything else after the value makes it a
+denied statement, and a variable, a string, a quoted or bracketed name, a
+sign or an expression is not a value. Every other `SET` stays
+denied: `SET @v = ...`, `SET IDENTITY_INSERT`, `SET CONTEXT_INFO`,
+`SET SHOWPLAN_*`, `SET NOEXEC`, `SET PARSEONLY`, `SET FMTONLY`,
+`SET IMPLICIT_TRANSACTIONS`, any option not listed, and a `SET` inside a
+`SELECT` statement. The denial of a `SET` lists the allowed settings
+(`SESSION_SET_HINT`). Settings alone, with no `SELECT`, are denied too.
+`harness verify db --query` keeps its one-statement rule, so a setting in
+front of its `SELECT` is refused there.
 
 What it cannot see: a function already on the server that does more than
 read when a `SELECT` calls it (a scalar function calling an extended

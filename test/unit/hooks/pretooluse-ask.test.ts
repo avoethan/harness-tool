@@ -81,6 +81,60 @@ test('jira.agentWrites user: the writes are denied to agents as in 0.13, preview
   }
 });
 
+test('a --body-file comment: the send asks, the --dry-run preview is an explicit allow, and a file that is a secret or harness state is denied in both forms', async () => {
+  config();
+  const file = '/home/u/.harness-inbox/investigations/i-1a2b3c4d5e/report.jira.txt';
+  for (const agent of ['claude', 'devin', 'codex'] as const) {
+    const send = await call(agent, `harness jira comment --key ABC-123 --body-file "${file}"`);
+    assert.equal(send.exitCode, 0, agent);
+    assert.equal((send.stdout as { hookSpecificOutput: { permissionDecision: string } }).hookSpecificOutput.permissionDecision, 'ask', agent);
+    const preview = await call(agent, `harness jira comment --key ABC-123 --body-file "${file}" --dry-run`);
+    assert.equal(preview.exitCode, 0, agent);
+    assert.equal((preview.stdout as { hookSpecificOutput: { permissionDecision: string } }).hookSpecificOutput.permissionDecision, 'allow', agent);
+    for (const bad of [path.join(sb.hh, 'secrets', 'jira.json'), path.join(sb.hh, 'investigations', 'i-1a2b3c4d5e.json'), '.env', '~/.ssh/id_ed25519']) {
+      for (const dry of ['', ' --dry-run']) {
+        const r = await call(agent, `harness jira comment --key ABC-123 --body-file ${bad}${dry}`);
+        assert.equal(r.exitCode, 2, `${agent}: ${bad}${dry}`);
+        assert.match(r.stderr ?? '', /harness jira comment would read .*it is never read into a ticket or the transcript/);
+      }
+    }
+  }
+});
+
+test('a review send through the hook: comments only asks, a verdict is denied with the reason, the preview is an explicit allow; jira.agentWrites does not change it; the draft file is checked in every form', async () => {
+  const draft = '/home/u/.harness-inbox/investigations/i-1a2b3c4d5e/review.draft.json';
+  const send = `harness github review send --draft "${draft}"`;
+  for (const cfg of [{}, { jira: { agentWrites: 'user' } }]) {
+    config(cfg);
+    for (const agent of ['claude', 'devin', 'codex'] as const) {
+      const ask = await call(agent, `${send} --verdict comment`);
+      assert.equal(ask.exitCode, 0, agent);
+      const out = ask.stdout as { hookSpecificOutput: { hookEventName: string; permissionDecision: string; permissionDecisionReason: string } };
+      assert.deepEqual([out.hookSpecificOutput.hookEventName, out.hookSpecificOutput.permissionDecision], ['PreToolUse', 'ask'], agent);
+      assert.match(out.hookSpecificOutput.permissionDecisionReason, /harness github review posts a review on a pull request \(comments only, no verdict\); the user approves this exact command in your permission prompt/);
+      for (const verdict of ['--verdict approve', '--verdict request-changes', '--verdict=approve', '', '--verdict lgtm', '--verdict comment --verdict approve']) {
+        const r = await call(agent, `${send} ${verdict}`);
+        assert.equal(r.exitCode, 2, `${agent}: ${verdict}`);
+        assert.match(r.stderr ?? '', /a verdict other than comment .* is the user's decision.*ask the user to run: harness github review send/);
+      }
+      for (const verdict of ['comment', 'approve', 'request-changes']) {
+        const preview = await call(agent, `${send} --verdict ${verdict} --dry-run`);
+        assert.equal(preview.exitCode, 0, `${agent}: ${verdict}`);
+        assert.equal((preview.stdout as { hookSpecificOutput: { permissionDecision: string } }).hookSpecificOutput.permissionDecision, 'allow', `${agent}: ${verdict}`);
+      }
+      for (const bad of [path.join(sb.hh, 'secrets', 'github.json'), path.join(sb.hh, 'investigations', 'i-1a2b3c4d5e.json'), '.env']) {
+        for (const dry of ['', ' --dry-run']) {
+          const r = await call(agent, `harness github review send --draft ${bad} --verdict comment${dry}`);
+          assert.equal(r.exitCode, 2, `${agent}: ${bad}${dry}`);
+          assert.match(r.stderr ?? '', /harness github(?: review)? would read .*it is never read into (?:a review|a brief, a report) or the transcript/);
+        }
+      }
+    }
+  }
+  const log = fs.readFileSync(path.join(sb.hh, 'logs', 'events.jsonl'), 'utf8');
+  assert.ok(log.includes('"guard.ask"') && !log.includes('review.draft.json') && !log.includes('approve'), 'the event log carries the decision, never the command');
+});
+
 test('askOutput is the documented PreToolUse ask shape', () => {
   assert.deepEqual(askOutput('why'), { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: 'why' } });
 });

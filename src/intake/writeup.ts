@@ -256,6 +256,13 @@ export function renderWriteup(input: WriteupInput, work: RepoWork): string {
   L.push('| Criterion | Check | Result | Artifact |', '|---|---|---|---|');
   for (const r of verificationRows(brief, ids, work)) L.push(`| ${cell(`${r.id} ${short(r.text, 70)}`)} | ${cell(r.check)} | ${cell(r.result)} | ${cell(r.artifact)} |`);
   L.push('');
+  // where each check came from (the method, route, status, repository and runner intake read or was given)
+  const whys = ids.map((id) => ({ id, why: brief.criteriaMeta[id]?.why ?? [] })).filter((x) => x.why.length);
+  if (whys.length) {
+    L.push('Why these checks:');
+    for (const w of whys) L.push(`- ${w.id}: ${short(w.why.join('; '), 400)}`);
+    L.push('');
+  }
   const entries = work.phase?.testsEntries ?? 0;
   const tamper = ev ? `the gate's tamper check ran after them (verdict ${ev.verdict})` : 'the gate has not checked them yet';
   L.push(entries ? `Tests were added or changed in the tests phase (entered ${entries} time(s)); ${tamper}.` : 'The tests phase was not entered for this task (no test files were changed through it).', '');

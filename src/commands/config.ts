@@ -19,12 +19,13 @@ import * as path from 'node:path';
 import type { CommandMeta } from '../cli';
 import { ALL_AGENTS, type AgentId, type HarnessConfig } from '../types';
 import { flagBool, parseArgv } from '../lib/argv';
-import { defaultConfig, loadConfig, saveConfig } from '../lib/config';
+import { defaultConfig, installCommandProblem, loadConfig, saveConfig } from '../lib/config';
 import { getPath, setPath } from '../lib/jsonc';
 import { instrument } from '../lib/log';
 import { configPath } from '../lib/paths';
 import { isInteractive } from '../lib/prompt';
 import { resignIntegrity } from '../lifecycle/manifest';
+import { checkGithubBaseUrl } from '../github/api';
 
 export const meta: CommandMeta = {
   name: 'config',
@@ -34,7 +35,7 @@ export const meta: CommandMeta = {
 };
 
 /** Top-level keys `set` may touch. Everything else is refused. */
-export const SETTABLE_TOP = new Set(['setting', 'agents', 'workspaceRoot', 'repos', 'mcp', 'caps', 'include', 'reviews', 'verify', 'jira', 'intake', 'standards', 'learn']);
+export const SETTABLE_TOP = new Set(['setting', 'agents', 'workspaceRoot', 'repos', 'mcp', 'caps', 'include', 'reviews', 'verify', 'jira', 'github', 'intake', 'standards', 'learn']);
 
 /** Keys of the `standards` and `learn` objects, each with its check (a whole object is checked key by key). */
 const NESTED_CHECKS: Record<string, (v: unknown) => string | null> = {
@@ -108,6 +109,25 @@ export function setConfigValue(c: HarnessConfig, key: string, value: unknown): s
       value = (value as string).replace(/\/+$/, '');
       break;
     }
+    // github.* (GithubConfig): the host the GitHub token is sent to, so the address is checked strictly and stored in one spelling.
+    case 'github.baseUrl': {
+      const c = checkGithubBaseUrl(value);
+      if (!c.ok) return c.message;
+      value = c.baseUrl;
+      break;
+    }
+    case 'github': {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return 'github must be a JSON object';
+      const g = value as Record<string, unknown>;
+      const unknown = Object.keys(g).find((k) => k !== 'baseUrl');
+      if (unknown) return `unknown setting "github.${unknown}"; the only github setting is github.baseUrl`;
+      if (g.baseUrl !== undefined) {
+        const c = checkGithubBaseUrl(g.baseUrl);
+        if (!c.ok) return c.message;
+        value = { ...g, baseUrl: c.baseUrl };
+      }
+      break;
+    }
     case 'jira.acceptanceField':
       if (typeof value !== 'string' || !/^customfield_\d{3,9}$/.test(value)) return 'jira.acceptanceField must be a field id such as customfield_10042';
       break;
@@ -151,11 +171,25 @@ export function setConfigValue(c: HarnessConfig, key: string, value: unknown): s
     case 'verify.db.migrateAfterSnapshot':
       if (typeof value !== 'boolean') return 'verify.db.migrateAfterSnapshot must be true or false';
       break;
+    case 'verify.installCommand': {
+      // One command, typed as the agent will type it: it becomes an allow rule and the command the task skill and the gate name.
+      // Only plain spaces are tidied: a tab or a line break in the value is refused, never turned into a space.
+      if (typeof value === 'string') value = value.replace(/^ +| +$/g, '').replace(/ {2,}/g, ' ');
+      const bad = installCommandProblem(value);
+      if (bad) return bad;
+      break;
+    }
     default:
       if (key === 'verify' || key === 'verify.db') {
         if (!value || typeof value !== 'object' || Array.isArray(value)) return `${key} must be a JSON object`;
+        // The whole object is not a way around the check of the install command.
+        const install = key === 'verify' ? (value as { installCommand?: unknown }).installCommand : undefined;
+        const bad = install === undefined ? null : installCommandProblem(install);
+        if (bad) return bad;
       } else if (key === 'verify.portBase' || key === 'verify.readyTimeoutMs') {
         if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) return `${key} must be a positive whole number`;
+      } else if (key.startsWith('github.')) {
+        return `unknown setting "${key}"; the only github setting is github.baseUrl`;
       } else if (key.startsWith('caps.')) {
         if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return `${key} must be a non-negative number`;
       } else if (key === 'caps' || key === 'mcp' || key === 'reviews' || key === 'jira') {
@@ -221,6 +255,8 @@ export async function main(argv: string[]): Promise<number> {
     instrument({ event: 'config.set', ids: { key } });
     for (const n of notes) process.stdout.write(`Note: ${n}\n`);
     process.stdout.write(json ? JSON.stringify({ key, value: getPath(c, key) }) + '\n' : `Set ${key} = ${JSON.stringify(getPath(c, key))}\n`);
+    // The task skill and the agents' allow rules are rendered files: they carry the command after the next render.
+    if (!json && !fromInstall && (key === 'verify.installCommand' || (key === 'verify' && c.verify?.installCommand))) process.stdout.write('Next: run `harness self-update` so the task skill names this command and your agents may run it without a prompt.\n');
     return 0;
   }
 

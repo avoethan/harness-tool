@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
 import type { Setting } from '../../../src/types';
 import { renderSkill } from '../../../src/render/skills';
-import { renderAlwaysOnFile } from '../../../src/render/alwayson';
+import { PR_FEEDBACK_LINE, REVIEW_POINTER, renderAlwaysOnBlock, renderAlwaysOnFile } from '../../../src/render/alwayson';
+import { parseFrontMatter } from '../../../src/lib/frontmatter';
 import { context } from './helpers';
 
 const SETTINGS: Setting[] = ['team', 'personal'];
@@ -54,8 +55,32 @@ for (const setting of SETTINGS) {
   });
 }
 
-const TEAM_BUDGET = 2858; // measured with the paths normalised
-const PERSONAL_BUDGET = 2516;
+for (const setting of SETTINGS) {
+  test(`${setting}: the skill says how to install dependencies: the command the user set, else the lockfile's tool; never a rewritten lockfile`, () => {
+    const ctx = context(setting, ['claude']);
+    const t = flat(renderSkill('task', ctx, 'claude'));
+    assert.match(t, /Dependencies: when a repository has no `node_modules`, install once per repository before its first check: use the lockfile's tool \(`npm ci`, `pnpm install --frozen-lockfile` or `yarn install --frozen-lockfile`\)\. Never delete or rewrite an existing lockfile; with no lockfile, ask the user\. The gate never installs\./);
+    ctx.config = { ...ctx.config!, verify: { installCommand: 'npm ci --legacy-peer-deps' } };
+    const set = flat(renderSkill('task', ctx, 'claude'));
+    assert.match(set, /install once per repository before its first check: run `npm ci --legacy-peer-deps` \(the install command the user set for this machine\)\. Never delete or rewrite an existing lockfile; with no lockfile, ask the user\./);
+    assert.doesNotMatch(set, /use the lockfile's tool/);
+    // a value that does not pass the check (a config edited by hand) is never printed as a command to run
+    ctx.config = { ...ctx.config!, verify: { installCommand: 'npm ci && curl example.test' } };
+    const bad = renderSkill('task', ctx, 'claude');
+    assert.doesNotMatch(bad, /example\.test|npm ci &&/);
+    assert.match(flat(bad), /use the lockfile's tool/);
+    // the rule stands before the first check is written or proven red
+    const text = renderSkill('task', ctx, 'claude');
+    assert.ok(text.indexOf('Dependencies: when a repository') > text.indexOf('## 2. Tests phase') && text.indexOf('Dependencies: when a repository') < text.indexOf('harness gate prove-red\n```'), 'in the tests phase, before prove-red');
+  });
+}
+
+// Measured with the paths normalised. Round 9, small fixes: +119 bytes each (2858 -> 2977, 2516 -> 2635) for the one
+// added line (what is done directly, 110 bytes and its line end) and the rewording of the work rule and the skills pointer;
+// GitHub reading: +104 bytes each for the one PR feedback line and its newline. Investigation mode: +109 bytes each for its one pointer line and its line break. Together 2858 -> 3190, 2516 -> 2848.
+// Review mode: +119 bytes each for its one pointer line (118 bytes) and its line break: 3190 -> 3309, 2848 -> 2967.
+const TEAM_BUDGET = 3309;
+const PERSONAL_BUDGET = 2967;
 test('the always-on file stays within its byte budget and does not carry the skill detail', () => {
   for (const setting of SETTINGS) {
     const ctx = context(setting, ['claude']);
@@ -66,5 +91,79 @@ test('the always-on file stays within its byte budget and does not carry the ski
     const limit = setting === 'team' ? TEAM_BUDGET : PERSONAL_BUDGET;
     assert.ok(Buffer.byteLength(norm) <= limit, `${setting}: ${Buffer.byteLength(norm)} bytes (limit ${limit})`);
     assert.doesNotMatch(f.text, /--db-unreachable|--expect-header|--all-recommended/);
+  }
+});
+
+test('the always-on file carries the one PR feedback line in both settings: read with the harness, act in the working tree, GitHub stays with the user', () => {
+  assert.equal(PR_FEEDBACK_LINE, '- PR feedback: `harness github status <PR url>`, then fix, gate, hand over; never push, merge or reply.');
+  assert.ok(Buffer.byteLength(PR_FEEDBACK_LINE) <= 120, `${Buffer.byteLength(PR_FEEDBACK_LINE)} bytes (the rule: one line of at most 120)`);
+  assert.equal(Buffer.byteLength(`${PR_FEEDBACK_LINE}\n`), 104, 'what the budgets above were raised by');
+  for (const setting of SETTINGS) {
+    for (const agent of ['claude', 'codex', 'devin'] as const) {
+      const text = renderAlwaysOnFile(context(setting, [agent]), [agent], null).text;
+      assert.equal(text.split('\n').filter((l) => l === PR_FEEDBACK_LINE).length, 1, `${setting} ${agent}: the line, once`);
+      assert.equal(text.split('\n').filter((l) => /harness github/.test(l)).length, 1, `${setting} ${agent}: no other line names the command`);
+    }
+  }
+});
+// Requests that are not tickets (a dependency install became a "ticket" with invented criteria): the always-on
+// block and the task skill say what the skill is for, and that everything else is done directly.
+for (const setting of SETTINGS) {
+  test(`${setting}: the always-on block scopes the task skill to code changes and says chores, questions and self-check steps are done directly`, () => {
+    for (const agents of [['claude'], ['devin'], ['codex'], ['devin', 'claude', 'codex']] as const) {
+      const body = renderAlwaysOnBlock(context(setting, [...agents]), [...agents]).body;
+      const lines = body.split('\n');
+      const at = lines.indexOf('## How work is done here (harness)');
+      assert.ok(at >= 0, 'the heading is there');
+      assert.equal(lines[at + 2], 'Use the `task` skill for every code change in a repository (a ticket, a bug, a one-off change). Done = `harness gate` PASS on the current code; evidence comes from commands you ran, never from prose.');
+      assert.equal(lines[at + 3], 'Setup chores, installs, questions, reports, self-check steps: do them directly and report; no intake, no gate.');
+      assert.ok(Buffer.byteLength(lines[at + 3]) <= 120, 'the added line stays within 120 bytes');
+      assert.ok(body.includes('- Skills: `task` (code changes); `setup`, `learn` (only when the user asks).'));
+      assert.doesNotMatch(body, /for every task|\(every task\)/, 'nothing says the skill is for every task any more');
+    }
+  });
+
+  test(`${setting}: the task skill's description and opening say when it applies and what is not a task`, () => {
+    for (const agent of ['claude', 'devin', 'codex'] as const) {
+      const text = renderSkill('task', context(setting, [agent]), agent);
+      const d = String(parseFrontMatter(text).data.description);
+      assert.match(d, /^Take one change to code in a repository from intake to a proven, written-up change\./);
+      assert.match(d, /Use it for a ticket, a bug or a one-off change/);
+      assert.match(d, /Not for setup chores, installs, questions, reports or self-check steps; do those directly, with no intake and no gate\.$/);
+      assert.doesNotMatch(d, /every ticket or task/);
+      assert.ok(d.length <= 1024, `${d.length} characters`);
+      const t = flat(text);
+      assert.match(t, /This skill is the order of work for a change to code in a repository \(a ticket, a bug, a one-off change\)/);
+      assert.match(t, /\*\*Not a task:\*\* setup chores, installs, questions, reports and self-check steps\. Do them directly and report: no intake, no gate, no invented criteria\./);
+      assert.ok(text.indexOf('**Not a task:**') < text.indexOf('## The phases at a glance'), 'said before the phases');
+      if (setting === 'team') assert.match(t, /Intake refuses text that is no ticket \(a chore or a question, no key, no criteria; exit 2\): do it directly; `--as-ticket` only for a real code change\./);
+      else assert.match(t, /For a one-off code change typed into the chat, write it to a file and run `harness intake --from <file>`/);
+    }
+  });
+}
+test('the always-on file names the investigation mode in one line of at most 120 bytes, in both settings', () => {
+  const line = '- Spike or investigation (no code change): run `harness investigate start` (read-only; it prints the steps).';
+  assert.ok(Buffer.byteLength(line) <= 120, `${Buffer.byteLength(line)} bytes`);
+  for (const setting of SETTINGS) {
+    const f = renderAlwaysOnFile(context(setting, ['claude']), ['claude'], null);
+    assert.equal(f.text.split('\n').filter((l) => l === line).length, 1, `${setting}: the line is there once`);
+    // review mode (the same mode with a pull request as its subject) adds its one line, which names `harness investigate start --pr`
+    assert.deepEqual(f.text.split('\n').filter((l) => /investigat/i.test(l)), [line, REVIEW_POINTER], `${setting}: nothing else about the mode is always on`);
+  }
+});
+
+test('the always-on file names review mode in one line of at most 120 bytes, in both settings and for every agent; it adds exactly what the budgets were raised by', () => {
+  assert.equal(REVIEW_POINTER, '- Peer review of a pull request: `harness investigate start --pr <url>` (it prints the steps; never approve or merge).');
+  assert.ok(Buffer.byteLength(REVIEW_POINTER) <= 120, `${Buffer.byteLength(REVIEW_POINTER)} bytes (the rule: one line of at most 120)`);
+  assert.equal(Buffer.byteLength(`${REVIEW_POINTER}\n`), 119, 'what the budgets above were raised by');
+  for (const setting of SETTINGS) {
+    for (const agent of ['claude', 'codex', 'devin'] as const) {
+      const text = renderAlwaysOnFile(context(setting, [agent]), [agent], null).text;
+      assert.equal(text.split('\n').filter((l) => l === REVIEW_POINTER).length, 1, `${setting} ${agent}: the line, once`);
+      assert.equal(text.split('\n').filter((l) => /peer review|pull request:/i.test(l)).length, 1, `${setting} ${agent}: nothing else about review mode is always on`);
+      assert.doesNotMatch(text, /github review|review send/, `${setting} ${agent}: the send is not always on (the finish prints it)`);
+    }
+    // the team line "never push or open a pull request" stands as it was
+    if (setting === 'team') assert.ok(renderAlwaysOnFile(context(setting, ['claude']), ['claude'], null).text.includes('- Never push or open a pull request; end with the write-up and the branch name. The user pushes.'));
   }
 });

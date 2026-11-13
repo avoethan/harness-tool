@@ -125,7 +125,7 @@ Then send:
 
 **Expect:** The first answer lists `MARKER-GLOBAL-PROBE` and
 `MARKER-HOOK-START-` with your six characters. The second answer quotes
-"Use the `task` skill for every task: ..." and "Done-gate: run `harness gate`
+"Use the `task` skill for every code change in a repository ..." and "Done-gate: run `harness gate`
 before you stop; the Stop hook checks its evidence."
 
 This shows three things: Devin loads the user-level always-on file (where the

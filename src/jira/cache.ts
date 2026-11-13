@@ -396,6 +396,41 @@ export function loadPractice(project: string): PracticeFile | null {
   return load<PracticeFile>(path.join(jiraDir(project), 'practice.json'));
 }
 
+/** Where a ticket's acceptance criteria are written, and why. */
+export interface AcceptanceTarget {
+  /** The field that receives them; null: the description's "Acceptance Criteria" section. */
+  field: string | null;
+  /** For the preview: "from your config", "found by name in SHOP", or why the description is used. */
+  why: string;
+}
+
+/**
+ * The field that holds a ticket's acceptance criteria: `jira.acceptanceField`
+ * when set; else the field `jira fetch` found by its name ("Acceptance
+ * Criteria": `fields.json` `named.acceptance`) for the project; else none
+ * (the description's section). The catalogue lists every field of the Jira
+ * site, so the field found by name is left alone where the cache shows the
+ * project does not use it: its tickets keep the criteria in the description
+ * (`practice.json`), the field is not on the create screen of the type being
+ * created, or (no type given, no ticket seen using it) on no create screen
+ * of the project. `fields` and `practice` are read from the cache unless given.
+ */
+export function acceptanceTarget(cfg: JiraConfig | undefined, project: string | null | undefined, opts: { type?: string; fields?: FieldsFile | null; practice?: PracticeFile | null } = {}): AcceptanceTarget {
+  if (cfg?.acceptanceField) return { field: cfg.acceptanceField, why: 'from your config' };
+  if (!project || !JIRA_PROJECT_RE.test(project)) return { field: null, why: 'no acceptance field is set in your config' };
+  const fields = opts.fields !== undefined ? opts.fields : loadFields(project, cfg);
+  // A custom field only (as `jira.acceptanceField` is): the criteria are never written to a built-in field by its name.
+  const id = fields?.named.acceptance && /^customfield_\d{3,9}$/.test(fields.named.acceptance) ? fields.named.acceptance : null;
+  if (!fields || !id) return { field: null, why: `no acceptance field is set in your config or found by name in ${project}` };
+  const where = (opts.practice !== undefined ? opts.practice : loadPractice(project))?.acceptance?.location;
+  if (where === 'description') return { field: null, why: `${project}'s tickets keep them in the description; the field ${id} found by name is not used there` };
+  const screens = fields.issueTypes.filter((t) => Object.keys(t.fields).length);
+  const type = opts.type ? screens.find((t) => t.name.toLowerCase() === opts.type!.toLowerCase()) : undefined;
+  if (type && !(id in type.fields)) return { field: null, why: `the field ${id} found by name is not on the ${type.name} create screen of ${project}` };
+  if (!type && where !== 'field' && where !== 'mixed' && screens.length && !screens.some((t) => id in t.fields)) return { field: null, why: `the field ${id} found by name is on no create screen of ${project}` };
+  return { field: id, why: `found by name in ${project}` };
+}
+
 export function loadMap(project: string): MapFile | null {
   const m = load<MapFile>(path.join(jiraDir(project), 'map.json'));
   return m && Array.isArray(m.epics) && Array.isArray(m.noEpic) ? m : null;

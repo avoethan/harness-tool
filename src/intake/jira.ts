@@ -141,15 +141,20 @@ export function statusHint(status: number): string {
 export interface JiraFields {
   summary: string;
   description: string;
-  /** The acceptance field's text when `jira.acceptanceField` is set, else ''. */
+  /** The acceptance field's text when there is such a field (`jira.acceptanceField`, or the one the caller names), else ''. */
   acceptance: string;
 }
 
-/** The issue's summary, description and acceptance field as Jira holds them (read-only). */
-export async function readJiraFields(key: string, cfg: JiraConfig | undefined, env: NodeJS.ProcessEnv = process.env): Promise<{ ok: true; fields: JiraFields } | { ok: false; exit: 1 | 2; message: string }> {
-  const r = await fetchRaw(key, cfg, env);
+/**
+ * The issue's summary, description and acceptance field as Jira holds them (read-only).
+ * `acceptanceField`: the field to read the criteria from when the config names none
+ * (the one the Jira cache found by name; see `acceptanceTarget` in src/jira/cache.ts).
+ */
+export async function readJiraFields(key: string, cfg: JiraConfig | undefined, env: NodeJS.ProcessEnv = process.env, acceptanceField?: string | null): Promise<{ ok: true; fields: JiraFields } | { ok: false; exit: 1 | 2; message: string }> {
+  const ac = acceptanceIdOf(cfg, acceptanceField);
+  const r = await fetchRaw(key, cfg, env, ac ? [ac] : []);
   if (!r.ok) return r;
-  return { ok: true, fields: { summary: fieldText(r.f.summary), description: fieldText(r.f.description), acceptance: cfg?.acceptanceField ? fieldText(r.f[cfg.acceptanceField]) : '' } };
+  return { ok: true, fields: { summary: fieldText(r.f.summary), description: fieldText(r.f.description), acceptance: ac ? fieldText(r.f[ac]) : '' } };
 }
 
 /** Field ids the cache resolved by name (`fields.json` `named`); the issue read asks for them when known. */
@@ -158,6 +163,14 @@ export interface KnownFields {
   team?: string | null;
   sprint?: string | null;
   storyPoints?: string | null;
+  /** The field named "Acceptance Criteria": read for the criteria when `jira.acceptanceField` is not set. */
+  acceptance?: string | null;
+}
+
+/** The acceptance field of a read: `jira.acceptanceField` when set, else the id found by name (when it is a field id). */
+function acceptanceIdOf(cfg: JiraConfig | undefined, byName: string | null | undefined): string | null {
+  if (cfg?.acceptanceField) return cfg.acceptanceField;
+  return typeof byName === 'string' && FIELD_ID_RE.test(byName) ? byName : null;
 }
 
 /** The standard fields the issue read asks for beside the text (D7). */
@@ -168,12 +181,14 @@ export const FIELD_ID_RE = /^(customfield_\d{3,9}|[a-z][A-Za-z0-9]{1,40})$/;
 
 export async function fetchJiraTicket(key: string, cfg: JiraConfig | undefined, env: NodeJS.ProcessEnv = process.env, known?: KnownFields): Promise<JiraTicketResult> {
   const extra = [...ISSUE_META_FIELDS, ...[known?.epicLink, known?.team, known?.sprint, known?.storyPoints].filter((x): x is string => typeof x === 'string' && FIELD_ID_RE.test(x))];
-  const r = await fetchRaw(key, cfg, env, extra);
+  // The criteria: the configured field, else the one the cache found by name, else they stay in the description.
+  const ac = acceptanceIdOf(cfg, known?.acceptance);
+  const r = await fetchRaw(key, cfg, env, ac ? [...extra, ac] : extra);
   if (!r.ok) return r;
   const f = r.f;
   const summary = fieldText(f.summary);
   if (!summary.trim()) return fail(1, `Jira issue ${key} has no summary.`);
-  const acceptance = cfg?.acceptanceField ? fieldText(f[cfg.acceptanceField]) : '';
+  const acceptance = ac ? fieldText(f[ac]) : '';
   return { ok: true, key, text: composeTicket(summary, fieldText(f.description), acceptance), meta: briefJiraOf(key, f, known) };
 }
 

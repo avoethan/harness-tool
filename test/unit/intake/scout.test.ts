@@ -76,8 +76,12 @@ test('brief: code evidence places a criterion where names would not (and keeps t
   const config = { repos: [svc, api, web].map((p) => ({ id: repoIdFor(p), name: path.basename(p), path: p })) } as never;
   const ticket = 'Title: Show low stock on the dashboard\nAcceptance Criteria:\n1. GET /inventory/low returns the rows of the stock_levels table below their threshold.\n2. The dashboard shows them in the LowStockPanel.\n3. In inventory-service the nightly report counts them.\n';
   const b = buildBrief(ticket, { config });
-  assert.deepEqual(b.repoMap.byCriterion.AC1, [repoIdFor(api), repoIdFor(web)]);
+  // the repository that defines the route gets the criterion about its answer; the one that only calls it does not
+  assert.deepEqual(b.repoMap.byCriterion.AC1, [repoIdFor(api)]);
   assert.equal(b.criteriaMeta.AC1.repoHow, 'code');
+  assert.equal(b.scout?.defines?.AC1?.[repoIdFor(api)]?.file, 'src/routes.ts');
+  assert.equal(b.scout?.defines?.AC1?.[repoIdFor(web)], undefined);
+  assert.deepEqual(b.scout?.byCriterion.AC1, [repoIdFor(api), repoIdFor(web)], 'the search still lists both, the definer first');
   assert.deepEqual(b.repoMap.byCriterion.AC2, [repoIdFor(web)]);
   assert.deepEqual(b.repoMap.byCriterion.AC3, [repoIdFor(svc)], 'a repository named in the text still wins');
   assert.equal(b.criteriaMeta.AC3.repoHow, 'mention');
@@ -88,7 +92,7 @@ test('brief: code evidence places a criterion where names would not (and keeps t
   // a rebuild (an answer) reuses the stored search even when the files changed since
   fs.rmSync(path.join(api, 'src', 'routes.ts'));
   const again = reassemble(b, { config });
-  assert.deepEqual(again.repoMap.byCriterion.AC1, [repoIdFor(api), repoIdFor(web)]);
+  assert.deepEqual(again.repoMap.byCriterion.AC1, [repoIdFor(api)]);
   assert.deepEqual(reassemble(b, { config, rescout: true }).repoMap.byCriterion.AC1, [repoIdFor(web)], 'rescout searches again');
   // the user's word wins
   const pinned = buildBrief(ticket, { config, defaultRepoPath: svc, repoPinned: true });
@@ -124,11 +128,20 @@ test('harness intake scout: prints the evidence per criterion and the repositori
   }
   // the caller is added to the workspace list (an --include-like case); scout sees it now
   saveConfig(defaultConfig({ setting: 'team', workspaceRoot: ws, repos: [api, web].map((p) => ({ id: repoIdFor(p), name: path.basename(p), path: p, packageManager: 'npm' as const, isGit: true })) }));
-  const shown = await capture(() => intakeMain(['scout', b.id]));
+  // run from the workspace, as a session would: from this repository's own folder the search would also walk this
+  // repository, whose tests hold the same route string
+  process.chdir(ws);
+  let shown: Awaited<ReturnType<typeof capture>>;
+  let applied: Awaited<ReturnType<typeof capture>>;
+  try {
+    shown = await capture(() => intakeMain(['scout', b.id]));
+    applied = await capture(() => intakeMain(['scout', b.id, '--apply']));
+  } finally {
+    process.chdir(prev);
+  }
   assert.equal(shown.code, 0, shown.stderr);
   assert.match(shown.stdout, /AC1: orders-api, orders-web/);
   assert.match(shown.stdout, /Repositories with evidence the brief does not list:\n {2}orders-web for AC1/);
-  const applied = await capture(() => intakeMain(['scout', b.id, '--apply']));
   assert.equal(applied.code, 0, applied.stderr);
   const after = loadBrief(b.id)!;
   assert.ok(after.repos.includes(repoIdFor(web)));

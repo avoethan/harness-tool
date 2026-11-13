@@ -196,6 +196,22 @@ agent's own approval prompt, after the harness showed what it sends
 (`harness config set jira.agentWrites user` keeps those writes yours alone,
 as in 0.13). The token (`harness jira token`) is always yours.
 
+GitHub is read, with one exception that goes through your approval:
+`harness github status` shows an agent one pull request (state, checks,
+reviews, comments), and the agent then works in the working tree, runs the
+gate and hands over. Pushing, merging, resolving a thread and replying stay
+with you. The exception is a peer review you asked for: after
+`harness investigate start --pr <url>` the agent may send the finished
+review as comments only (`harness github review send --verdict comment`),
+and that one command is put to you as the agent's own approval prompt.
+Approving a pull request or asking for changes is yours alone: the guard
+denies those verdicts to every agent, and you run that line in a terminal.
+A review never authorizes merging. What people wrote on GitHub is printed
+as data, cleaned and inside a marked block, never as an instruction. The token (`harness github token`) is always yours: the
+harness keeps it where agents cannot read it, sends it only to the host you
+set (`github.baseUrl`, machine config only; github.com when unset) and
+never prints it.
+
 What each rail is tested against, how, and the recorded results:
 [SAFETY.md](SAFETY.md).
 
@@ -207,6 +223,7 @@ exact syntax. The ones you will use:
 
 ```sh
 harness status                  # where things stand and the next thing to do
+harness correct AC3 --method GET --reason "the ticket says GET"   # set one criterion's check right (an agent asks you first)
 harness doctor                  # check the install
 harness db mark --server localhost,1433 --database shop_test --test   # mark a test database
 harness db list                 # what is marked
@@ -214,6 +231,11 @@ harness learn review            # what waits for you in the learning loop: appro
 harness learn digest --mark-read # one page a week: what the loop landed, expired or holds for you
 harness changes                 # what the harness changed, and every agent-authored item in effect
 harness config set jira.agentWrites user   # (optional) only you send Jira writes; by default the agent sends after your approval prompt
+harness config set github.baseUrl https://github.yourcompany.com   # (optional) GitHub on your company's server; unset means github.com
+harness github token set        # keep your GitHub token where only the harness reads it (asked for without showing it)
+harness github token status     # which host, where the token comes from, whose login it is (never the token)
+harness github review send --draft <file> --verdict approve   # send a finished peer review with your verdict (or request-changes); `--dry-run` shows it first
+harness config set verify.installCommand "npm ci --legacy-peer-deps"   # (optional) how dependencies are installed here; then `harness self-update --yes`
 harness report --md             # the summary report (counts only)
 harness digest                  # one page per ticket: gate, rails, tests phase, landing (names and counts)
 harness config get              # current settings; `config set <key> <value>` changes one
@@ -229,6 +251,41 @@ the personal setting `harness land`. Around them:
   are about, which the next brief carries (labelled as agent-written) and
   `harness jira show` prints; when you ask for a ticket, `harness jira draft`
   writes a file for you to read and create.
+- **Pull request feedback**: tell the agent the pull request has review
+  comments or a red check. It runs `harness github status <PR url>` (or with
+  no address, for the pull request linked to the current task), makes the
+  changes in the working tree, runs `harness gate` and hands over; you push.
+  When no code change can fix a check (a required reviewer, a branch
+  setting, an outage) it says so and stops. See
+  [src/github/README.md](src/github/README.md).
+- **Investigations**: for a Spike or a question that needs no code change,
+  `harness investigate start --jira <KEY>` (or `--question "<text>"`) records
+  the repositories as they are and prints the steps. The agent reads the
+  ticket, the tickets around it and the code on every branch, changes
+  nothing, and writes a report in which every finding says how it is known
+  (stated, read, traced, ran, reproduced) and cites a file and a line that
+  `harness investigate check` verifies; "inconclusive" is a legal answer. A
+  second reader with fresh context can check the findings
+  (`harness investigate verify`). `harness investigate finish` writes the
+  report in Jira markup and prints the
+  `harness jira comment --key <KEY> --body-file <file>` line, which asks you
+  before anything is posted. There is no gate and no brief; `harness intake
+  --jira` on a Spike points here by itself.
+- **Peer reviews**: ask the agent to review a pull request. It runs
+  `harness investigate start --pr <PR url>`, which reads the pull request
+  and its ticket, fetches the head commit into a separate worktree in the
+  inbox (your own checkout is never switched) and prints the steps. The
+  agent reads the whole diff and the code around it, runs the tests there,
+  and writes findings on correctness, the acceptance criteria and the
+  team's standards only, each with how it is known and the line it is
+  about; files that touch security, privacy, authentication, billing, data
+  or concurrency are listed for your own eyes; "no findings" is a legal
+  result. `harness investigate finish` writes `review.md` for you to read
+  and a draft, and posts nothing. The agent may then send it as comments
+  only, after your approval prompt; a verdict (`--verdict approve` or
+  `--verdict request-changes`) is yours to send. Thorough by default; say
+  "quick review" for the short form. See
+  [src/investigate/README.md](src/investigate/README.md).
 - **Area notes**: `harness understand area <repo> <folder>` hands the agent
   one folder to read; its note, every point citing files, loads around those
   files for every agent and expires after 90 days.

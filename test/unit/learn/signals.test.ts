@@ -176,3 +176,55 @@ test('an overturned unattended assumption is a correction of class assumption; c
   const ev = events(h).filter((e) => e.event === 'correction');
   assert.deepEqual(ev.map((e) => [e.class, e.task, e.ids]), [['assumption', undefined, { source: 'intake', ticket: sha256('t-1a2b3c4d5e'), brief: 't-1a2b3c4d5e' }]]);
 }));
+
+// ---------------------------------------------------------------------------
+// The configured GitHub host (github.baseUrl, machine config only)
+// ---------------------------------------------------------------------------
+
+test('with github.baseUrl set, the cycle reads linked pull requests on that server with its own token, names github.com links as not read, and counts the comments for the ticket', withHome(async (h) => {
+  const { defaultConfig, saveConfig } = await import('../../../src/lib/config');
+  const { saveGithubCredentials } = await import('../../../src/github/token');
+  saveConfig(defaultConfig({ workspaceRoot: h.workspace, github: { baseUrl: 'https://github.example.test' } }));
+  link(h, 'shop-1a2b3c', 't-1', 'https://github.example.test/team/app/pull/42');
+  link(h, 'shop-1a2b3c', 't-2', 'https://github.com/acme/shop/pull/7');
+  const other = 'Reviews: 1 linked pull request on github.com not read; review comments are read from github.example.test only';
+  // a github.com token is not a token for the enterprise host
+  const none = await fetchLinkedReviews(prIndex(), { env: { GITHUB_TOKEN: 'test-token-not-real' }, gh: () => ({ code: 0, stdout: 'gh-token-not-real' }) });
+  assert.deepEqual(none.lines, [other, 'Reviews: no GitHub token for github.example.test (the user runs harness github token set), so review comments were not fetched']);
+  saveGithubCredentials({ host: 'github.example.test', token: 'kept-enterprise-token-not-real' });
+  const seen: Array<{ url: string; auth: string }> = [];
+  const restore = setHttpGet(async (url, headers) => {
+    seen.push({ url, auth: headers.Authorization });
+    return { status: 200, headers: {}, body: JSON.stringify([{ body: 'Please use the logger instead of console.log.', user: { login: 'rev' }, pull_request_url: 'https://github.example.test/api/v3/repos/team/app/pulls/42', created_at: '2026-10-21T08:00:00Z' }]) };
+  });
+  try {
+    const r = await fetchLinkedReviews(prIndex(), { env: {} });
+    assert.deepEqual([r.repos, r.fetched, r.lines], [1, 1, [other, 'Reviews: fetched 1 comment(s) for team/app']]);
+    assert.deepEqual(seen, [{ url: 'https://github.example.test/api/v3/repos/team/app/pulls/comments?per_page=100&sort=created&direction=desc', auth: 'Bearer kept-enterprise-token-not-real' }]);
+    const s = emitReviewSignals({ now: NOW });
+    assert.deepEqual([s.emitted, s.byClass], [1, { style: 1 }]);
+    const ev = events(h).filter((e) => e.event === 'correction');
+    assert.deepEqual(ev[0].ids, { source: 'review', pr: '42', ticket: sha256('t-1') });
+    assert.ok(!fs.readFileSync(path.join(h.harnessHome, 'logs', 'events.jsonl'), 'utf8').includes('kept-enterprise-token-not-real'));
+  } finally {
+    setHttpGet(restore);
+  }
+  // a config whose github.baseUrl is not valid: one line, nothing asked
+  const cfgFile = path.join(h.harnessHome, 'config.json');
+  fs.writeFileSync(cfgFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(cfgFile, 'utf8')), github: { baseUrl: 'http://github.example.test' } }));
+  const bad = await fetchLinkedReviews(prIndex(), { env: {} });
+  assert.deepEqual([bad.repos, bad.lines.length], [0, 1]);
+  assert.match(bad.lines[0], /github\.baseUrl in the config is not a valid address, so review comments were not fetched/);
+}));
+
+test('a review file of another server does not count for a github.com pull request of the same owner, name and number, and the other way round', withHome((h) => {
+  link(h, 'shop-1a2b3c', 't-1', 'https://github.com/acme/shop/pull/7');
+  put(path.join(h.harnessHome, 'reviews', 'acme-shop.json'), { version: 1, repo: 'acme/shop', host: 'github.example.test', source: 'github-api', fetchedAt: NOW.toISOString(), notes: [], comments: [{ pr: '7', body: 'Please use the logger instead of console here.', author: 'x', accepted: false }], clusters: [] });
+  assert.equal(emitReviewSignals({ now: NOW }).emitted, 0);
+  link(h, 'shop-1a2b3c', 't-2', 'https://github.example.test:8443/acme/shop/pull/7');
+  assert.ok(prIndex().has('github.example.test:8443/acme/shop/7'), 'a server on its own port is its own host');
+  link(h, 'shop-1a2b3c', 't-3', 'https://github.example.test/acme/shop/pull/7');
+  const r = emitReviewSignals({ now: NOW });
+  assert.equal(r.emitted, 1);
+  assert.equal(events(h).filter((e) => e.event === 'correction').pop()!.ids.ticket, sha256('t-3'));
+}));

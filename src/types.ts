@@ -48,6 +48,8 @@ export interface HarnessConfig {
   land?: LandConfig;
   /** Jira settings for `harness intake --jira`, `--jira-next` and `harness jira` (optional; machine config only; never the token). */
   jira?: JiraConfig;
+  /** GitHub settings for `harness github`, `reviews fetch`, the learning loop and `pr open` (optional; machine config only; never the token). */
+  github?: GithubConfig;
   /** Intake settings (optional). */
   intake?: IntakeConfig;
   /** Standards settings (optional): how often the end-of-ticket cycle asks for a fresh discovery. */
@@ -85,6 +87,20 @@ export interface JiraConfig {
    * denies them to agents (0.13 behaviour), so only the user runs them in a terminal.
    */
   agentWrites?: 'prompt' | 'user';
+}
+
+/**
+ * Where GitHub is (`harness github`, `harness reviews fetch`, the learning loop, `harness pr open`). Read from the
+ * machine config only, never from a repository's `.harness/config.json`: the host named here is the only host the
+ * GitHub token is ever sent to. The token itself is never in the config (`harness github token set` keeps it in
+ * `~/secrets/github.json`).
+ */
+export interface GithubConfig {
+  /**
+   * The web address of the GitHub server, for example `https://github.yourcompany.com` (GitHub Enterprise Server;
+   * its API is `<baseUrl>/api/v3`). https only, a host name, no credentials, no path. Unset means github.com.
+   */
+  baseUrl?: string;
 }
 
 /**
@@ -135,6 +151,13 @@ export interface VerifyConfig {
     /** Apply the migrations a snapshot does not hold (added or changed since the base commit, or whose tables are missing). Default true. */
     migrateAfterSnapshot?: boolean;
   };
+  /**
+   * How this machine installs a repository's dependencies, for example `npm ci --legacy-peer-deps`:
+   * one command with its arguments (no shell operators, quotes or variables). The task skill names
+   * it, the gate's "declared but not installed" messages name it, and the rendered permissions
+   * allow it. Machine config only: a repository's own `.harness/config.json` never supplies it.
+   */
+  installCommand?: string;
   /** First port of the range the allocator probes (default 20000). */
   portBase?: number;
   /** How long a service may take to answer after start (default 90000). */
@@ -691,6 +714,13 @@ export interface CheckSpec {
   keepsHistory?: boolean;
   /** `gate` checks: a repo-relative file must contain this exact text in the working tree (read by the gate; no test runner needed). */
   fileContains?: { path: string; text: string };
+  /**
+   * An existing test linked as the check (`harness correct <AC> --existing-test <file>`): the criterion
+   * already holds, and this test, which was in the repository before the change, proves it. The gate runs it by
+   * its own name (or the whole file's tests when no name is given), requires the file to exist at the base
+   * commit and to be unchanged since, and requires it to pass. Always `greenAtBase`.
+   */
+  existingTest?: { file: string; name?: string; weak?: boolean };
   /** Written by `harness gate prove-red`: the run at the base commit that proved (or failed to prove) the check red. */
   redProof?: RedProof;
 }
@@ -929,6 +959,19 @@ export interface Report {
   period?: { since?: string; from?: string; to?: string };
   /** Caps that stopped work: tasks the gate-attempt cap released, Stop hooks that let an agent go at the cap. */
   caps?: { tasksAtGateCap: number; stopReleasesAtCap: number };
+  /**
+   * Checks set right by hand (`harness correct`): how often intake picked a wrong check. `corrections` counts
+   * the corrections made, `tickets` the briefs they were made on, `byField` what was corrected (repo, method,
+   * path, status, kind, existingTest, keepsPassing). Absent when there were none.
+   */
+  checkCorrections?: { corrections: number; tickets: number; byField: Record<string, number> };
+  /**
+   * Peer reviews of pull requests (`harness investigate start --pr`): `drafted` counts the reviews finished
+   * (`review.draft` events), `sent` those GitHub accepted (`review.send`), `commentsDrafted` and `commentsSent`
+   * the comments on changed lines, `byClass` the drafted findings by class (correctness, criteria, standards,
+   * preExisting). Absent when there were none.
+   */
+  peerReviews?: { drafted: number; sent: number; commentsDrafted: number; commentsSent: number; byClass: Record<string, number> };
   /** Per agent: the self-check steps the user ran on the work machine (`harness selfcheck record`); step ids only. */
   selfcheck?: Partial<Record<AgentId, SelfcheckSummary>>;
   /** Rows of the user's work log the report read (`~/.harness/worklog.csv`). */

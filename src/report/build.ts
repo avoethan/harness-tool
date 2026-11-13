@@ -47,6 +47,10 @@ export const CHECK_TYPES: CheckType[] = ['config', 'eslint', 'ast-grep', 'semgre
 export const CLASSES: Classification[] = ['KEEP', 'CONVERT', 'TRIM', 'FIX', 'SPLIT', 'QUARANTINE'];
 export const OUTCOMES = ['merged', 'abandoned', 'reverted', 'gate-pass', 'blocked', 'capped', 'open', 'other'] as const;
 /** Sources of the derived `correction` events (`ids.source`), counted under `signals`, never in repeatCorrections. */
+/** What `harness correct` can set on a check (the keys of the `intake.correct` event's counts). */
+export const CORRECTION_FIELDS = ['repo', 'method', 'path', 'status', 'kind', 'existingTest', 'keepsPassing', 'other'] as const;
+/** How the findings of a drafted peer review are counted (keys of the `review.draft` event's counts). */
+export const REVIEW_CLASS_KEYS = ['correctness', 'criteria', 'standards', 'preExisting'] as const;
 export const SIGNAL_SOURCES = ['review', 'intake', 'jira'] as const;
 export type ReportOutcome = (typeof OUTCOMES)[number];
 /**
@@ -366,6 +370,32 @@ export function buildReport(st: HarnessState, opts: BuildOptions): Report {
     expired: lessons.filter((l) => l.status === 'expired').length,
   };
 
+  // Checks corrected by hand: each `intake.correct` event that set something (a `--clear` carries only `cleared`).
+  const corrected = idx.events.filter((e) => e.event === 'intake.correct' && !(e.counts && 'cleared' in e.counts));
+  const byField: Record<string, number> = {};
+  for (const e of corrected) {
+    for (const [k, v] of Object.entries(e.counts ?? {})) {
+      if (k === 'fields' || typeof v !== 'number' || v <= 0) continue;
+      const field = (CORRECTION_FIELDS as readonly string[]).includes(k) ? k : 'other';
+      byField[field] = (byField[field] ?? 0) + 1;
+    }
+  }
+  const checkCorrections = { corrections: corrected.length, tickets: new Set(corrected.map((e) => e.task ?? e.ids?.brief ?? '')).size, byField };
+
+  // Peer reviews: each `review.draft` is a finished review, each `review.send` with outcome `sent` one GitHub accepted.
+  const drafted = idx.events.filter((e) => e.event === 'review.draft');
+  const sent = idx.events.filter((e) => e.event === 'review.send' && e.ids?.outcome === 'sent');
+  const num = (v: unknown): number => (typeof v === 'number' && v > 0 ? v : 0);
+  const byClass: Record<string, number> = {};
+  for (const e of drafted) for (const k of REVIEW_CLASS_KEYS) if (num(e.counts?.[k])) byClass[k] = (byClass[k] ?? 0) + num(e.counts?.[k]);
+  const peerReviews = {
+    drafted: drafted.length,
+    sent: sent.length,
+    commentsDrafted: drafted.reduce((n, e) => n + num(e.counts?.inline), 0),
+    commentsSent: sent.reduce((n, e) => n + num(e.counts?.comments), 0),
+    byClass,
+  };
+
   // Caps.
   const caps = {
     tasksAtGateCap: tasks.filter((t) => t.capReached).length,
@@ -400,6 +430,8 @@ export function buildReport(st: HarnessState, opts: BuildOptions): Report {
     tasks,
     learning,
     caps,
+    ...(checkCorrections.corrections ? { checkCorrections } : {}),
+    ...(peerReviews.drafted || peerReviews.sent ? { peerReviews } : {}),
     perTicket,
     rails,
   };

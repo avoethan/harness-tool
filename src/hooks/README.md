@@ -69,6 +69,24 @@ Not logged: paths outside any git repo, under `.git/`, or in the harness
 state. Writes the parser cannot see (a script run from the shell that writes
 files) are not logged.
 
+Investigation mode (`harness investigate`) relies on the first of these: its
+report and its scratch copies live in the inbox, outside every repository,
+so an investigation leaves the edit log empty and Stop never asks it for a
+gate. A git repository inside the scratch folder (a clone, a copied `.git`)
+would be logged like any other, which is why the steps `investigate start`
+prints forbid one (`test/unit/hooks/investigate.test.ts` pins both).
+
+## Who ran an investigation step (`PreToolUse.ts`, `../investigate/who.ts`)
+
+When PreToolUse allows `harness investigate check` or `finish`, it records
+the session as the report's author; when it allows
+`harness investigate verify --from <file>`, as its second reader. Both are
+the submit records `harness judgment submit` leaves
+(`state/submits/<id>.author.json`, `<id>.reader.json`: session, agent, tool,
+transcript path and subagent id when the agent reports them). `investigate
+check` compares them to say who read the findings a second time. The record
+never changes the decision, and a denied call records nothing.
+
 ## File-scoped lint (`lint.ts`)
 
 The repo's own binaries only (`node_modules/<pkg>` `bin`, else

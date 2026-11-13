@@ -12,7 +12,11 @@
  * An allowed `harness judgment submit <id>` also records who submitted the
  * bundle (session, agent, tool, transcript path, subagent id) for the review
  * labels of D3 (src/judgment/submits.ts); the record never decides anything.
+ * The same record is kept for an allowed `harness investigate check|finish`
+ * (the report's author) and `investigate verify --from` (its second reader),
+ * for the label on an investigation report (src/investigate/who.ts).
  */
+import { recordAsk } from '../lib/askrecord';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { HookInput, HookResult, Manifest } from '../types';
@@ -26,6 +30,7 @@ import { getPhase } from '../lib/session';
 import { phaseForRepo } from '../intake/phase';
 import { argvToCommand, evaluate, type GuardDecision, type GuardInput } from '../guard';
 import { recordSubmit, submittedBundleId } from '../judgment/submits';
+import { noteInvestigateCall } from '../investigate/who';
 
 /** Absolute roots the agent must never write. The package root is dropped when the task repo is the harness checkout itself. */
 export function protectedRootsFor(repoRoot: string | null): string[] {
@@ -131,9 +136,15 @@ export async function handle(input: HookInput, ctx: HookContext): Promise<HookRe
   });
   if (decision.decision === 'deny') return { exitCode: 2, stderr: decision.reason };
   noteSubmit(input, ctx);
+  // who checked an investigation report and who handed its second reading over (src/investigate/who.ts)
+  noteInvestigateCall(commandOf(input), { sessionId: ctx.sessionId, agent: ctx.agent, tool: String(input.tool_name ?? ''), transcriptPath: typeof input.transcript_path === 'string' ? input.transcript_path : undefined, agentId: typeof input.agent_id === 'string' ? input.agent_id : undefined });
   // `ask`: the agent's own permission prompt puts this one call to the user (the PreToolUse
   // `permissionDecision: ask` every agent reads in the Claude shape); exit 0 carries the JSON.
-  if (decision.decision === 'ask') return { exitCode: 0, stdout: askOutput(decision.reason) };
+  if (decision.decision === 'ask') {
+    // the command's own second check: it runs outside a terminal only when this record says the guard asked (src/lib/askrecord.ts)
+    for (const args of decision.askArgs ?? []) recordAsk(args);
+    return { exitCode: 0, stdout: askOutput(decision.reason) };
+  }
   // an explicit allow (the preview of a Jira write): the agent's own prefix ask rule does not prompt for it
   if (decision.explicit) return { exitCode: 0, stdout: { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: decision.reason } } };
   return { exitCode: 0 };

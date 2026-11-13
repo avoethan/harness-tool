@@ -22,11 +22,13 @@ import { harnessHome, runsDir } from '../lib/paths';
 import { repoIdFor } from '../lib/config';
 import { headSha, isGitRepo } from '../lib/git';
 import { stripHiddenUnicode } from '../lib/unicode';
+import { redactText } from '../lib/redact';
 import { parseTicket, type CriterionSource, type TicketFormat, LOW_CONFIDENCE } from './parse';
 import {
   applyTicketEndpoint,
   checkFor,
   classifyKind,
+  pickTicketEndpoint,
   ticketEndpoints,
   earsRewrite,
   extractFacts,
@@ -34,9 +36,12 @@ import {
   mapCriterionRepos,
   mentionsRepo,
   repoInfos,
+  testCommand,
+  type CheckOrigin,
   type CriterionFacts,
   type RepoInfo,
   type RepoMatch,
+  type TicketEndpoint,
   type Unclear,
 } from './classify';
 import { ambiguityGate, lintBrief, questionKey, questionLine, resolveAnswer, unattendedOption, type Observation, type Question } from './ambiguity';
@@ -54,6 +59,38 @@ export interface CriterionMeta {
   repos: string[];
   repoHow: RepoMatch['how'];
   facts: CriterionFacts;
+  /** Where each part of the check came from: method, route, status, repository, test runner (one short phrase each). */
+  why?: string[];
+  /** A criterion placed in several repositories: the test command of each (`repo` is the repository's name). */
+  runs?: Array<{ repo: string; command: string }>;
+  /** What `harness correct` set on this criterion, in words, with the reason given. */
+  corrected?: string;
+}
+
+/** What `harness correct` may set on one criterion's check. */
+export interface CorrectionSet {
+  /** Absolute path of the repository the criterion's change and check go in. */
+  repo?: string;
+  method?: string;
+  path?: string;
+  status?: number;
+  kind?: 'unit' | 'api' | 'db';
+  /**
+   * An existing test that already proves the criterion: its repository-relative file and the test's own name.
+   * `weak`: the file names none of the criterion's routes or tables, so the link rests on the reason alone
+   * (the brief and the write-up say so).
+   */
+  existingTest?: { file: string; name?: string; weak?: boolean };
+  /** The criterion already holds at the base commit: its test passes before the change and must keep passing. */
+  keepsPassing?: boolean;
+}
+
+/** One correction of a criterion's check, kept on the brief so every rebuild applies it and the write-up shows it. */
+export interface Correction {
+  criterionId: string;
+  set: CorrectionSet;
+  reason: string;
+  at: string;
 }
 
 export interface Clarification {
@@ -115,6 +152,8 @@ export interface BriefFile extends Brief {
   scout?: ScoutResult;
   /** The issue's Jira fields as `intake --jira` read them (names and keys, no description; D7). */
   jira?: BriefJira;
+  /** Corrections of single checks (`harness correct`), oldest first; a later one of the same field wins. */
+  corrections?: Correction[];
 }
 
 /**
@@ -270,6 +309,9 @@ interface Seed {
   addedRepos?: AddedRepo[];
   scout?: ScoutResult;
   jira?: BriefJira;
+  corrections?: Correction[];
+  /** The ticket was read again (`harness intake`), as opposed to a rebuild of the stored brief. */
+  reintake?: boolean;
 }
 
 /** Parse a pasted ticket and build the brief. */
@@ -281,15 +323,16 @@ export function buildBrief(text: string, ctx: IntakeContext): BriefFile {
   const seed: Seed = {
     id,
     ticketHash: parsed.hash,
-    title: parsed.title,
-    description: parsed.description,
+    // secret-shaped text never reaches a brief: it is printed, stored and copied into the write-up
+    title: redactText(parsed.title),
+    description: redactText(parsed.description),
     createdAt: previous?.createdAt ?? now,
     source: ctx.source ?? 'ticket',
     format: parsed.format,
     inferred: parsed.inferred,
     codeBlocks: parsed.codeBlocks,
     hiddenRemoved: parsed.hiddenRemoved,
-    criteria: parsed.criteria.map((c, i) => ({ id: `AC${i + 1}`, text: c.text, ...(c.label ? { label: c.label } : {}), source: c.source, parseConfidence: c.confidence })),
+    criteria: parsed.criteria.map((c, i) => ({ id: `AC${i + 1}`, text: redactText(c.text), ...(c.label ? { label: c.label } : {}), source: c.source, parseConfidence: c.confidence })),
     // Re-intake of the same text keeps the answers already given.
     clarifications: previous && previous.ticketHash === parsed.hash ? previous.clarifications : [],
     dropped: previous && previous.ticketHash === parsed.hash ? previous.dropped : [],
@@ -303,6 +346,9 @@ export function buildBrief(text: string, ctx: IntakeContext): BriefFile {
     ...(previous && previous.ticketHash === parsed.hash && previous.addedRepos?.length ? { addedRepos: previous.addedRepos } : {}),
     ...(previous && previous.ticketHash === parsed.hash && previous.scout ? { scout: previous.scout } : {}),
     ...((ctx.jira ?? (previous && previous.ticketHash === parsed.hash ? previous.jira : undefined)) ? { jira: (ctx.jira ?? previous?.jira) as BriefJira } : {}),
+    reintake: true,
+    // a correction outlives a re-intake of the same text (it was a person's decision about this ticket)
+    ...(previous && previous.ticketHash === parsed.hash && previous.corrections?.length ? { corrections: previous.corrections } : {}),
   };
   return assemble(seed, ctx, now);
 }
@@ -334,19 +380,99 @@ function seedOf(b: BriefFile): Seed {
     ...(b.addedRepos?.length ? { addedRepos: b.addedRepos } : {}),
     ...(b.scout ? { scout: b.scout } : {}),
     ...(b.jira ? { jira: b.jira } : {}),
+    ...(b.corrections?.length ? { corrections: b.corrections } : {}),
   };
 }
 
-import { scout as scoutRepos, scoutTerms, type ScoutResult } from './scout';
+import { scout as scoutRepos, scoutTerms, SCOUT_VERSION, type ScoutResult } from './scout';
 
-const FACT_TOPICS = new Set(['meaning', 'measure']);
+/** Topics whose answer is read as part of the criterion's text (a number, a meaning, an endpoint written as `GET /path`). */
+const FACT_TOPICS = new Set(['meaning', 'measure', 'route']);
+
+const REPO_HOW: Record<string, string> = {
+  mention: 'the criterion names it',
+  path: 'the criterion names a path inside it',
+  resource: "its name matches the criterion's route, table or a word of it",
+  ticket: 'the only repository the ticket names',
+  default: 'the repository intake ran in',
+  'only-repo': 'the only repository configured',
+  given: 'given with --repo',
+  none: 'not found',
+};
+
+/** The corrections of one criterion merged (a later one of the same field wins), with their reasons. */
+function correctionFor(list: Correction[] | undefined, id: string): { set: CorrectionSet; reasons: string[] } | null {
+  const mine = (list ?? []).filter((x) => x.criterionId === id);
+  if (!mine.length) return null;
+  const set: CorrectionSet = {};
+  for (const m of mine) Object.assign(set, m.set);
+  // linking an existing test and "already true" are two ways to say the same; the later one stands
+  const last = mine[mine.length - 1].set;
+  if (last.existingTest) delete set.keepsPassing;
+  else if (last.keepsPassing) delete set.existingTest;
+  return { set, reasons: [...new Set(mine.map((m) => m.reason))] };
+}
+
+/** A correction in words, for the brief and the write-up. */
+export function describeCorrection(set: CorrectionSet, nameOf: (repoId: string) => string = (x) => x): string {
+  const parts: string[] = [];
+  if (set.repo) parts.push(`repository ${nameOf(repoIdFor(set.repo))}`);
+  if (set.kind) parts.push(`kind ${set.kind}`);
+  if (set.method) parts.push(`method ${set.method}`);
+  if (set.path) parts.push(`route ${set.path}`);
+  if (set.status !== undefined) parts.push(`status ${set.status}`);
+  if (set.existingTest) parts.push(`existing test ${set.existingTest.file}${set.existingTest.name ? ` "${set.existingTest.name}"` : ''}`);
+  if (set.keepsPassing) parts.push('already true at the base commit (must keep passing)');
+  return parts.join(', ');
+}
+
+/**
+ * Where the code search places a criterion. A criterion about an answer, a rule or data goes to the
+ * repository that DEFINES its route or table; a criterion about what a screen shows goes to one that uses
+ * it. When several candidates remain and one alone has tests that already name it, that one. Otherwise the
+ * best ranked, with `tie` set so the brief asks.
+ */
+function placeByCode(kind: CriterionKind, found: string[], defines: Record<string, { term: string; kind: string; file: string }>, tests: Record<string, string[]>): { repos: string[]; why: string; tie?: string[] } {
+  const definers = found.filter((r) => defines[r]);
+  const definedIn = (r: string) => `it defines ${defines[r].kind} ${defines[r].term} in ${defines[r].file}`;
+  if (kind === 'ui-artifact') {
+    const users = found.filter((r) => !defines[r]);
+    const pool = users.length ? users : found;
+    if (pool.length === 1) return { repos: pool, why: users.length ? 'it uses the route or table (a screen criterion goes to the code that shows it)' : 'the only repository whose code holds its details' };
+    return { repos: [pool[0]], why: 'assumed: the best match of several', tie: pool };
+  }
+  if (definers.length === 1) return { repos: definers, why: definedIn(definers[0]) };
+  const pool = definers.length ? definers : found;
+  if (pool.length === 1) return { repos: pool, why: 'the only repository whose code holds its details' };
+  // several repositories define it: the one whose tests already name it. Tests never choose among repositories that
+  // only use it (a client's test that calls the route says nothing about where the route lives).
+  const tested = definers.length ? pool.filter((r) => tests[r]?.length) : [];
+  if (tested.length === 1) return { repos: tested, why: `its tests already name it (${tests[tested[0]].join(', ')})` };
+  return { repos: [pool[0]], why: 'assumed: the best match of several', tie: pool };
+}
+
+/** The repositories an answer to a "which repository" question names, for a criterion found in `pool`. */
+function repoAnswerFor(answers: Clarification[], criterionId: string, pool: string[], nameOf: (id: string) => string): { repos: string[]; n: number } | undefined {
+  const read = (cl: Clarification): string[] => {
+    if (/^\s*all of them\b|^\s*(?:both|all)\b/i.test(cl.a)) return pool;
+    const a = cl.a.toLowerCase();
+    return pool.filter((id) => new RegExp(`(?<![\\w-])${nameOf(id).toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`).test(a));
+  };
+  const own = answers.find((x) => x.criterionId === criterionId);
+  for (const cl of own ? [own] : answers) {
+    const repos = read(cl);
+    if (repos.length) return { repos, n: cl.n };
+  }
+  return undefined;
+}
 
 /** Classification, ambiguity gate, size gate and lint over the stored criteria. */
 function assemble(seed: Seed, ctx: IntakeContext, now: string, round = 0): BriefFile {
   const pinnedPath = ctx.repoPinned && ctx.defaultRepoPath ? ctx.defaultRepoPath : seed.pinnedRepo;
   const defaultPath = pinnedPath ?? ctx.defaultRepoPath;
   const added = seed.addedRepos ?? [];
-  const infos = repoInfos(ctx.config, [...(defaultPath ? [defaultPath] : []), ...added.map((a) => a.path)]);
+  const correctedRepos = (seed.corrections ?? []).map((x) => x.set.repo).filter((x): x is string => !!x);
+  const infos = repoInfos(ctx.config, [...(defaultPath ? [defaultPath] : []), ...added.map((a) => a.path), ...correctedRepos]);
   const defaultRepo = defaultPath ? repoIdFor(defaultPath) : undefined;
   const pinned = !!pinnedPath;
   // several named repositories: place each criterion among them, by the same rules as the guess
@@ -357,7 +483,19 @@ function assemble(seed: Seed, ctx: IntakeContext, now: string, round = 0): Brief
   const byId = new Map(infos.map((r) => [r.id, r]));
   const allText = [seed.title, seed.description, ...seed.criteria.map((c) => c.text)].join('\n');
   const ticketRepos = infos.filter((r) => mentionsRepo(allText, r) !== null).map((r) => r.id);
-  const endpoints = ticketEndpoints(seed.title, seed.description ?? '');
+  // The ticket's endpoints: the title's and the description's, then each criterion's own.
+  const headEndpoints = ticketEndpoints(seed.title, seed.description ?? '');
+  const ownEndpoints = seed.criteria.map((c) => ticketEndpoints('', c.text));
+  /** The endpoints a criterion without one of its own is read against: the title's and description's first, then the other criteria's, the nearest earlier criterion first. */
+  const endpointsFor = (i: number): TicketEndpoint[] => {
+    const out = [...headEndpoints];
+    const push = (e: TicketEndpoint) => {
+      if (!out.some((x) => x.method === e.method && x.path === e.path)) out.push(e);
+    };
+    for (let j = i - 1; j >= 0; j--) ownEndpoints[j].forEach(push);
+    for (let j = i + 1; j < ownEndpoints.length; j++) ownEndpoints[j].forEach(push);
+    return out;
+  };
   const ticketText = { title: seed.title, description: seed.description ?? '', criteria: seed.criteria.map((c) => c.text) };
   const answered = new Set(seed.clarifications.filter((c) => !c.unattended).map((c) => c.key));
   const unattendedKeys = new Map(seed.clarifications.filter((c) => c.unattended).map((c) => [c.key, c.n] as const));
@@ -368,58 +506,170 @@ function assemble(seed: Seed, ctx: IntakeContext, now: string, round = 0): Brief
   const byCriterion: Record<string, string[]> = {};
 
   // Where the ticket's details are in the code: once per ticket, kept in the brief; `rescout` searches again.
-  const factsOf = (c: Seed['criteria'][number]): CriterionFacts => {
+  const factsOf = (c: Seed['criteria'][number], i: number): CriterionFacts => {
     const clar = seed.clarifications.filter((x) => x.criterionId === c.id && FACT_TOPICS.has(x.topic)).map((x) => x.a);
     const text = clar.length ? `${c.text} (${clar.join('; ')})` : c.text;
     const own = extractFacts(text);
-    return applyTicketEndpoint(text, own, endpoints) ?? own;
+    return applyTicketEndpoint(text, own, endpointsFor(i)) ?? own;
   };
-  let sc: ScoutResult | undefined = ctx.noScout ? undefined : seed.scout && !ctx.rescout ? seed.scout : undefined;
+  // The stored search is reused on a rebuild (an answer, a correction), so a criterion does not move while the
+  // work is under way. It is run again when an older version wrote it, and on a re-intake of the ticket when
+  // the workspace now has a repository that search never looked at.
+  const stored = seed.scout && seed.scout.v === SCOUT_VERSION && !(seed.reintake && infos.some((r) => !seed.scout!.repos.some((x) => x.repoId === r.id))) ? seed.scout : undefined;
+  let sc: ScoutResult | undefined = ctx.noScout ? undefined : stored && !ctx.rescout ? stored : undefined;
   if (!sc && !ctx.noScout && infos.length) {
     const terms: Record<string, ReturnType<typeof scoutTerms>> = {};
-    for (const c of seed.criteria) terms[c.id] = scoutTerms(factsOf(c), c.text);
+    seed.criteria.forEach((c, i) => (terms[c.id] = scoutTerms(factsOf(c, i), c.text)));
     sc = scoutRepos(terms, infos);
   }
+  const nameOf = (id: string) => byId.get(id)?.name ?? id;
+  /** Criteria the code search found in several repositories with nothing to tell them apart, grouped by that set of repositories. */
+  const ties = new Map<string, { pool: string[]; ids: string[] }>();
+  const repoAnswers = seed.clarifications.filter((x) => x.topic === 'repo');
 
-  for (const c of seed.criteria) {
+  seed.criteria.forEach((c, index) => {
     const clar = seed.clarifications.filter((x) => x.criterionId === c.id);
     const factAnswers = clar.filter((x) => FACT_TOPICS.has(x.topic)).map((x) => x.a);
     const classifyText = factAnswers.length ? `${c.text} (${factAnswers.join('; ')})` : c.text;
+    const corr = correctionFor(seed.corrections, c.id);
     const own = extractFacts(classifyText);
-    // A criterion about the response of the endpoint the description names is checked against that endpoint.
-    const inherited = applyTicketEndpoint(classifyText, own, endpoints);
-    const facts = inherited ?? own;
+    // A criterion about the response of the endpoint the ticket names is checked against that endpoint.
+    const eps = endpointsFor(index);
+    const inherited = applyTicketEndpoint(classifyText, own, eps);
+    let facts = inherited ?? own;
+    const origin: CheckOrigin = {};
+    const routeAnswer = clar.find((x) => x.topic === 'route');
+    if (inherited) {
+      const pick = pickTicketEndpoint(classifyText, own, eps);
+      const where = headEndpoints.some((e) => e.method === pick.ep.method && e.path === pick.ep.path) ? "the ticket's title or description" : 'another criterion of the ticket';
+      origin.endpoint = `from ${where}${pick.by === 'named' ? ' (the criterion names the method)' : pick.by === 'wording' ? ' (picked by the wording)' : pick.by === 'first' ? ' (assumed: the ticket has several endpoints)' : ''}`;
+      if (facts.statuses.length && !own.statuses.length) origin.status = 'read from the criterion';
+      // several endpoints and nothing in the criterion picks one: go on with the nearest, and ask
+      const distinct = eps.filter((e, i) => eps.findIndex((x) => x.method === e.method && x.path === e.path) === i);
+      if (pick.by === 'first' && distinct.length > 1) {
+        const options = distinct.slice(0, 6).map((e) => `${e.method} ${e.path}`);
+        unclear.push({
+          criterionId: c.id,
+          topic: 'route',
+          detail: `${c.id} names no endpoint and the ticket has ${distinct.length}`,
+          question: `${c.id} ("${c.text.replace(/\s+/g, ' ').slice(0, 60)}") names no endpoint, and the ticket has ${options.join(', ')}. Which one does ${c.id} check?`,
+          options,
+          recommended: Math.max(0, options.indexOf(`${pick.ep.method} ${pick.ep.path}`)),
+          impact: 3,
+          uncertainty: 2,
+        });
+      }
+    } else if (routeAnswer && own.routes.some((r) => r.method)) origin.endpoint = `your answer to Q${routeAnswer.n}`;
+    else if (!own.routes.some((r) => r.method) && own.routes.length && classifyKind(classifyText, own, ticketText).kind === 'api') {
+      // a route written without its method, in a criterion about its answer: the ticket's endpoint of the same path
+      // gives the method (a screen criterion that mentions the route stays a screen criterion)
+      const samePath = eps.filter((e) => own.routes.some((r) => r.path.split('?')[0] === e.path));
+      const methods = [...new Set(samePath.map((e) => e.method))];
+      if (methods.length === 1) {
+        facts = { ...facts, routes: facts.routes.map((r) => (r.path.split('?')[0] === samePath[0].path && !r.method ? { ...r, method: methods[0] } : r)) };
+        origin.endpoint = 'the route is named in the criterion; the method is the one the ticket gives for that route';
+      }
+    }
+    const methodAnswer = clar.find((x) => x.topic === 'method');
+    const answeredMethod = methodAnswer ? /\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b/.exec(methodAnswer.a.toUpperCase())?.[1] : undefined;
+    if (answeredMethod && !facts.routes.some((r) => r.method)) {
+      origin.method = answeredMethod;
+      origin.methodFrom = `your answer to Q${methodAnswer!.n}`;
+    }
+    // A correction (`harness correct`) wins over everything read or guessed.
+    if (corr && (corr.set.method || corr.set.path || corr.set.status !== undefined)) {
+      const base = facts.routes.find((r) => r.method) ?? facts.routes[0];
+      const routePath = corr.set.path ?? base?.path;
+      const method = corr.set.method ?? base?.method ?? origin.method;
+      if (routePath) {
+        facts = { ...facts, routes: [{ ...(method ? { method } : {}), path: routePath }] };
+        delete origin.method;
+        if (corr.set.path || corr.set.method) origin.endpoint = `corrected (${corr.reasons.join('; ')})`;
+      } else if (corr.set.method) {
+        origin.method = corr.set.method;
+        origin.methodFrom = `corrected (${corr.reasons.join('; ')})`;
+      }
+      if (corr.set.status !== undefined) {
+        facts = { ...facts, statuses: [corr.set.status] };
+        origin.status = `corrected (${corr.reasons.join('; ')})`;
+      }
+    }
     const kr = classifyKind(classifyText, facts, ticketText);
     if (inherited) kr.reasons = [...kr.reasons, `endpoint ${inherited.routes[0].method} ${inherited.routes[0].path.split('?')[0]} from the ticket`];
     let kind: CriterionKind = kr.kind;
+    if (corr?.set.kind) kind = corr.set.kind;
+    else if (corr && (corr.set.method || corr.set.path || corr.set.status !== undefined) && kind !== 'api' && kind !== 'nonfunctional') kind = 'api';
+    if (corr?.set.existingTest && kind === 'untestable') kind = 'unit';
+
     const guessed = placeAmong
       ? mapCriterionRepos(c.text, facts, placeAmong, ticketRepos.filter((r) => pinnedIds!.has(r)), defaultRepo)
       : mapCriterionRepos(c.text, facts, infos, ticketRepos, defaultRepo);
-    const first: RepoMatch = placeAmong
-      ? guessed.repos.length && guessed.how !== 'default'
-        ? { repos: guessed.repos, how: 'given' }
-        : { repos: [defaultRepo!], how: 'given' }
-      : pinned && defaultRepo && guessed.how !== 'mention'
-        ? { repos: [defaultRepo], how: 'given' }
-        : guessed.how !== 'mention' && guessed.how !== 'path' && sc?.byCriterion[c.id]?.length
-          ? { repos: sc.byCriterion[c.id].filter((id) => byId.has(id)), how: 'code' }
-          : guessed;
+    let first: RepoMatch;
+    let repoWhy: string;
+    const correctedRepo = corr?.set.repo ? repoIdFor(corr.set.repo) : undefined;
+    if (correctedRepo && byId.has(correctedRepo)) {
+      first = { repos: [correctedRepo], how: 'given' };
+      repoWhy = `corrected (${corr!.reasons.join('; ')})`;
+    } else if (placeAmong) {
+      first = guessed.repos.length && guessed.how !== 'default' ? { repos: guessed.repos, how: 'given' } : { repos: [defaultRepo!], how: 'given' };
+      repoWhy = 'among the repositories given with --repo';
+    } else if (pinned && defaultRepo && guessed.how !== 'mention') {
+      first = { repos: [defaultRepo], how: 'given' };
+      repoWhy = 'given with --repo';
+    } else if (guessed.how !== 'mention' && guessed.how !== 'path' && sc?.byCriterion[c.id]?.length) {
+      const found = sc.byCriterion[c.id].filter((id) => byId.has(id));
+      const placed = placeByCode(kind, found, sc.defines?.[c.id] ?? {}, sc.tests?.[c.id] ?? {});
+      // an answer about where the change goes ("api-server", "All of them") settles a tie, for every criterion found in the same repositories
+      const answer = placed.tie ? repoAnswerFor(repoAnswers, c.id, placed.tie, nameOf) : undefined;
+      if (answer) {
+        first = { repos: answer.repos, how: 'given' };
+        repoWhy = `your answer to Q${answer.n}`;
+      } else {
+        first = { repos: placed.repos, how: 'code' };
+        repoWhy = placed.why;
+        if (placed.tie) {
+          const key = [...placed.tie].sort().join('|');
+          const t = ties.get(key) ?? { pool: placed.tie, ids: [] };
+          t.ids.push(c.id);
+          ties.set(key, t);
+        }
+      }
+    } else {
+      first = guessed;
+      repoWhy = REPO_HOW[guessed.how] ?? guessed.how;
+    }
     // a repository added during the ticket for this criterion: the criterion needs a change there too
     const also = added.filter((a) => a.criteria.includes(c.id)).map((a) => repoIdFor(a.path)).filter((id) => !first.repos.includes(id));
     const match: RepoMatch = also.length ? { repos: [...first.repos, ...also], how: first.how } : first;
     const repo: RepoInfo | undefined = match.repos.length ? byId.get(match.repos[0]) : undefined;
     const system = repo?.name ?? (ticketRepos.length === 1 ? byId.get(ticketRepos[0])?.name : undefined) ?? 'system';
     const ears = kr.needsRewrite ? earsRewrite(classifyText, system, facts, kind) : undefined;
-    const res = checkFor(c.id, classifyText, kind, facts, repo, ears, ticketText);
+    const res = checkFor(c.id, classifyText, kind, facts, repo, ears, ticketText, origin);
     let check = res.check;
     // An answered fact question settles the criterion even when the classifier is still unsure.
     if (!check && factAnswers.length) {
       check = { kind: 'manual', description: `Manual: ${factAnswers.join('; ')} (your answer for ${c.id}); the write-up links the artifact`, redFirst: true };
       if (kind === 'untestable' && /screen|page|click|ui|screenshot/i.test(factAnswers.join(' '))) kind = 'ui-artifact';
     }
-    const forkAnswers = clar.filter((x) => !FACT_TOPICS.has(x.topic));
+    // A linked existing test, or "already true at the base": the check must keep passing instead of being proven red.
+    if (corr?.set.existingTest) {
+      const t = corr.set.existingTest;
+      const command = testCommand(repo, t.name ?? `${c.id}:`);
+      check = {
+        kind: 'unit',
+        description: `Existing test ${t.name ? `"${t.name}" in ` : ''}${t.file}${repo ? ` in ${repo.name}` : ''} already proves it; it was there before the change, stays unchanged, and must keep passing${t.weak ? ' (weak link: the file names none of the routes or tables of the criterion; the reviewer should check that it proves it)' : ''}`,
+        ...(command && t.name ? { command } : {}),
+        redFirst: false,
+        greenAtBase: true,
+        greenAtBaseReason: `an existing test already proves it (${corr.reasons.join('; ')})`,
+        existingTest: t,
+      };
+    } else if (corr?.set.keepsPassing && check && check.kind !== 'gate' && check.kind !== 'manual') {
+      check = { ...check, redFirst: false, greenAtBase: true, greenAtBaseReason: `already true before the change (${corr.reasons.join('; ')})`, description: check.description.replace('; red at the base commit, green after the change', '; green at the base commit and must stay green after the change') };
+    }
+    const forkAnswers = clar.filter((x) => !FACT_TOPICS.has(x.topic) && x.topic !== 'method' && x.topic !== 'repo');
     if (check && forkAnswers.length) check = { ...check, description: `${check.description} (clarified: ${forkAnswers.map((x) => x.a).join('; ')})` };
-    unclear.push(...res.unclear, ...forksFor(c.id, c.text, kind, facts));
+    unclear.push(...res.unclear.filter((u) => !(u.topic === 'method' && u.question && (answeredMethod || corr?.set.method))), ...forksFor(c.id, c.text, kind, facts));
     if (!match.repos.length && infos.length > 1) {
       const tok = facts.routes[0]?.path ?? facts.tables[0] ?? facts.bodyFacts[0] ?? '';
       unclear.push({
@@ -435,6 +685,13 @@ function assemble(seed: Seed, ctx: IntakeContext, now: string, round = 0): Brief
       unclear.push({ criterionId: c.id, topic: 'repo', detail: `${c.id}: no repo is configured or given`, command: 'harness intake --from <file> --repo <path to the repo>' });
     }
     criteria.push({ id: c.id, text: c.text, kind, ...(ears ? { ears: ears.ears } : {}), ...(check ? { check } : {}) });
+    // why: the check's parts, then the repository, then the runner of a test the repository's own runner runs
+    const why = [...res.why];
+    if (repo) why.push(`repository ${repo.name}: ${repoWhy}`);
+    if (repo && check && (check.kind === 'unit' || check.liveOptional) && repo.testRunner) {
+      why.push(`test runner ${repo.testRunner === 'other' ? 'not recognised' : repo.testRunner}: ${repo.testRunnerWhy ?? 'the test script'}${repo.testRunnerNotLast ? ' (it is not the last command of the script, so a name filter cannot be passed through it)' : ''}`);
+    }
+    const runs = check?.kind === 'unit' && match.repos.length > 1 && !check.existingTest ? match.repos.map((id) => ({ repo: nameOf(id), command: testCommand(byId.get(id), `${c.id}:`) ?? '' })).filter((r) => r.command) : [];
     meta[c.id] = {
       ...(c.label ? { label: c.label } : {}),
       source: c.source,
@@ -444,8 +701,27 @@ function assemble(seed: Seed, ctx: IntakeContext, now: string, round = 0): Brief
       repos: match.repos,
       repoHow: match.how,
       facts,
+      ...(why.length ? { why } : {}),
+      ...(runs.length > 1 ? { runs } : {}),
+      ...(corr ? { corrected: `${describeCorrection(corr.set, nameOf)} (${corr.reasons.join('; ')})` } : {}),
     };
     byCriterion[c.id] = match.repos;
+  });
+
+  // One question per group of criteria the search could not place in a single repository.
+  for (const t of ties.values()) {
+    const names = t.pool.map(nameOf);
+    const ids = t.ids.length > 3 ? `${t.ids.slice(0, 3).join(', ')} and ${t.ids.length - 3} more` : t.ids.join(', ');
+    unclear.push({
+      criterionId: t.ids[0],
+      topic: 'repo',
+      detail: `${ids}: found in ${names.join(' and ')}`,
+      question: `The code search found the details of ${ids} in ${names.join(' and ')}, and nothing says which one the change goes in. Which repository?`,
+      options: [...names, 'All of them: each needs a change and a test'],
+      recommended: 0,
+      impact: 4,
+      uncertainty: 2,
+    });
   }
 
   // Ticket-level points.
@@ -492,6 +768,8 @@ function assemble(seed: Seed, ctx: IntakeContext, now: string, round = 0): Brief
   if (seed.hiddenRemoved) assumptions.push(`removed ${seed.hiddenRemoved} hidden Unicode character(s) from the ticket text before reading it`);
   for (const c of seed.criteria) if (c.parseConfidence < LOW_CONFIDENCE) assumptions.push(`${c.id}: read from the ticket's prose (low confidence)`);
   for (const cl of seed.clarifications) assumptions.push(`${cl.criterionId ? cl.criterionId + ': ' : ''}answered Q${cl.n} (${cl.topic}): ${cl.a}${cl.unattended ? ' (unattended: no one to answer)' : ''}`);
+  // a corrected check is listed with its reason, so the reviewer reads in the write-up what was changed by hand and why
+  for (const c of seed.criteria) if (meta[c.id]?.corrected) assumptions.push(`${c.id}: check corrected by hand: ${meta[c.id].corrected}`);
 
   const open = [...gate.questions, ...gate.queued];
   for (const cr of criteria) {
@@ -559,6 +837,7 @@ function assemble(seed: Seed, ctx: IntakeContext, now: string, round = 0): Brief
     ...(seed.addedRepos?.length ? { addedRepos: seed.addedRepos } : {}),
     ...(sc ? { scout: sc } : {}),
     ...(seed.jira ? { jira: seed.jira } : {}),
+    ...(seed.corrections?.length ? { corrections: seed.corrections } : {}),
   };
 }
 
@@ -571,6 +850,21 @@ export function lintCounts(b: Pick<BriefFile, 'criteria' | 'lint' | 'questionDet
     open: b.criteria.filter((c) => !c.check && asked.has(c.id)).length,
     rejected: b.lint.length,
   };
+}
+
+/**
+ * Record a correction of one criterion's check and rebuild the brief with it. `set` holds only the fields
+ * being corrected; `clear` removes every earlier correction of the criterion instead. Throws on an unknown
+ * criterion or an empty correction. Validation of the values (a real repository, a test file that exists)
+ * is the command's job (src/commands/intake.ts).
+ */
+export function correctCriterion(b: BriefFile, criterionId: string, set: CorrectionSet | 'clear', reason: string, ctx: IntakeContext): BriefFile {
+  if (!b.criteria.some((c) => c.id === criterionId)) throw new Error(`${criterionId} is not a criterion of ${b.id} (it has ${b.criteria.map((c) => c.id).join(', ')})`);
+  const rest = b.corrections ?? [];
+  if (set === 'clear') return reassemble({ ...b, corrections: rest.filter((x) => x.criterionId !== criterionId) }, ctx);
+  if (!Object.keys(set).length) throw new Error('the correction sets nothing');
+  const at = (ctx.now ?? new Date()).toISOString();
+  return reassemble({ ...b, corrections: [...rest, { criterionId, set, reason: reason.replace(/\s+/g, ' ').trim().slice(0, 300), at }] }, ctx);
 }
 
 /** Re-run classification and the gates over a stored brief (after an answer, or with a new config). */
@@ -596,6 +890,20 @@ export function answerQuestion(b: BriefFile, n: number, answer: string, ctx: Int
   const resolved = stripHiddenUnicode(resolveAnswer(q, answer));
   const recorded = resolved.replace(/\s+/g, ' ').trim().slice(0, 500);
   if (!recorded) throw new Error('the answer is empty');
+  // a question that offers a closed set (which repository, which method, which endpoint) takes one of its options:
+  // free text that names none of them would close the question and change nothing
+  if (['repo', 'method', 'route'].includes(q.topic) && q.options.length) {
+    const low = recorded.toLowerCase();
+    const named = q.options.some((o) => {
+      const key = o.split(':')[0].trim().toLowerCase();
+      return low === o.toLowerCase() || new RegExp(`(?<![\\w/-])${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`).test(low);
+    });
+    const other =
+      (q.topic === 'route' && /\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+\/\S/.test(recorded)) ||
+      (q.topic === 'method' && /^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/i.test(recorded)) ||
+      (q.topic === 'repo' && /^(?:both|all)\b/i.test(recorded));
+    if (!named && !other) throw new Error(`Q${n} offers ${q.options.map((o, i) => `${'ABCDEFGHIJ'[i]}) ${o}`).join('  ')}: answer with one of the letters or with an option's own words`);
+  }
   // The ticket had no criteria: the answer *is* the criteria (or the title, when that option was chosen).
   const added = !q.criterionId && q.topic === 'criteria' && !b.criteria.length ? criteriaFromAnswer(q, resolved, b.title) : null;
   const at = (ctx.now ?? new Date()).toISOString();

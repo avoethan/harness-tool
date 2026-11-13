@@ -224,6 +224,49 @@ test('pr open: a GitHub refusal is reported with its reason, writes no pr.json a
   }
 });
 
+test('pr open on the configured GitHub Enterprise Server: the remote must be on that host, the calls go to <baseUrl>/api/v3 with that host\'s token; a github.com remote is refused', async () => {
+  const { saveGithubCredentials } = await import('../../../src/github/token');
+  const fx = prFixture();
+  const seen: Seen[] = [];
+  const restore = setHttpSend(mock(seen, [], { status: 201, body: { html_url: 'https://github.example.test/acme/app/pull/7', number: 7 } }));
+  try {
+    saveConfig(defaultConfig({ setting: 'personal', workspaceRoot: fx.home.workspace, github: { baseUrl: 'https://github.example.test' } }));
+    // the fixture's remote is on github.com: not the configured host
+    const wrong = await openPr({ repo: fx.root, task: fx.taskId, env: ENV });
+    assert.equal(wrong.exitCode, 1);
+    assert.match(wrong.message, /remote origin is not a github\.example\.test repository; `harness pr open` only opens GitHub pull requests on the host github\.baseUrl names/);
+    // point the remote at the server (the bare repository stands in for it)
+    const bare = path.join(fx.home.root, 'origin.git');
+    git(fx.root, ['remote', 'set-url', 'origin', 'https://github.example.test/acme/app.git']);
+    git(fx.root, ['config', `url.${bare}.insteadOf`, 'https://github.example.test/acme/app.git']);
+    const dry = await openPr({ repo: fx.root, task: fx.taskId, env: {}, dryRun: true });
+    assert.equal(dry.exitCode, 0, dry.message);
+    assert.equal(dry.request?.url, 'https://github.example.test/api/v3/repos/acme/app/pulls');
+    // a github.com token is not a token for this host
+    const none = await openPr({ repo: fx.root, task: fx.taskId, env: ENV });
+    assert.equal(none.exitCode, 1);
+    assert.match(none.message, /no GitHub token for github\.example\.test: run `harness github token set`, then run this again/);
+    assert.equal(seen.length, 0, 'nothing sent so far');
+    saveGithubCredentials({ host: 'github.example.test', token: 'kept-enterprise-token-not-real' });
+    const r = await openPr({ repo: fx.root, task: fx.taskId, env: {} });
+    assert.equal(r.exitCode, 0, r.message);
+    assert.deepEqual(seen.map((s) => [s.method, s.url]), [
+      ['GET', 'https://github.example.test/api/v3/repos/acme/app/pulls?state=open&per_page=5&head=acme%3Atask%2FT-001'],
+      ['POST', 'https://github.example.test/api/v3/repos/acme/app/pulls'],
+    ]);
+    assert.ok(seen.every((s) => s.auth === 'Bearer kept-enterprise-token-not-real'));
+    assert.ok(!r.message.includes('kept-enterprise-token-not-real'));
+    assert.equal(JSON.parse(fs.readFileSync(prFile(fx), 'utf8')).url, 'https://github.example.test/acme/app/pull/7');
+    // the host is the machine config's: a repository overlay naming another host changes nothing
+    put(fx.root, '.harness/config.json', JSON.stringify({ github: { baseUrl: 'https://evil.example.test' } }));
+    const again = await openPr({ repo: fx.root, task: fx.taskId, env: {}, dryRun: true });
+    assert.equal(again.request?.url, 'https://github.example.test/api/v3/repos/acme/app/pulls');
+  } finally {
+    setHttpSend(restore);
+    done(fx);
+  }
+});
+
 test('pr: usage', async () => {
   const none = await capture(() => prMain([]));
   assert.equal(none.code, 2);

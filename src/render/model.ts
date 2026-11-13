@@ -360,11 +360,19 @@ const CORE_TASK_TIME = [
 ];
 /** The Jira cache, understanding and draft commands (read-only or local). */
 const JIRA_TASK_TIME: string[] = ['jira draft', 'jira fetch', 'jira practice', 'jira map', 'jira digest', 'jira import-understanding', 'jira show', 'jira epic'];
+/** GitHub: the read-only pull request status (never the whole `github`: `github token` is the user's, and `github review` asks the user, rails.ts HARNESS_ASK). */
+const GITHUB_TASK_TIME: string[] = ['github status'];
 /** Standards and area understanding (flag-shaped: never a bare `discover` or `assess`). */
 const STANDARDS_TASK_TIME: string[] = ['discover --judgment', 'discover --import-judgment', 'assess --judgment', 'assess --import-judgment', 'understand'];
 /** The end-of-ticket learning loop (`learn review` stays the user's). */
 const LEARN_TASK_TIME: string[] = ['learn cycle', 'learn retro', 'learn gc', 'learn digest', 'reviews fetch'];
-export const TASK_TIME_HARNESS: readonly string[] = [...CORE_TASK_TIME, ...JIRA_TASK_TIME, ...STANDARDS_TASK_TIME, ...LEARN_TASK_TIME];
+/**
+ * Investigation mode: every verb reads, or writes only the investigation's own record and its inbox folder (never a
+ * bare `investigate`). A review (`start --pr`) also fetches one commit into the local repository and adds a detached
+ * worktree in that folder, which `finish` and `close` remove; nothing here posts anything.
+ */
+const INVESTIGATE_TASK_TIME: string[] = ['investigate start', 'investigate check', 'investigate verify', 'investigate finish', 'investigate close', 'investigate show', 'investigate list'];
+export const TASK_TIME_HARNESS: readonly string[] = [...CORE_TASK_TIME, ...JIRA_TASK_TIME, ...GITHUB_TASK_TIME, ...STANDARDS_TASK_TIME, ...LEARN_TASK_TIME, ...INVESTIGATE_TASK_TIME];
 
 /**
  * Exact verification commands as argv prefixes (for allow rules). A repo
@@ -373,9 +381,12 @@ export const TASK_TIME_HARNESS: readonly string[] = [...CORE_TASK_TIME, ...JIRA_
  * `cliPath` (the team setting, where the CLI note tells the agent to run
  * `node "<cliPath>" ...` when `harness` is not on PATH) every harness command
  * is also allowed in that form; the renderer quotes the path the way the note
- * prints it, because Claude Code matches the quoted spelling only.
+ * prints it, because Claude Code matches the quoted spelling only. `install`
+ * is the machine's install command (`verify.installCommand`, already checked
+ * by `installArgv`): allowed so an agent that cannot ask can still install
+ * a repository's dependencies the way the user set.
  */
-export function verificationArgv(facts: RepoFacts[], cliPath?: string): string[][] {
+export function verificationArgv(facts: RepoFacts[], cliPath?: string, install?: string[] | null): string[][] {
   const seen = new Set<string>();
   const out: string[][] = [];
   const add = (cmd: string | undefined) => {
@@ -398,6 +409,7 @@ export function verificationArgv(facts: RepoFacts[], cliPath?: string): string[]
     add(f.commands.test);
     add(f.commands.oneTest);
   }
+  if (install?.length) add(install.join(' '));
   for (const sub of TASK_TIME_HARNESS) add(`harness ${sub}`);
   if (cliPath) for (const sub of TASK_TIME_HARNESS) out.push(['node', cliPath, ...sub.split(' ')]);
   return out;

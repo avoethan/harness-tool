@@ -31,6 +31,7 @@ harness jira draft [--for <KEY>] [--task <id>] [--repo <path>] [--name <slug>] [
 harness jira draft --check <file> [--json]
 harness jira create --draft <file> [--project <KEY>] [--type <name>] [--key <KEY>] [--yes] [--dry-run] [--json]
 harness jira comment [--task <id>] [--repo <path>] [--key <KEY>] [--pr <url>] [--dry-run] [--json]
+harness jira comment --key <KEY> --body-file <file> [--dry-run] [--json]
 harness jira create  [--task <id>] [--repo <path>] [--key <KEY>] [--from blocked|feedback|"<text>"] [--one]
                      [--project <KEY>] [--type <name>] [--pr <url>] [--yes] [--dry-run] [--json]
 ```
@@ -113,6 +114,18 @@ The key is the one stored in the brief when the ticket was read with `--jira`/`-
 (`jiraKey`); otherwise `--key` is required (exit 2). No write-up: exit 1. `--dry-run` prints the
 comment and sends nothing; it needs neither the token nor a reachable Jira.
 
+**A free-text comment**: `harness jira comment --key <KEY> --body-file <file> [--dry-run]` sends
+the file's text as the comment, as written (Jira markup). `--key` is required, no task or
+write-up is used, and `--task`, `--repo` and `--pr` do not combine with it (exit 2). The file is
+read with the rules of the other field files: a plain file, no link, at most 64 KiB, not a secret
+by its name, not under the harness home (exit 2, and the file is never printed). Hidden characters
+are removed and nothing else is rewritten. An empty body, a body over 30000 characters, or a line
+that looks like a credential is refused before anything is sent (exit 1); a secret-like name with
+a value only warns. `--dry-run` prints the body and sends nothing. The guard treats it as every
+other `comment`: the send asks the user, the `--dry-run` is allowed, and a `--body-file` that is
+a secret by its name or lies under the harness home or an agent's configuration is denied in both
+forms. `harness investigate finish` prints this command for its report.
+
 ### `create`
 
 Drafts a follow-up ticket and prints it. It sends only with `--yes` (and never with `--dry-run`);
@@ -126,6 +139,43 @@ Summary: `<KEY> follow-up: ` plus the first sentence cut at 120 characters (`Fol
 key is unknown). Description: the full text plus "Opened from <KEY> by the harness; see <PR link when known>".
 `POST /rest/api/2/issue` with `fields.project`, `summary`, `description`, `issuetype`; then, when the
 source key is known, `POST /rest/api/2/issueLink` with type "Relates" (a failed link is reported, not fatal).
+
+### `update`, and `create` from fields
+
+`update <KEY>` reads the ticket, prints each changed field before and after, and with `--yes`
+sends only the fields that differ (`PUT /rest/api/2/issue/<KEY>`). `create --title "<text>"`
+writes a new ticket from its fields (type Story unless `--type`). Both take `--description` or
+`--description-file`, `--acceptance "<criterion>"` (repeatable) and `--acceptance-file`, and
+`--from-brief` (the brief's title, description and clarified criteria; flags win).
+
+An `--acceptance-file` is read as a list of criteria (`acceptanceItems` in `compose.ts`), so a
+sentence wrapped over several lines stays one criterion:
+
+- some lines start with a marker (`# `, `1. `, `1) `, `- `, `* `): each marker starts a
+  criterion and an unmarked line joins the one before it;
+- no marker, and blank lines between the lines: each block of lines is one criterion;
+- no marker and no blank line between the lines: each line is one criterion.
+
+Where the criteria are written (`acceptanceTarget` in `cache.ts`; `update`, `create` from fields
+and the draft check all use it), in this order:
+
+1. `jira.acceptanceField`, when set ("from your config");
+2. else the field the cache found by its name, "Acceptance Criteria" (`fields.json`
+   `named.acceptance`), for the ticket's project ("found by name in <PROJECT>"). The field
+   catalogue lists every field of the Jira site, so that field is left alone where the cache
+   shows the project does not use it: `practice.json` says its tickets keep the criteria in the
+   description; or the field is not on the create screen of the type being created; or, for an
+   update (no type), it is on no create screen of the project and no cached ticket fills it. A
+   cache fetched from another Jira host is not used, and only a `customfield_<n>` id is written;
+3. else the description's "Acceptance Criteria" section (replaced in place, or added at the end).
+
+The preview prints one line with the count, the place and the reason, for example
+`Acceptance criteria: 3 items, to the field customfield_10042 (found by name in SHOP)` or
+`Acceptance criteria: 3 items, in the description under "Acceptance Criteria" (no acceptance
+field is set in your config or found by name in SHOP)`, so a file read differently from what its
+writer meant, or criteria headed for the wrong place, show before anything is sent. `update`
+reads the same field for its before and after. To settle it for good, set
+`jira.acceptanceField` to the id `harness jira practice` prints.
 
 ## The understanding (`digest`, `import-understanding`)
 
@@ -204,8 +254,11 @@ The header runs to the first blank line; names are case-insensitive (space, `_` 
 error. Fields: Project, Type, Summary, Epic, Labels, Components, Fix versions, Assignee, Reporter,
 Team, Sprint (its id), Story points, Priority, Links (`relates <KEY>` only), and raw
 `customfield_<id>` lines. The body is Jira wiki markup, sent verbatim but for a leading
-`h2. Description` line (the field names itself) and, when `jira.acceptanceField` is set, the
-Acceptance Criteria section (lifted into that field).
+`h2. Description` line (the field names itself) and, when the project has an acceptance field
+(`jira.acceptanceField`, else the one found by name; see "`update`, and `create` from fields"),
+the Acceptance Criteria section, lifted into that field. "Ticket as Jira will receive it" says
+where the section goes and why: `Acceptance criteria -> customfield_10042 (found by name in
+SHOP; 2 items) = ...`, or `Acceptance criteria -> in the description (<why>; 2 items)`.
 
 Defaults, in order (flags win over all): `Default <Field>: <value>` lines of the user's
 `~/jira/<PROJECT>/understanding/notes.txt`; the current ticket's brief (`jira`: epic, team,
@@ -248,7 +301,9 @@ converted lines, instruction-like hits) and `jira.create` with `counts.draft`.
 
 ## Settings (machine config only, set by you in a terminal)
 
-`jira.baseUrl`, `jira.emailEnv`, `jira.tokenEnv` as for reading, plus `jira.filter` (the queue, for
+`jira.baseUrl`, `jira.emailEnv`, `jira.tokenEnv` and `jira.acceptanceField` as for reading (the
+field the criteria are written to; unset, the field found by name is used where the project uses
+it), plus `jira.filter` (the queue, for
 `--jira-next`), `jira.project` (default project key for `create`, and the default project of the
 cache commands) and `jira.followupType` (default issue type, "Task"). The token comes from
 `harness jira token set` (kept in `~/secrets/jira.json`, which only the harness reads) or, as

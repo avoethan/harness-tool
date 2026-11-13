@@ -25,7 +25,7 @@ import { getCurrentTask, loadBrief, runDir, validId } from '../intake/brief';
 import { mainWorktreeRoot } from '../land/gitops';
 import type { PrRecord } from './open';
 
-export const PR_URL_RE = /^https:\/\/[A-Za-z0-9.-]+\/[\w.-]+\/[\w.-]+\/pull\/(\d+)\/?$/;
+export const PR_URL_RE = /^https:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?\/[\w.-]+\/[\w.-]+\/pull\/(\d+)\/?$/;
 
 export interface LinkResult {
   exitCode: number;

@@ -1,19 +1,20 @@
 ---
 name: task
-description: Take one coding task from intake to a proven, written-up change. Use it for every ticket or task (a pasted Jira ticket, a task from the tasks/ ledger, or a one-off change) before writing any code; it gives the exact harness command for each phase and what its output must show.
+description: Take one change to code in a repository from intake to a proven, written-up change. Use it for a ticket, a bug or a one-off change (a pasted Jira ticket, a ticket key, a task from the tasks/ ledger) before writing any code; it gives the exact harness command for each phase and what its output must show. Not for setup chores, installs, questions, reports or self-check steps; do those directly, with no intake and no gate.
 ---
 
 # Task: from ticket to proven change
 
-You work inside a harness: hooks and checks around you that block unsafe
-actions and refuse "done" without proof. This skill is the order of work.
-Follow the phases in order. Each phase is one or two `harness` commands; read
-their output before you move on.
+You work inside a harness: hooks and checks that block unsafe actions and
+refuse "done" without proof. This skill is the order of work for a change to
+code in a repository (a ticket, a bug, a one-off change): follow the phases
+in order, each one or two `harness` commands, and read their output.
+**Not a task:** setup chores, installs, questions, reports and self-check
+steps. Do them directly and report: no intake, no gate, no invented criteria.
 
 **Evidence comes from commands, never from prose.** A check passed only when
 a command you ran printed that it passed, in this session, on the current
-code. "I believe it works" and "the tests should pass" are not evidence.
-Earlier sessions' claims are not evidence either: run the command again.
+code. "It should pass" and an earlier session's claim are not evidence.
 
 **Run shell commands one at a time.** The opaque-command rail refuses
 compound commands: `a && b`, `a; b`, a pipe into a second command, and
@@ -28,8 +29,7 @@ Words used here:
 - **gate**: `harness gate`, the done-gate. It runs every check and writes
   `evidence.json`. Its verdict is PASS, FAIL or BLOCKED.
 - **rail**: a safety rule the harness enforces (no force-push, test databases
-  only, no secrets in commits, ...). A rail blocks the command; it cannot be
-  switched off from here.
+  only, no secrets in commits, ...). It blocks the command; you cannot lift it.
 - **artefact**: a saved end-to-end result (an HTTP exchange or database rows)
   tied to the exact state of the code that produced it.
 
@@ -58,20 +58,21 @@ every `run:` line, and clean up once (phase 4).
 ## 1. Intake
 
 {{#team}}
-The user pastes a ticket (title, description, acceptance criteria). Save the
-ticket text exactly as pasted to a file with your file-writing tool in the
-harness inbox folder, `{{INBOX}}/` (outside every repository; the install
-pre-approves your file tool there, so no permission prompt stops a session).
-Never write it inside a team repository. Then give intake that file:
+The user pastes a ticket (title, description, acceptance criteria). Save its
+text exactly as pasted, with your file-writing tool, in the harness inbox
+folder `{{INBOX}}/` (outside every repository, never inside a team one; the
+install pre-approves your file tool there). Then give intake that file:
 
 ```
 harness intake --from <the ticket file>
 ```
 
-Do not pipe the ticket through the shell (a here-document or `echo`): tickets
-hold backticks, quotes and `$`, which the shell or the agent's own permission
-check reads as code, and the command is refused. `--from -` (standard input)
-exists for people typing in a terminal.
+Do not pipe the ticket through the shell (a here-document or `echo`): its
+backticks, quotes and `$` read as code to the shell or your permission check,
+and the command is refused. `--from -` is for people typing in a terminal.
+
+Intake refuses text that is no ticket (a chore or a question, no key, no
+criteria; exit 2): do it directly; `--as-ticket` only for a real code change.
 
 When the user gives a ticket key (for example `SHOP-102`) instead of pasted
 text, run `harness intake --jira SHOP-102`; it reads the ticket itself.
@@ -101,12 +102,11 @@ Only when the user names the repository themselves, pass it:
 `--repo <folder>` (repeat it for several). That wins over the search.
 
 The session usually starts in the workspace folder that holds the
-repositories, not inside one of them; that is the normal case. Intake finds
-the repositories under it as they are now (a repository cloned after the
-install counts). Every later command takes the repository explicitly:
-`harness gate --repo "<root>"`, `harness phase ... --repo "<root>"`, one per
-repository the brief lists; the brief and the Stop hook print the exact
-commands.
+repositories, not inside one; that is normal. Intake finds the repositories
+under it as they are now (one cloned after the install counts). Every later
+command takes the repository explicitly: `harness gate --repo "<root>"`,
+`harness phase ... --repo "<root>"`, one per repository the brief lists; the
+brief and the Stop hook print the exact commands.
 
 Expected output (shape):
 
@@ -197,8 +197,8 @@ Next: harness phase tests (write the failing checks), then harness phase impleme
 - Work and commit on the branch `task/<id>` (`git switch -c task/<id>`,
   unless `harness run` already started you on it in its own worktree).
   `harness land` lands that branch; never commit the work on main.
-- For a one-off request typed into the chat, write it to a file and run
-  `harness intake --from <file>` so it gets a brief and checks like any task.
+- For a one-off code change typed into the chat, write it to a file and run
+  `harness intake --from <file>`: it gets a brief and checks like any task.
 {{/personal}}
 
 ## 2. Tests phase: write the failing checks first
@@ -207,9 +207,12 @@ Next: harness phase tests (write the failing checks), then harness phase impleme
 harness phase tests
 ```
 
-Expected: `Task <id>: phase tests (entry 1).` and a line saying you may add
-or change test files now. Outside this phase the hooks block edits to test
-and golden files.
+Expected: `Task <id>: phase tests (entry 1).` Test and golden files may be
+edited only in this phase; outside it the hooks block those edits.
+
+Dependencies: when a repository has no `node_modules`, install once per
+repository before its first check: {{INSTALL}} Never delete or rewrite an
+existing lockfile; with no lockfile, ask the user. The gate never installs.
 
 For every criterion, write the check the brief planned:
 
@@ -229,12 +232,11 @@ from), without touching your working tree:
 harness gate prove-red
 ```
 
-Expected: one line per check with `red` (good: it fails without your change)
-or `green` (bad: the check does not test the change; rewrite it). Every
-unit check must be proven red; the gate fails a check that never was. When
-the brief has only `api` / `db` checks, prove-red says there is nothing to
-run at the base commit and exits 0: those checks are red until phase 4
-records their artefacts on the changed code.
+Expected: one line per check: `red` (good: it fails without your change) or
+`green` (bad: it does not test the change; rewrite it). Every unit check
+must be proven red; the gate fails one that never was. With only `api` /
+`db` checks, prove-red has nothing to run at the base commit and exits 0:
+they stay red until phase 4 records their artefacts on the changed code.
 
 Do not weaken a check to make it pass later. Deleting a test, adding
 `.only`/`.skip`, or dropping assertions is caught by the gate's tamper step.
@@ -269,12 +271,10 @@ Expected: `Task <id>: phase implement.` Test files are read-only now.
 - Run the checks you wrote and the repo's own commands (the always-on file
   lists them per repo: build, typecheck, lint, one test). Run one test file
   while iterating; run the whole suite once before the gate.
-- To undo a commit, run `git revert --no-commit <sha>` and commit with a
-  subject in the repository's convention (for example `revert: <original
-  subject>`), because the default `Revert "..."` subject can fail the
-  commit-subject standard and amending is refused.
-- `harness phase status` shows the phase and how often you entered the tests
-  phase.
+- To undo a commit: `git revert --no-commit <sha>`, then commit with a
+  subject in the repository's convention (`revert: <original subject>`); the
+  default `Revert "..."` can fail the subject standard, and amending is refused.
+- `harness phase status` shows the phase and the count of tests-phase entries.
 
 ## 4. Verify: prove the change end to end
 

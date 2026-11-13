@@ -26,7 +26,7 @@ import { harnessHome } from '../lib/paths';
 import { tryParseJsonc } from '../lib/jsonc';
 import { redactText } from '../lib/redact';
 import { run } from '../lib/exec';
-import { declaresBin, failureLines, resolveBin, runScript, scriptCommand, type ScriptCommand } from './scripts';
+import { declaresBin, failureLines, installAdvice, resolveBin, runScript, scriptCommand, type ScriptCommand } from './scripts';
 import { capReasons, fail, pass, skip, type FailureIdentity, type StepDef, type StepOutcome } from './steps';
 import { inCheckout, rootsFor, scriptIdentity, tsDiagnostics, withoutLineNumbers } from './baseline';
 
@@ -112,7 +112,7 @@ export function typecheckPlan(ctx: GateContext): TypecheckPlan {
   const tsc = resolveBin(ctx.root, ctx.root, 'tsc');
   if (!tsc) {
     // Declared but missing means the dependencies are not installed: the gate cannot verify, so it fails rather than skipping.
-    if (declaresBin(ctx.basePkg, 'tsc')) return { kind: 'fail', reason: "TypeScript is declared in package.json but not installed (node_modules is missing or incomplete); run the repository's install, then the gate again (the gate never installs)" };
+    if (declaresBin(ctx.basePkg, 'tsc')) return { kind: 'fail', reason: `TypeScript is declared in package.json but not installed (node_modules is missing or incomplete); ${installAdvice(ctx.config)}, then the gate again (the gate never installs)` };
     return { kind: 'skip', reason: 'tsconfig.json is present but TypeScript is neither declared nor installed in the repository; no typecheck ran' };
   }
   const { args, how } = typecheckArgs(ctx);
@@ -188,7 +188,7 @@ export function runLint(ctx: GateContext, at?: string): StepOutcome {
     const eslint = resolveBin(ctx.root, ctx.root, 'eslint');
     const files = here(lintable);
     if (!eslint) {
-      if (declaresBin(ctx.basePkg, 'eslint')) reasons.push("ESLint is declared in package.json but not installed; run the repository's install, then the gate again");
+      if (declaresBin(ctx.basePkg, 'eslint')) reasons.push(`ESLint is declared in package.json but not installed; ${installAdvice(ctx.config)}, then the gate again`);
       else notes.push('ESLint is configured but neither declared nor installed in the repository; ESLint did not run');
       unstructured = unstructured || reasons.length > 0;
     } else if (lintable.length) {
@@ -229,7 +229,7 @@ export function runLint(ctx: GateContext, at?: string): StepOutcome {
     const files = here(formattable);
     if (!prettier) {
       if (declaresBin(ctx.basePkg, 'prettier')) {
-        reasons.push("Prettier is declared in package.json but not installed; run the repository's install, then the gate again");
+        reasons.push(`Prettier is declared in package.json but not installed; ${installAdvice(ctx.config)}, then the gate again`);
         unstructured = true;
       } else notes.push('Prettier is configured but neither declared nor installed in the repository; the format check did not run');
     } else if (formattable.length) {

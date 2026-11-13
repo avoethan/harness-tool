@@ -113,7 +113,7 @@ harness where your Jira is and how to sign in (once, in a terminal):
 
 ```powershell
 harness config set jira.baseUrl https://yourcompany.atlassian.net
-harness config set jira.acceptanceField customfield_10042   # only if criteria live in their own field
+harness config set jira.acceptanceField customfield_10042   # optional: the field your criteria live in (else the harness looks for a field named "Acceptance Criteria")
 ```
 
 Then give the harness your token, in your own terminal (agents cannot run it):
@@ -282,9 +282,17 @@ harness jira update SHOP-102 --from-brief --dry-run
 
 It reads the ticket first and prints each field before and after; nothing is
 sent without `--yes`, and only the fields that differ are sent. Criteria go to
-your acceptance field when `jira.acceptanceField` is set, else into an
-"Acceptance Criteria" section of the description (replaced in place, or added
-at the end). `--from-brief` writes back what intake made of the ticket: the
+your acceptance field when `jira.acceptanceField` is set; else to the field
+named "Acceptance Criteria" that `harness jira fetch` found, when your
+project uses it (`harness jira practice` says "Acceptance criteria: in the
+field ..."); else into an "Acceptance Criteria" section of the description
+(replaced in place, or added at the end). The preview says which of the three
+and why, for example `Acceptance criteria: 2 items, to the field
+customfield_10042 (found by name in SHOP)`. In an `--acceptance-file`, write one criterion per line, or start
+each one with `# `, `1. ` or `- ` when a criterion runs over several lines
+(lines without a marker then join the criterion above them; a file with no
+markers and blank lines between its paragraphs is read one paragraph per
+criterion). The preview prints how many criteria it read. `--from-brief` writes back what intake made of the ticket: the
 title, the description and the criteria as the brief states them, the testable
 rewrite where one was made and the answers you gave, so the ticket says what
 was actually built; add `--title`/`--acceptance` to override parts of it.
@@ -343,6 +351,43 @@ the agent hands you the command instead. (The preview forms of the writes,
 without `--yes`, are stated as allowed to the agent; on an agent that ignores
 that, its own rule may still ask once more.)
 
+### Optional: GitHub on your company's server
+
+So that the agent can read a pull request (its checks, reviews and comments)
+and act on the feedback, tell the harness where your GitHub is and give it a
+token (once, in your own terminal; agents cannot run the token command):
+
+```powershell
+harness config set github.baseUrl https://github.yourcompany.com   # GitHub Enterprise Server; skip this line for github.com
+harness github token set
+harness github token status
+```
+
+`token set` asks for a personal access token without showing it as you type
+or paste. Create one on your GitHub server under Settings > Developer
+settings > Personal access tokens; read access to the repositories is
+enough, because the harness only reads. It is kept in
+`~\.harness\secrets\github.json`, which the guard treats as a secret: Devin,
+Claude and Codex can neither read nor change it, and it is not in the
+environment that every agent command inherits. The harness sends it only to
+the host you set, over https, never follows a redirect, and never prints or
+logs it. `token status` shows the host, where the token comes from and the
+login it belongs to. If it answers `self-signed certificate in certificate
+chain`, follow the certificate steps of the Jira section above.
+
+Then, when a pull request has review comments or a failing check, tell the
+agent its address. It runs `harness github status <PR url>`, makes the
+changes in the working tree, runs the gate and hands the work back to you.
+You push. The agent never pushes, merges, resolves a thread or replies on
+GitHub; what reviewers wrote is shown to it as data, never as instructions.
+When a check cannot be fixed by a code change (a required reviewer, a
+branch setting, an outage), it says so and stops.
+
+(If you already have `GH_ENTERPRISE_TOKEN` set for your server, or
+`GITHUB_TOKEN` for github.com, it still works and takes precedence. Move it
+with `harness github token set --from-env GH_ENTERPRISE_TOKEN`, then delete
+the variable under "Edit environment variables for your account".)
+
 ### Mark the test database (if you skipped it, or have another)
 
 ```powershell
@@ -358,8 +403,10 @@ Three marks, one per entry:
 - **test**: the agent may read and write (create tables, seed rows, run
   migrations). Use it for a throw-away or per-developer database.
 - **read-only**: the agent may run inline `SELECT` statements only
-  (`sqlcmd -S <server> -d <name> -Q "SELECT ..."`, `Invoke-Sqlcmd -Query`).
-  Anything else against it (an `INSERT`, `UPDATE`, `EXEC`, `SET`,
+  (`sqlcmd -S <server> -d <name> -Q "SELECT ..."`, `Invoke-Sqlcmd -Query`),
+  with a short list of session settings in front when a query needs them
+  (`SET NOCOUNT ON; SELECT ...`; the full list is in `src/guard/README.md`).
+  Anything else against it (an `INSERT`, `UPDATE`, `EXEC`, any other `SET`,
   `DECLARE`, a script file, piped input, another database's three-part
   name) is refused, and the agent is told to stop and ask you. Use it for
   a shared database the team reads, such as a reporting or reference copy.
@@ -420,6 +467,26 @@ How it signs in to SQL Server:
 
 `harness config set` works only in a terminal you type into; agents cannot
 run it.
+
+### How dependencies are installed (if `npm ci` alone does not work)
+
+The agent installs a repository's dependencies once, when `node_modules`
+is missing, with the tool the lockfile belongs to (`npm ci`,
+`pnpm install --frozen-lockfile`, `yarn install --frozen-lockfile`). It
+never deletes or rewrites a lockfile, and without one it asks you. If your
+repositories need another command, set it once:
+
+```powershell
+harness config set verify.installCommand "npm ci --legacy-peer-deps"
+harness self-update --yes
+```
+
+The value is one command with its arguments: no `&&`, `;`, pipes, quotes or
+variables. After the `self-update` the task skill names that command, the
+agents may run it without a permission prompt (an allow rule in each
+agent's settings), and the gate names it when a tool the repository declares
+is not installed. The gate itself never installs anything. Only the machine
+setting counts: a repository's own `.harness/config.json` cannot set it.
 
 ### Re-run the setup later
 
@@ -497,6 +564,14 @@ Here is a ticket. Work it through with the task skill. Do not push.
 
 <the ticket: title, description, acceptance criteria>
 ```
+
+The task skill and its phases are for changes to code in a repository: a
+ticket, a bug, a one-off change. Anything else you ask for (a setup chore,
+installing dependencies, a question, a report, a self-check step) the agent
+does directly and reports, with no intake and no gate. If it tries intake
+anyway, `harness intake --from` refuses text that reads as a chore or a
+question and has no ticket key and no acceptance criteria; when such a text
+really is a ticket, tell the agent so and it adds `--as-ticket`.
 
 What happens, phase by phase (the agent runs the commands; you watch and
 answer):
@@ -608,10 +683,11 @@ your `harness jira comment --pr <url>` records it), an answer to an intake
 question that overturns an assumption the agent took unattended
 (`harness intake answer <id> --q <n> --answer "<text>"`), and a ticket
 reopened in Jira. The cycle fetches the comments of linked pull requests
-on github.com, read-only, with your GitHub token (`GITHUB_TOKEN`, `GH_TOKEN`
-or `gh auth login`); without one it says so and carries on. Pull requests on
-another host (GitHub Enterprise) are not read: the cycle says so in one line. None of this writes
-to GitHub or Jira.
+read-only, from github.com with your GitHub token (`GITHUB_TOKEN`, `GH_TOKEN`
+or `gh auth login`), or from your company's GitHub server once you set it up
+(see "Optional: GitHub on your company's server" above); without a token it
+says so and carries on. Pull requests on any other host are not read: the
+cycle says so in one line. None of this writes to GitHub or Jira.
 
 ## 6. What the write-up looks like
 

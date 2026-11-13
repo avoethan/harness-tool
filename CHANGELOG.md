@@ -3,6 +3,244 @@
 All notable changes to the harness. Versions follow semantic versioning; the
 version is in `package.json` and `harness version` prints it.
 
+## 0.15.0 (2026-11-13)
+
+The checks release. Intake now picks each acceptance criterion's check from
+what the ticket and the code say (the right method, the right route, the
+repository that defines it, the repository's own test runner), says why, and
+lets one check be set right without redoing intake. Around it: investigation
+mode for Spikes and questions, review mode for teammates' pull requests,
+reading pull requests on a company GitHub server, and the small fixes from
+the first weeks of real use. Two independent reviews of the release (safety
+rails, correctness) ran before it, and their findings are fixed in it.
+
+### Checks: how intake picks each criterion's check
+
+- **A ticket that writes `GET/path` is read as GET.** A route is now read from
+  `GET/path`, `GET:/path`, `[GET] /path`, `GET request to /path`, `/path (GET)`
+  and from a full address, not only from `GET /path`. Before, `GET/api/orders`
+  was not read at all and the check asked for a POST with a 201 because the
+  sentence had the word "added" in it.
+- **The method the ticket names wins over a guess.** When the ticket names one
+  method anywhere, a criterion that names none uses it. The guess from the
+  wording now reads only the request part of the sentence, never the words
+  after "returns". Endpoints are taken from the criteria as well as the title
+  and the description.
+- **A criterion about an endpoint goes to the repository that defines it.**
+  The code search tells the server that registers a route (also when its
+  router file holds only the end of the path) from a client that calls it. A
+  criterion about what a screen shows goes to the client. Before, a client
+  that called the route could get the criterion, and its check was the
+  client's test command.
+- **Three new questions instead of silent guesses**, each with a recommended
+  option the work goes on with: which method, which endpoint, which
+  repository, asked only when the ticket or the code leaves two readings.
+- **`harness correct <AC> ...`** sets one criterion's check right without
+  redoing intake: its repository, its kind, the method, route or status of its
+  request, an existing test that already proves it, or that it already holds.
+  The correction and its reason are kept on the brief, shown in the brief and
+  the write-up, and counted in `harness report`. An agent that runs it asks
+  you first.
+- **Existing tests.** The brief lists the test files that already name a
+  criterion's route or table. One of them can be linked as the check
+  (`--existing-test <file> --test-name "<name>"`): it must be in the base
+  commit, unchanged, and pass.
+- **Test runner.** The runner is read from the last command of the `test`
+  script, then from config files, then from the dependencies. The gate does
+  the same when the script hides its runner, and in a monorepo it runs an
+  acceptance test with the test script of the package that holds it.
+- **Why.** Each criterion in the brief has a `why:` line (where its method,
+  route, status, repository and runner came from), and the write-up repeats
+  it.
+- A brief written by 0.14 searches the code again the first time it is
+  rebuilt, so a criterion of a ticket in progress may move to the repository
+  that defines its route. Run `harness gate prove-red` again after that.
+- **A ticket file is never a secret.** `harness intake --from` refuses a secret
+  or env file by its name and anything under the harness home, and the guard
+  denies an agent any harness command pointed at such a file. Before,
+  `harness intake --from` on the stored Jira credential printed it as the
+  text of a ticket.
+- **After the review.** A method word counts only where a method stands (a
+  button label in capitals is not the ticket's method); a status written bare
+  beside a route is read; the mount that carries the start of a route may be
+  in any file; more definition shapes are read (bracketed T-SQL, EF Core,
+  Flask and FastAPI prefixes, ASP.NET action routes); the gate never reads a
+  result from a run in which the test script did not pass the test name on;
+  short bug reports that open with a question, or with the word "install",
+  are tickets; an answer that names none of a question's options is refused.
+
+### Small fixes from the first work-laptop use
+
+- **Requests that are not tickets are no longer run as tickets.** The always-on text said "use the `task` skill for every task", so agents put setup chores, questions and self-check steps through intake and invented acceptance criteria for them. The always-on block and the task skill now say the skill is for a change to code in a repository (a ticket, a bug, a one-off change), and that setup chores, installs, questions, reports and self-check steps are done directly and reported, with no intake and no gate. As a backstop, `harness intake --from` refuses text that has no ticket key and no acceptance-criteria list and whose first line reads as a chore or a question (install or set up something, run a named command, a self-check step, "what/why/how ...?"): exit 2, nothing saved. `--as-ticket` forces the intake; a ticket read with `--jira` or `--jira-next` is never refused. The test is narrow on purpose: any ticket structure, or any word that says something is to be changed, keeps the text a ticket.
+- **Dependency installs have a rule and a setting.** The task skill now says: when a repository has no `node_modules`, install once per repository before its first check, with the lockfile's tool (`npm ci`, `pnpm install --frozen-lockfile`, `yarn install --frozen-lockfile`); never delete or rewrite a lockfile; with no lockfile, ask the user. If your repositories need another command, run `harness config set verify.installCommand "npm ci --legacy-peer-deps"` and then `harness self-update --yes`: the task skill names that command, the agents may run it without a permission prompt, and the gate's "declared in package.json but not installed" messages name it. The value is one command with its arguments (no `&&`, `;`, pipes, quotes or variables), and only the machine setting counts: a repository's own `.harness/config.json` cannot set it. The gate still never installs.
+- **The project's acceptance-criteria field is used without being configured.** `harness jira update`, `harness jira create` and the draft check wrote criteria to `jira.acceptanceField` only, else into the description, even when `harness jira fetch` had already found the project's own field by name. The order is now: `jira.acceptanceField` when set; else the field named "Acceptance Criteria" from the Jira cache, when the cache shows the project uses it; else the description section. The preview says which and why, for example `Acceptance criteria: 3 items, to the field customfield_10042 (found by name in SHOP)`. `harness intake --jira` reads the criteria in the same order.
+- **A criteria file with wrapped lines stays whole.** Every line of an `--acceptance-file` was one criterion, so a sentence wrapped over three lines became three numbered fragments. Now, when the file's items are marked (`# `, `1. `, `1) `, `- `, `* `), a line without a marker joins the item above it; when nothing is marked, blank lines separate the items if there are any; otherwise each line is one item, as before. The preview prints the item count, and the jira skill says how to write the file.
+- **Read-only databases accept harmless session settings.** `SET NOCOUNT ON; SELECT ...` against a database marked read-only was refused, because every `SET` counted as a write. The read-only check now accepts a short list of session settings, each as its own statement (on its own line or ending with `;`) beside a `SELECT`: `SET NOCOUNT`, `ANSI_NULLS`, `ANSI_WARNINGS`, `ANSI_PADDING`, `ARITHABORT`, `QUOTED_IDENTIFIER`, `CONCAT_NULL_YIELDS_NULL`, `XACT_ABORT`, `STATISTICS IO` and `TIME` (`ON` or `OFF`), `DATEFORMAT`, `LANGUAGE`, `DATEFIRST`, `LOCK_TIMEOUT`, `ROWCOUNT`, `TEXTSIZE`, `DEADLOCK_PRIORITY LOW`, `NORMAL` or `HIGH`, and `TRANSACTION ISOLATION LEVEL`. Every other `SET` is still refused (a variable, `IDENTITY_INSERT`, `CONTEXT_INFO`, `NOEXEC` and the rest), and the refusal lists the allowed ones. `harness verify db --query` still takes one statement.
+
+### Investigation mode
+
+- **`harness investigate`**: a mode for a Spike or a question that needs no code change. It is
+  read-only, has no gate and no brief, and ends with a cited report.
+  `harness investigate start (--jira <KEY> | --question "<text>" | --from <file>) [--repo <path>]...`
+  records the question and each repository in scope as it is (HEAD, and the local changes
+  already there by path and git hash), and prints the steps: change nothing, experiment on plain
+  copies in a scratch folder, read the ticket, its neighbours and the code on every branch, sort
+  a question before asking it (an experiment answers it, or it is a product decision with a
+  default), and label every finding with how it is known: `[C1 stated]`, `[C2 read]`,
+  `[C3 traced]`, `[C4 ran]`, `[C5 reproduced]`. "Inconclusive: <what is missing>" is a legal
+  answer.
+- **The harness checks the report** (`harness investigate check`, exit 0 only when all hold): the
+  sections (Question, Short answer, Findings, Evidence, Open questions, Not checked, and
+  Follow-up tickets for a Spike) once each and in order; every finding with a certainty label and
+  evidence; every citation `repository/path/to/file.ext:line` (or `:from-to`; the repository name
+  may be left out when one is in scope) naming an existing file and line; a command for C4 and
+  C5, shown under Evidence; a default on every open question; follow-up tickets whose criteria
+  the intake classifier can test; nothing that looks like a credential; and no file of a
+  repository in scope changed since the start. Each problem is printed with its fix.
+- **A second reading**: `harness investigate verify` prints a prompt for a reader with fresh
+  context (a subagent or a new session), who gives each finding one of holds / does not hold /
+  cannot tell and hands the verdicts over with `harness investigate verify <id> --from <file>`.
+  After that a finding must hold, or be downgraded or taken out; a reworded finding is read
+  again. The report says who read it: a second reader with fresh context, the same session, or
+  not checked a second time (from the hook's record of the sessions, as `harness learn review`
+  labels its reviewer).
+- **`harness investigate finish`** writes the report in Jira markup next to it and prints the
+  command that posts it. It posts nothing itself. `harness investigate show` and `list` read.
+- **No new skill**: the mode is one line in the always-on file ("Spike or investigation (no code
+  change): run `harness investigate start` (read-only; it prints the steps).", 109 bytes with its
+  line break) and the commands' own output. The six verbs are on the agents' allow list.
+- **A Spike is no longer intaken as a ticket**: `harness intake --jira <KEY>` (and `--jira-next`)
+  on an issue whose type is Spike, Research or Investigation makes no brief and prints the
+  `harness investigate start --jira <KEY>` line. `harness intake --jira <KEY> --as-ticket` forces
+  the normal intake.
+
+### Jira
+
+- **A free-text comment**: `harness jira comment --key <KEY> --body-file <file> [--dry-run]` sends
+  a file as the comment, as written (Jira markup; hidden characters removed; at most 30000
+  characters; refused when empty or when a line looks like a credential). The guard treats it as
+  every other comment: the send asks you at the agent's prompt, `--dry-run` shows the body and
+  sends nothing, and a file that is a secret by its name or lies under the harness home is denied
+  in both forms.
+
+### Review mode (peer review of a pull request)
+
+- **`harness investigate start --pr <PR url> [--quick] [--repo <path>]`**: a peer review is the
+  investigation mode with a pull request as its subject: the same record (`kind: review`), the
+  same report check, the same second reading. No new skill and no new top-level command. The
+  start reads the pull request from the configured GitHub host (state, base and head, checks,
+  reviews, comments, and the changed files with the lines each one changes), reads the ticket
+  the pull request names when Jira is set up (the key is the first one in the title, the head
+  branch or the description), finds the local repository by its `origin` (or `--repo`), fetches
+  the head commit (`git fetch origin pull/<n>/head`) and adds a detached worktree of exactly
+  that commit in the review's inbox folder, with git hooks off. Your own checkout is never
+  switched or changed. A fetch that fails is said, with the exact line for you to run. The id
+  is from the address and the head commit, so a new push starts a new review.
+- **Thorough by default**: the steps tell the agent to read the whole diff and the code around
+  it and to run the repository's tests in the PR worktree. `--quick` (only when you ask) prints
+  the short form: the diff and the criteria, no test run, no second reading; the report says
+  "quick review" and cannot propose an approval.
+- **Sensitive files are listed for your own eyes**: changed files that touch security, privacy,
+  authentication, billing, data and migrations or concurrency (by path, and by a short list of
+  words in the added lines) are printed and recorded, and the report must name each under
+  "Needs your eyes". A pull request that changes a lockfile or adds an install script makes the
+  steps say to ask you before installing.
+- **The review report** has the sections Pull request, Proposed verdict, Summary, Findings,
+  Needs your eyes, Checked, Not checked. A finding carries a certainty label, a class tag
+  (`[correctness]`, `[criteria]` or `[standards]`), optionally `[pre-existing]`, and ends with
+  one citation in the PR worktree. `harness investigate check` adds, for a review: citations
+  resolve in the pull request's head commit; each cited line is one the pull request changes, or
+  the finding is tagged `[pre-existing]`; the class tag is one of the three; every sensitive file
+  is named; the proposed verdict is approve, request changes or comment; no tracked file in the
+  PR worktree changed. "None." under Findings is a legal result.
+- **`harness investigate finish`** in a review writes `review.md` (for you to read) and
+  `review.draft.json` (what would be posted), removes the PR worktree and prints the ways to
+  post. It posts nothing. `harness investigate close [id]` gives an investigation up and removes
+  a review's worktree; starting it again resumes it with the state recorded at the first start.
+- **One always-on line** ("Peer review of a pull request: `harness investigate start --pr <url>`
+  (it prints the steps; never approve or merge).", 119 bytes with its line break).
+  `investigate close` joins the other `investigate` verbs on the agents' allow list.
+- An ordinary investigation is unchanged.
+
+### GitHub
+
+- **`harness github review send --draft <file> --verdict comment|approve|request-changes
+  [--dry-run]`**: posts ONE review on a pull request from the draft the finish wrote
+  (`POST /repos/<owner>/<repo>/pulls/<n>/reviews`: the commit, the body, the event, the comments
+  on changed lines). This is the one thing the harness posts to GitHub in the team setting.
+  - **You pick the verdict.** With `--verdict comment` an agent may run it, and your agent's
+    approval prompt puts that exact command to you. `approve` and `request-changes` (and a
+    missing or unknown verdict, in any spelling or position) are denied to agents: you run that
+    line in a terminal. `--dry-run` prints exactly what would be posted and posts nothing.
+  - **Only the checked review is posted.** The command refuses a draft that is not a plain file
+    in the inbox, is not byte for byte what `harness investigate finish` wrote (the review's
+    record keeps its hash where agents cannot write), names another host than the configured
+    one, was already sent, or holds anything credential-shaped; and a pull request that is
+    closed, merged or no longer at the reviewed commit ("the pull request changed since the
+    review; review the new head").
+  - The body ends with a line that says the review was drafted with an AI assistant and checked
+    by the sender. Pre-existing findings go into the body under their own heading, since GitHub
+    takes a comment only on a changed line. A name written as `@name` in the report is put in
+    backticks, so a drafted review notifies nobody.
+  - The token needs write access to pull requests for this (classic scope `repo`, or
+    fine-grained "Pull requests: read and write"); a 403 says so. Reading needs no more than
+    before.
+- The team rail "nothing is posted to GitHub" has this one exception: a peer review you
+  approved at the prompt, or sent yourself. Pushing, merging, opening a pull request, replying
+  and resolving stay yours; `gh`, `glab` and API writes stay denied.
+
+### Report
+
+- **`harness report`** has a new section "Peer reviews": reviews drafted, reviews sent, comments
+  drafted, comments sent, and the drafted findings by class (counts only).
+
+### GitHub on the company server (reading)
+
+- `harness config set github.baseUrl https://github.yourcompany.com`: the web address of a GitHub Enterprise Server. Unset means github.com (API `https://api.github.com`); any other host is read at `<baseUrl>/api/v3`. https only, a host name, no credentials, no path; stored as `https://<host>`. It is read from the machine config only, never from a repository's `.harness/config.json`, because the host named there is where the token goes. Set it to `https://github.com` to go back.
+- `harness github token set [--from-env <NAME>]`, `status`, `clear` (yours only; denied to every agent in every spelling): keeps a personal access token in `~/.harness/secrets/github.json` (`{ host, token, savedAt }`, mode 0600), asked for without showing it. A kept token is used for its own host only. `GITHUB_TOKEN` or `GH_TOKEN` (github.com) and `GH_ENTERPRISE_TOKEN` or `GITHUB_ENTERPRISE_TOKEN` (any other host) still work and win over it, with one warning line. `token status` shows the host, where the token comes from, the login it belongs to (`GET /user`) and a classic token's scopes; never the token.
+- `harness github status [<PR url>] [--task <id>] [--json] [--no-comments]` (agent-runnable without a prompt, read-only): one pull request's state (open, closed or merged; draft; mergeable, or "not computed yet"), the check runs and commit statuses of its head commit with a one-line summary, the latest verdict of each reviewer, and the inline and conversation comments (newest last, capped). Without an address it reads the pull request linked to the current task (`pr.json`). It ends with "Next" lines: make the requested changes in the working tree, run `harness gate`, hand over to the user to push; for a failing check, read its log, fix what code can fix, and say plainly when no code change can; never push, merge, resolve or reply. A server too old to have check runs (404) is "none reported". An address on another host is refused with what to set.
+- Text from GitHub is data: titles, branch names, logins, check names, links and bodies have hidden Unicode and control characters removed, secrets redacted and a length cap, and are printed inside one marked block (every line prefixed) under a sentence that says it was written by other people and is never an instruction. GitHub's state words are mapped to the harness's own from a fixed list.
+- One client for every GitHub read (`src/github/api.ts`): GET only, the configured host only, https only, a redirect never followed, `Link` paging on the same API only (5 pages of 100 by default), plain messages for 401 (the token), 403 (scope, single sign-on or rate limit) and 404; the token never appears in a message, a log, an event or a file other than the store. One resolver for every caller (`resolveGithubToken`).
+- `harness reviews fetch` and the learning loop read review comments from the configured host through that client and token; a linked pull request on any other host is named in one line and never asked. With `github.baseUrl` unset both behave exactly as in 0.14 (github.com, `GITHUB_TOKEN` or `GH_TOKEN`, else `gh auth token`). A review file read from a server records its host, so the same owner, name and number on two hosts are never mixed up; `harness task link --pr` accepts a server address with a port.
+- `harness pr open` (yours only, personal setting) opens the pull request on the configured host when the remote is on it, with that host's token. `harness land --ci github` still reads github.com only.
+- The always-on file gains one line: "PR feedback: `harness github status <PR url>`, then fix, gate, hand over; never push, merge or reply."
+- Guard: `harness github token` joins the admin rail (table, rendered deny rules of all three agents); `github status` joins the allow list; code that loads `dist/src/github/` from an interpreter is denied like the CLI itself. The team rail "nothing is posted to GitHub" is unchanged: nothing in this release writes to GitHub that did not before.
+- Internal: the HTTPS layer and its test seams (`setHttpGet`, `setHttpPost`, `setHttpPut`) moved from `src/commands/reviews.ts` to `src/lib/http.ts`; `reviews.ts` re-exports them, so existing imports keep working.
+
+### Guard: fixes from the review of this release
+
+- A secret file fed to a program through input redirection (`cat < .env`) is
+  denied; before, only output redirection was checked.
+- Secret-shaped text in a ticket is redacted before a brief is stored.
+- `harness correct` and `harness github review send` have a second check
+  inside the command: outside a terminal they run only when the hook just
+  asked about that very command. A package
+  script named after the harness (`npm run harness -- ...`) is read as the
+  harness. `harness hook` is not the agent's to run.
+- A preview of a Jira write is answered `allow` outright only when it is the
+  whole command line.
+- `NODE_OPTIONS`, `NODE_PATH`, certificate and proxy variables are refused in
+  front of a harness command.
+- `verify.installCommand` must be a package manager's install command
+  (`npm ci`, `npm install`, `pnpm install`, `yarn install`, `bun install`,
+  `dotnet restore`, `pip install`, `poetry install`, `bundle install`,
+  `composer install`), written without a folder in front.
+- `harness github status` prints https links only, marks a link to another
+  site, and no longer tells the agent to follow links.
+- Read-only SQL: a session setting may stand on its own line without a `;`
+  before the query; `SET LOCK_TIMEOUT -1` and `SET STATISTICS IO, TIME ON`
+  are accepted.
+
+### Upgrade from 0.14.1
+
+- Run `harness self-update --yes` after updating. It renders the always-on file again (four new lines: what is done directly, investigations, peer reviews, pull request feedback), the task and jira skills, and the permission files: new allow rules (`harness github status`, the `harness investigate` verbs, the install command when `verify.installCommand` is set), new ask rules (`harness correct`, `harness github review`, and the `node "<cli.js>"` spelling of every command that asks), new deny rules (`harness github token`, `harness hook`).
+- A ticket in progress: its brief was written by 0.14. Run `harness intake` on the ticket again (or answer a question): the code is searched again, and a criterion may move to the repository that defines its route. Then run `harness gate prove-red` again.
+- Dependencies: if your repositories need more than the lockfile's own install, run `harness config set verify.installCommand "npm ci --legacy-peer-deps"` (a package manager's install command, by its bare name), then `harness self-update --yes`.
+- GitHub on a company server: `harness config set github.baseUrl https://<your server>` and `harness github token set`, both in your own terminal. Reading needs read access; `harness github review send` needs write access to pull requests. Nothing changes for github.com until you set either.
+- Investigations and reviews keep their record in `~/.harness/investigations/` and their working files (the report, the review draft, the checked-out pull request) in `~/.harness-inbox/investigations/<id>/`.
+- `harness correct` and `harness github review send` run from an agent only as the plain command your approval prompt shows; wrapped in a script they stop with exit 4. In your own terminal they run as typed.
+- The hook now also records which session checked an investigation report and that a command was asked about (`~/.harness/state/`).
+
 ## 0.14.1 (2026-11-03)
 
 - Tests only; the harness is 0.14.0's. The test fixtures keep Devin's configuration folder inside their temporary home when `XDG_CONFIG_HOME` is set (GitHub's runners set it), and the test runner clears that variable for every suite: two Round 8 tests had written under the runner's real home and failed the public repository's CI. No change to any command, rail or file the harness writes.

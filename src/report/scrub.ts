@@ -28,7 +28,7 @@ import * as path from 'node:path';
 import type { Report } from '../types';
 import { DEFAULT_IGNORE_DIRS, walkFiles } from '../lib/fsx';
 import { renderMarkdown } from './markdown';
-import { CHECK_ID_RE, CHECK_TYPES, CLASSES, FAMILIES, MODES, OUTCOMES, SIGNAL_SOURCES, TIERS } from './build';
+import { CHECK_ID_RE, CHECK_TYPES, CLASSES, CORRECTION_FIELDS, FAMILIES, MODES, OUTCOMES, REVIEW_CLASS_KEYS, SIGNAL_SOURCES, TIERS } from './build';
 import { CODEX_STEPS, DEVIN_STEPS } from './selfcheck';
 import { LANDING_WORDS, RAILS } from './digest';
 
@@ -131,6 +131,8 @@ export function vocabularySample(): Report {
     })),
     learning: { captured: 1, proven: 1, approved: 1, expired: 1 },
     caps: { tasksAtGateCap: 1, stopReleasesAtCap: 1 },
+    checkCorrections: { corrections: 1, tickets: 1, byField: Object.fromEntries(CORRECTION_FIELDS.map((k) => [k, 1])) },
+    peerReviews: { drafted: 1, sent: 1, commentsDrafted: 1, commentsSent: 1, byClass: Object.fromEntries([...REVIEW_CLASS_KEYS, 'other'].map((k) => [k, 1])) },
     selfcheck: { devin: { steps: 1, recorded: 1, confirmed: steps, different: steps }, codex: { steps: 1, recorded: 1, confirmed: steps, different: steps }, claude: { steps: 1, recorded: 1, confirmed: [], different: [] } },
     worklogRows: 1,
     perTicket: [...LANDING_WORDS].map((w, i) => ({

@@ -93,8 +93,8 @@ under `~/.harness`, so it works in both settings.
 
 | Command | Exit codes |
 |---|---|
-| `harness intake --from <file\|-> [--repo <path>] [--unattended] [--json]` | 0 ok; 1 plan lint failed (brief saved, problems listed); 2 usage, unreadable, empty or over 1 MB |
-| `harness intake --jira <KEY> [--repo <path>] [--unattended] [--json]` | as `--from`; also 1 Jira refused (401, 403, 404, a redirect, unreachable); 2 `--from` given too, a key not like `SHOP-102`, Jira not set up, or no token (`harness jira token set`, or the environment) |
+| `harness intake --from <file\|-> [--as-ticket] [--repo <path>] [--unattended] [--json]` | 0 ok; 1 plan lint failed (brief saved, problems listed); 2 usage, unreadable, empty or over 1 MB, or the text is not a ticket (below; nothing saved) |
+| `harness intake --jira <KEY> [--repo <path>] [--unattended] [--as-ticket] [--json]` | as `--from`; also 0 with no brief when the issue's type is Spike, Research or Investigation (it prints the `harness investigate start --jira <KEY>` line; `--as-ticket` forces the normal intake); 1 Jira refused (401, 403, 404, a redirect, unreachable); 2 `--from` given too, a key not like `SHOP-102`, Jira not set up, or no token (`harness jira token set`, or the environment) |
 | `harness intake --jira-next [--repo <path>] [--unattended] [--json]` | as `--jira`; also 1 "no ticket in the filter" (empty search) or Jira refused the search; 2 `--jira` or `--from` given too, or `jira.filter` / Jira / the token not set up |
 | `harness intake show [id] [--repo <path>] [--json]` | 0; 1 no brief or lint failed |
 | `harness brief [id] [--repo <path>] [--json]` | the same as `harness intake show` (an alias: same flags, same output, same exit codes) |
@@ -115,6 +115,36 @@ under `~/.harness`, so it works in both settings.
 | `harness gate` (full run) | also writes `writeup.md` through this module and prints `Write-up: <path>` as its last line (see `src/gate/README.md`) |
 | `harness writeup [--task <id>] [--repo <path>] [--out <file>] [--json]` | 0; 1 no task or brief; 4 `--out` inside a team repo (refused) |
 
+### Text that is not a ticket
+
+Agents used to run setup chores, questions and self-check steps through
+intake, which then invented acceptance criteria for them. `--from` now
+refuses such text before any brief is built (`notATicket` in `parse.ts`,
+called once in `src/commands/intake.ts`): exit 2, nothing saved, and
+
+```
+This is not a ticket: it has no ticket key and no acceptance criteria, and it asks to install or set up something.
+Do it directly and report the result: no intake, no brief, no gate, and no invented acceptance criteria.
+If it is a change to code in a repository after all, run the same command again with --as-ticket.
+```
+
+The test is built so that a real ticket is never refused. All of this must
+hold: no Jira-style key anywhere in the text; no acceptance-criteria list (a
+criteria section, `AC1:` labels, checkboxes, Given/When/Then); no ticket
+structure (a heading, a `Description:` label, a code block, a user story)
+and at most 1500 characters; no word that says something is to be changed
+or is to happen on its own (fix, add, implement, remove, replace, commit, a
+bug, a feature, an endpoint, CI, a pipeline, a hook, automatically,
+nightly, ...); and the first line reads as one of: installing the
+dependencies or setting up the environment (never one named package), a
+named command to run (in backticks, or starting with `npm`, `git`,
+`harness`, ...), a self-check step, or a question that starts with what,
+why, how, when, where, which or who and ends with `?` (a question that goes
+on to say what must or should happen is not refused). A polite lead
+("please", "can you") is ignored. `--as-ticket` skips the test; `--jira`
+and `--jira-next` never run it. The event `intake.not-a-ticket` carries
+the fixed reason only, never the text.
+
 ### Reading a ticket from Jira
 
 `harness intake --jira SHOP-102` fetches the issue itself and then behaves exactly like
@@ -122,8 +152,11 @@ under `~/.harness`, so it works in both settings.
 (API v2, whose description is wiki-markup text that `parse.ts` already reads), 20 second
 timeout, no redirect followed, an error shows the status and the key and never the body.
 The ticket is composed as a pasted one would read (`h1. <summary>`, `h2. Description`, the
-description, and `h2. Acceptance Criteria` with the acceptance field's text when one is
-configured) and saved to the inbox as `<KEY>.txt`, the same place a pasted ticket goes.
+description, and `h2. Acceptance Criteria` with the acceptance field's text when the issue has
+some) and saved to the inbox as `<KEY>.txt`, the same place a pasted ticket goes. The
+acceptance field is `jira.acceptanceField` when set, else the field the Jira cache found by its
+name ("Acceptance Criteria" in `fields.json`), else none: the criteria are then read from the
+description. The writes (`harness jira update`, `create`) follow the same order.
 
 The custom field ids (Epic Link, Team, Sprint, Story Points) come from the Jira cache's
 `~/jira/<PROJECT>/fields.json`; when there is none yet (or it is for another host), intake
@@ -147,7 +180,7 @@ Scope section carries `- Epic: <KEY> "<summary>" (<done> of <n> tickets done)`.
 Settings (machine config only; a repository's `.harness/config.json` is not consulted, so a
 repository cannot point the token at another host), set by the user in a terminal:
 `jira.baseUrl` (https only; the only host called), `jira.acceptanceField` (for example
-`customfield_10042`; absent means the criteria stay inside the description), `jira.emailEnv`
+`customfield_10042`; absent means the field found by name in the Jira cache, and without one the criteria stay inside the description), `jira.emailEnv`
 (name of the variable holding the account email, default `HARNESS_JIRA_EMAIL`) and
 `jira.tokenEnv` (default `HARNESS_JIRA_TOKEN`). The token comes from `harness jira token set`
 (kept in `~/secrets/jira.json`, where only the harness reads it) or, as before, from the
@@ -158,6 +191,15 @@ access tokens). `--jira` and `--from` together exit 2.
 
 The brief stores the ticket key as `jiraKey` (kept across answers and re-reads), so
 `harness jira comment` knows which ticket to write to (see `src/jira/README.md`).
+
+**A Spike is not a ticket to build.** When the issue's type is Spike, Research or Investigation
+(any letter case), `harness intake --jira <KEY>` and `--jira-next` make no brief and save no
+ticket file: they print that the ticket is an investigation and the line to run,
+`harness investigate start --jira <KEY>`, and exit 0 (`--json`: `{ redirect, key, type, command,
+asTicket }`). Investigation mode is read-only and has no gate (see `src/investigate/README.md`).
+`harness intake --jira <KEY> --as-ticket` forces the normal intake when the user wants the
+Spike built as a ticket anyway. The rule is one function in `src/commands/intake.ts`
+(`investigationRedirect`), called once, right after the issue is read.
 
 ### The queue: `--jira-next`
 
@@ -632,6 +674,119 @@ was built interactively.
 7. **Plan lint**: every criterion needs a red-first, green-at-base or gate-proved check, or an open
    question; at least one criterion or a question asking for them; every
    criterion in a unit.
+
+## How a check is picked (0.15)
+
+Each criterion's check has parts: a kind, and for a request its method, route
+and status; a repository; for a test, the repository's runner. Each part is
+read from the ticket or from the code, in a fixed order, and the brief says
+where it came from on the criterion's `why:` line (the write-up repeats it
+under "Why these checks").
+
+**Route and method.** A route is read from `GET /path`, and also from
+`GET/path`, `GET:/path`, `GET - /path`, `[GET] /path`, `GET request to /path`,
+`/path (GET)`, `GET https://host/path`, `GET {{baseUrl}}/path` and
+`GET/POST /path`. The glued forms need the method in upper case (`get/set` is
+two words; `HEAD` and `OPTIONS` only in the spaced form). A status written
+bare beside the route (`POST /api/orders -> 400 for an empty body`) is the
+expected status. A criterion with no route of its own (a bare pattern such
+as `/:id` is a mention, not a route) is read against the ticket's endpoints:
+the title's and the description's first, then the other criteria's, the
+nearest earlier criterion first. The method is, in order: the one the
+criterion names; the one its endpoint carries; the only method the ticket
+names; the one its wording describes. A method word counts as named only
+where a method stands: before a route, beside a word such as "request" or
+"handler", in a list of methods, or alone in code marks ("the DELETE
+button" names no method). The wording is read from the request part of the
+sentence: the "when ..." clause first, how the request was made ("added
+through", "posted with"), and never the words after "returns" or "responds"
+("returns the orders added by the user" is a read); replacing is PUT,
+changing a part is PATCH. A criterion that names a route of its own and
+whose wording clearly says another kind of request than the ticket's one
+method keeps its wording. With nothing to go on a read is assumed, and
+listed under Assumptions.
+
+**Questions.** Three cases ask instead of assuming, each with a recommended
+option the work goes on with until it is answered (`--unattended` takes it):
+the ticket names several methods and the criterion's wording picks none
+(`method`); the ticket has several endpoints and nothing in the criterion
+picks one (`route`); the code search found the criterion in several
+repositories with nothing to tell them apart (`repo`, one question per group
+of criteria). The caps of the ambiguity gate apply to them as to every
+question.
+
+**Repository.** The code search (`scout.ts`) looks for the criterion's route,
+table, paths and identifiers in every repository, and for each repository
+that holds them it asks whether the repository DEFINES the route or table or
+only uses it (`definitions.ts`): a router registration (Express, Koa,
+Fastify, NestJS, Spring, ASP.NET controllers and minimal APIs, Flask,
+FastAPI, Django, Rails, Go routers, Next.js file routes), also when the
+router file holds only the end of the path and the start is carried by a
+mount in any file of the repository (`app.use('/api/orders', ...)`,
+`@Controller('orders')`, `[Route("api/orders")]`, `url_prefix=`,
+`APIRouter(prefix=...)`, `MapGroup(...)`) or by the router file's own name;
+a migration or a model for a table (`CREATE TABLE`, also bracketed T-SQL;
+`createTable`, EF Core `CreateTable(name: ...)` and `.ToTable(...)`,
+`@Entity`, `tableName`); and the saved route inventory of
+`harness verify launch` where there is one. These are shapes read with
+regular expressions, not a parse: a framework or a style outside them is
+not seen, and then the brief asks or `harness correct --repo` says. A call (`fetch`, `axios.get`, `this.http.get`) and anything in a test
+file never count as a definition. A criterion about an answer, a rule or
+data goes to the repository that defines it; a criterion about what a screen
+shows goes to one that uses it. Several repositories define it: the one whose
+test files already name the route or table (a test in a repository that only
+calls the route never decides); else the best ranked, and the brief
+asks. `--repo`, a repository named in the criterion, and a correction all
+still win over the search. The search is stored in the brief and reused when
+the brief is rebuilt, so a criterion does not move while the work is under
+way; it runs again on `harness intake scout`, on a re-intake of the ticket
+when the workspace has a repository that search never looked at, and when an
+older version of the harness wrote it.
+
+**Existing tests.** Test files that already name the criterion's route or
+table are listed on its `tests:` line: that is where a new test for it
+belongs. When one of those tests already proves the criterion, it can be
+linked as the check (below).
+
+**Test runner.** The runner behind the `run:` line of a unit check is read
+from the repository's `test` script (the last command of it, following
+`npm run <other>`, looking through `nyc`, `c8`, `cross-env`), then from a
+runner's config file or package.json block, then from the only test runner
+among the dependencies (`src/lib/testrunner.ts`). The gate reads it the same
+way when the script hides the runner.
+
+### Correcting one check: `harness correct`
+
+```
+harness correct <AC> [--task <id>] [--repo <path|name>] [--kind unit|api|db]
+                     [--method <METHOD>] [--path </route>] [--status <code>]
+                     [--existing-test <file> --test-name "<name>"] [--keeps-passing]
+                     --reason "<why>"
+harness correct <AC> --clear
+```
+
+It sets one part of one criterion's check right without redoing intake. The
+correction is kept on the brief (`corrections`), applied on every rebuild,
+kept by a re-intake of the same ticket, shown under the criterion
+(`corrected:`) and listed with the assumptions, which the write-up prints.
+Each one is logged as an `intake.correct` event (names and counts), and
+`harness report` counts them under "Check corrections": every correction is
+a check intake picked wrongly.
+
+`--existing-test` links a test that already proves the criterion. The file
+must be a test file inside the criterion's repository, hold the named test,
+be in the base commit and be unchanged since; the gate checks all of that
+again and runs the test by its own name. A file that names none of the
+criterion's routes or tables is accepted as a weak link, and the brief and
+the write-up say so. `--keeps-passing` says the criterion already holds: its
+own test (named `<AC>: ...`) passes at the base commit and must keep passing.
+Both make the check green-at-base; neither is a way around a failing
+criterion, since the test has to pass before the change as well as after.
+
+A corrected check has to be proven again (`harness gate prove-red`). A
+correction changes what the gate accepts as done, so an agent that runs the
+command waits for the user's approval in its own permission prompt, and an
+agent that cannot ask does not get it through.
 
 ## Interfaces for other components
 

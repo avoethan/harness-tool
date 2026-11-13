@@ -24,6 +24,7 @@ import { readJsonOr, readTextOr } from '../lib/fsx';
 import { repoIdFor } from '../lib/config';
 import { slug } from '../lib/paths';
 import { gateSpec, type TicketText } from './gatecheck';
+import { detectTestRunner, type RunnerPackage } from '../lib/testrunner';
 
 // ---------------------------------------------------------------------------
 // Facts
@@ -64,6 +65,17 @@ export interface CriterionFacts {
 }
 
 const METHODS = 'GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS';
+/** The methods read in the looser spellings (`GET/path`, `/path (GET)`): `HEAD` and `OPTIONS` are also plain words (`HEAD/main`, `the OPTIONS/Settings page`). */
+const COMMON_METHODS = 'GET|POST|PUT|PATCH|DELETE';
+/** A route path as a ticket writes it: from its leading slash to the next space, comma or closing mark. */
+const ROUTE_PATH = '(\\/[^\\s,;)\'"`]*)';
+/** What may stand before the path: a host (`https://api.example.com`), or a placeholder for one (`{{baseUrl}}`, `<host>`, `$BASE`). */
+const ROUTE_HOST = '(?:https?:\\/\\/[^\\/\\s`\'"]+|\\{\\{?[\\w.]+\\}?\\}|<[\\w.-]+>|\\$\\{?[\\w.]+\\}?)?';
+const METHOD_WORD = new RegExp(`^(?:${METHODS})$`);
+/** `GET/POST`: the second method is not a path. */
+const METHOD_SEGMENT = new RegExp(`^\\/(?:${METHODS})(?![a-z])`);
+/** `GET/api/orders`, `GET/POST`: a path-shaped token that starts with an upper-case method. */
+const METHOD_GLUED = new RegExp(`^(?:${METHODS})\\/`);
 const FILE_EXT = /\.(ts|tsx|js|jsx|mjs|cjs|json|sql|md|py|cs|java|go|rb|php|yml|yaml|html|css|scss|txt|csv|xml|sh|ps1|toml|lock)$/i;
 const NOT_TABLE = new Set([
   'the', 'a', 'an', 'new', 'same', 'this', 'that', 'each', 'every', 'one', 'its', 'their', 'our', 'your', 'any', 'existing', 'database', 'db', 'sql', 'data', 'lookup', 'join', 'temp', 'following', 'whole', 'right', 'left',
@@ -124,6 +136,10 @@ function findRoutes(text: string): Route[] {
   const seen = new Set<string>();
   const add = (method: string | undefined, p: string) => {
     let r = p.replace(/[.,;:)\]'"`]+$/, '');
+    // Jira monospace `{{GET /x}}`: closing braces with no opening one are markup, not the path
+    while (r.endsWith('}') && (r.match(/\{/g) ?? []).length < (r.match(/\}/g) ?? []).length) r = r.slice(0, -1);
+    // `POST/Redirect/GET` is a pattern's name, not a route: no part of a path is a method word
+    if (method && r.split('/').some((seg) => METHOD_WORD.test(seg))) return;
     // A path after a method is a route even when it ends like a file (`GET /orders/:id/export.csv`).
     if (!r || r === '/' || (!method && FILE_EXT.test(r)) || /^\/\//.test(r)) return;
     if (/^\/(?:[a-z]:|home|usr|tmp|etc|var|users)\b/i.test(r)) return;
@@ -133,9 +149,23 @@ function findRoutes(text: string): Route[] {
     seen.add(k);
     out.push(method ? { method: method.toUpperCase(), path: r } : { path: r });
   };
-  const withMethod = new RegExp(`\\b(${METHODS})\\s+[\`'"]?(\\/[^\\s,;)'"\`]*)`, 'gi');
+  // 1. `GET /x`, `get "/x"`, `GET https://host/x`, `GET {{baseUrl}}/x` (any letter case)
+  const withMethod = new RegExp(`\\b(${METHODS})\\s+[\`'"]?${ROUTE_HOST}${ROUTE_PATH}`, 'gi');
   let m: RegExpExecArray | null;
   while ((m = withMethod.exec(text))) add(m[1], m[2]);
+  // 2. an upper-case method written against the path or with words between: `GET/x`, `GET:/x`, `GET - /x`,
+  //    `[GET] /x`, `GET request to /x`, `GET endpoint /x`. Upper case only: `get/set` and `post/pre` are words.
+  const glued = new RegExp(
+    `(?<![A-Za-z/])(${COMMON_METHODS})(?:\\]\\s*|\\s*[:\\u2013-]\\s*|\\s+(?:(?:requests?|calls?|endpoints?|routes?|methods?)\\s+)?(?:(?:to|on|for|at|against)\\s+)?(?:the\\s+)?(?:(?:endpoint|route|url|path)\\s+)?)?[\`'"]?${ROUTE_HOST}${ROUTE_PATH}`,
+    'g',
+  );
+  while ((m = glued.exec(text))) if (!METHOD_SEGMENT.test(m[2])) add(m[1], m[2]);
+  // 3. several methods for one path: `GET/POST /x`, `GET or POST /x`, `GET, POST /x`
+  const several = new RegExp(`\\b((?:${METHODS})(?:\\s*(?:\\/|,|\\||\\bor\\b|\\band\\b)\\s*(?:${METHODS}))+)\\s+[\`'"]?${ROUTE_HOST}${ROUTE_PATH}`, 'g');
+  while ((m = several.exec(text))) for (const one of m[1].match(new RegExp(METHODS, 'g')) ?? []) add(one, m[2]);
+  // 4. the method after the path: `/x (GET)`, `/x GET endpoint`
+  const after = new RegExp(`(?:^|[\\s(\`'"])${ROUTE_PATH}[\`'"]?\\s*(?:\\(\\s*(${COMMON_METHODS})\\s*\\)|(${COMMON_METHODS})\\s+(?:endpoint|route|request|call|method)\\b)`, 'g');
+  while ((m = after.exec(text))) add(m[2] ?? m[3], m[1]);
   const bare = /(^|[\s(`'"])(\/[A-Za-z0-9_{}:.\-]+(?:\/[A-Za-z0-9_{}:.\-]*)*(?:\?[^\s`'")]*)?)/g;
   while ((m = bare.exec(text))) {
     const before = text.slice(Math.max(0, m.index - 1), m.index + m[1].length);
@@ -155,6 +185,8 @@ function findPaths(text: string): string[] {
     // a media type (`text/csv`, `application/json`) is not a path
     if (/^(text|application|image|audio|video|multipart|font)\/[\w.+-]+$/i.test(p)) continue;
     if (!/[A-Za-z]/.test(p)) continue;
+    // `GET/api/orders` and `GET/POST` are a method with a route or another method, never a file path
+    if (METHOD_GLUED.test(p)) continue;
     out.add(p);
   }
   return [...out];
@@ -503,12 +535,15 @@ export function classifyKind(text: string, facts: CriterionFacts = extractFacts(
     reasons[k].push(why);
   };
   const methodRoute = facts.routes.some((r) => r.method);
+  // the words around the routes: `/api/orders` holds the word "api" without the sentence being about an API
+  const prose = facts.routes.reduce((t, r) => t.split(r.path).join(' '), text);
+  const apiWords = RX.apiWords.test(prose);
   if (methodRoute) bump('api', 0.95, 'method+route');
-  else if (facts.routes.length && (RX.apiVerbs.test(text) || RX.apiWords.test(text))) bump('api', 0.85, 'route+response');
+  else if (facts.routes.length && (RX.apiVerbs.test(text) || apiWords)) bump('api', 0.85, 'route+response');
   else if (facts.routes.length) bump('api', 0.6, 'route');
   if (findHeaders(text).length) bump('api', 0.8, 'response header');
-  if (facts.statuses.length && RX.apiWords.test(text)) bump('api', 0.8, 'status+api');
-  else if (RX.apiWords.test(text)) bump('api', 0.65, 'api-words');
+  if (facts.statuses.length && apiWords) bump('api', 0.8, 'status+api');
+  else if (apiWords) bump('api', 0.65, 'api-words');
 
   if (facts.columns.length || facts.tables.length) bump('db', 0.9, 'table/column');
   if (RX.dbStrong.test(text)) bump('db', 0.85, 'stored-in-db');
@@ -614,14 +649,32 @@ const CALL_WORDS = /\b(call|calls|called|request(s|ed)?|returns?|responds?|answe
  * endpoint (and the criterion's own query values) filled in, or undefined
  * when the criterion is about something else (a table, a file, a function).
  */
+/**
+ * Which of the ticket's endpoints a criterion without one of its own is about, and what decided it: the
+ * method the criterion names (`PATCH` stores ...), the ticket having only one, the criterion's wording
+ * (a write or a read), or nothing (`first`: the first of the list, a guess the brief asks about).
+ */
+export function pickTicketEndpoint(text: string, facts: Pick<CriterionFacts, 'trigger'>, eps: TicketEndpoint[]): { ep: TicketEndpoint; by: 'named' | 'only' | 'wording' | 'first' } {
+  const named = new RegExp(`\\b(${METHODS})\\b`).exec(text)?.[1];
+  const byName = named ? eps.find((e) => e.method === named) : undefined;
+  if (byName) return { ep: byName, by: 'named' };
+  if (new Set(eps.map((e) => `${e.method} ${e.path}`)).size === 1) return { ep: eps[0], by: 'only' };
+  const w = methodFor(text, facts.trigger);
+  if (w.from !== 'default') {
+    const match = eps.filter((e) => e.method === w.method);
+    if (match.length && new Set(match.map((e) => e.path)).size === 1) return { ep: match[0], by: 'wording' };
+  }
+  return { ep: eps[0], by: 'first' };
+}
+
 export function applyTicketEndpoint(text: string, facts: CriterionFacts, endpoints: TicketEndpoint | TicketEndpoint[] | undefined): CriterionFacts | undefined {
   const eps = Array.isArray(endpoints) ? endpoints : endpoints ? [endpoints] : [];
   if (!eps.length) return undefined;
-  if (facts.routes.some((r) => r.method || !/[:{<]/.test(r.path))) return undefined;
+  // the criterion's own route stays its own: one with a method, or with a plain part in it (`/api/cart/items/:id`);
+  // a bare pattern (`/:id`) is a mention ("registered before `/:id`"), not a route of its own
+  if (facts.routes.some((r) => r.method || r.path.split('?')[0].split('/').some((seg) => seg && !/^[:{<[*]/.test(seg)))) return undefined;
   if (facts.tables.length || facts.columns.length) return undefined;
-  // The endpoint whose method the criterion names first (`PATCH` stores ...), else the ticket's first.
-  const named = new RegExp(`\\b(${METHODS})\\b`).exec(text)?.[1];
-  const ep = (named && eps.find((e) => e.method === named)) || eps[0];
+  const ep = pickTicketEndpoint(text, facts, eps).ep;
   const status = facts.statuses[0] ?? httpStatusIn(text);
   const explicitQuery = /(?:^|[\s`'"(])\?([\w.-]+=[^\s`'")]*(?:&[\w.-]+=[^\s`'")]*)*)/.exec(text)?.[1];
   const paramValues = ep.params
@@ -724,7 +777,11 @@ export interface RepoInfo {
   aliases: string[];
   packageManager: 'npm' | 'pnpm' | 'yarn' | 'bun' | 'unknown';
   testScript?: string;
-  testRunner?: 'jest' | 'vitest' | 'mocha' | 'node' | 'ava' | 'other';
+  testRunner?: 'jest' | 'vitest' | 'mocha' | 'node' | 'ava' | 'playwright' | 'other';
+  /** Where the runner was read from (`the test script "nyc mocha"`, `.mocharc.json`); see src/lib/testrunner.ts. */
+  testRunnerWhy?: string;
+  /** The runner is not the last command of the test script, so a name filter cannot be passed through `npm test --`. */
+  testRunnerNotLast?: boolean;
 }
 
 const GENERIC_NAMES = new Set(['api', 'web', 'app', 'apps', 'core', 'common', 'lib', 'libs', 'src', 'server', 'client', 'frontend', 'backend', 'service', 'services', 'ui', 'db', 'database', 'shared', 'utils', 'tools', 'infra', 'docs', 'test', 'tests', 'main', 'site', 'admin', 'data', 'orders', 'order']);
@@ -738,14 +795,13 @@ function detectPm(repoPath: string, declared?: string): RepoInfo['packageManager
   return 'unknown';
 }
 
-function detectRunner(script: string | undefined): RepoInfo['testRunner'] {
-  if (!script) return undefined;
-  if (/\bvitest\b/.test(script)) return 'vitest';
-  if (/\bjest\b|react-scripts test|craco test/.test(script)) return 'jest';
-  if (/\bmocha\b/.test(script)) return 'mocha';
-  if (/\bnode\b[^&|;]*--test\b/.test(script)) return 'node';
-  if (/\bava\b/.test(script)) return 'ava';
-  return 'other';
+/** The package's test runner, read from its test script, then its config files, then its dependencies (src/lib/testrunner.ts). */
+function detectRunner(repoPath: string, pkg: RunnerPackage | null): Pick<RepoInfo, 'testRunner' | 'testRunnerWhy' | 'testRunnerNotLast'> {
+  const hasScript = !!pkg && !!pkg.scripts && typeof pkg.scripts.test === 'string';
+  const d = detectTestRunner(pkg, (rel) => fs.existsSync(path.join(repoPath, rel)));
+  if (!hasScript && d.runner === 'unknown') return {};
+  const runner: RepoInfo['testRunner'] = d.runner === 'unknown' || d.runner === 'tap' ? 'other' : d.runner;
+  return { testRunner: runner, testRunnerWhy: d.why, ...(d.notLast ? { testRunnerNotLast: true } : {}) };
 }
 
 /** Repo facts from the config (and an extra repo path such as --repo). Reads each package.json (data only). */
@@ -757,7 +813,7 @@ export function repoInfos(config: Pick<HarnessConfig, 'repos'>, extraPaths: stri
     const id = repoIdFor(abs);
     if (seen.has(id)) return;
     seen.add(id);
-    const pkg = readJsonOr<{ name?: unknown; scripts?: Record<string, unknown> } | null>(path.join(abs, 'package.json'), null);
+    const pkg = readJsonOr<({ name?: unknown } & RunnerPackage) | null>(path.join(abs, 'package.json'), null);
     const base = path.basename(abs);
     const nm = name || base;
     const aliases = new Set<string>([nm, base]);
@@ -766,7 +822,7 @@ export function repoInfos(config: Pick<HarnessConfig, 'repos'>, extraPaths: stri
       aliases.add(pkg.name.replace(/^@[^/]+\//, ''));
     }
     const testScript = pkg && pkg.scripts && typeof pkg.scripts.test === 'string' ? (pkg.scripts.test as string) : undefined;
-    out.push({ id, name: nm, path: abs, aliases: [...aliases].filter((a) => a.length >= 2), packageManager: detectPm(abs, pm), testScript, testRunner: detectRunner(testScript) });
+    out.push({ id, name: nm, path: abs, aliases: [...aliases].filter((a) => a.length >= 2), packageManager: detectPm(abs, pm), testScript, ...detectRunner(abs, pkg) });
   };
   for (const r of config.repos ?? []) if (r && typeof r.path === 'string') add(r.path, r.name, r.packageManager);
   for (const p of extraPaths) add(p);
@@ -880,21 +936,98 @@ export interface Unclear {
 export interface CheckResult {
   check?: CheckSpec;
   unclear: Unclear[];
+  /** Where each part of the check came from (`method GET: named in the criterion`), for the brief's "why" line. */
+  why: string[];
+}
+
+/** Where a criterion's endpoint or status came from when it was not its own text (the ticket's endpoint, an answer, a correction). */
+export interface CheckOrigin {
+  endpoint?: string;
+  status?: string;
+  /** A method given by an answer or a correction for a criterion that names no route of its own. */
+  method?: string;
+  /** Where that method came from (`your answer to Q3`, `corrected: <reason>`). */
+  methodFrom?: string;
 }
 
 function q(s: string): string {
   return /^[\w./:@{}-]+$/.test(s) ? s : JSON.stringify(s);
 }
 
-function methodFor(text: string): { method: string; assumed: boolean } {
-  if (/\b(create[sd]?|submit(s|ted)?|add(s|ed)?|post(s|ed)?|register(s|ed)?|upload(s|ed)?|place[sd]?)\b/i.test(text)) return { method: 'POST', assumed: true };
-  if (/\b(update[sd]?|edit(s|ed)?|change[sd]?|replace[sd]?|rename[sd]?)\b/i.test(text)) return { method: 'PATCH', assumed: true };
-  if (/\b(delete[sd]?|remove[sd]?|cancel(s|led)?)\b/i.test(text)) return { method: 'DELETE', assumed: true };
-  return { method: 'GET', assumed: true };
+/** Verbs of a request that writes, in the forms a sentence uses for the request itself (never a bare participle: "the orders added by the user" reads). */
+const WRITE_VERBS: Array<[string, string, string]> = [
+  ['POST', 'creat(?:e|es|ing)|submit(?:s|ting)?|add(?:s|ing)?|post(?:s|ing)?|register(?:s|ing)?|upload(?:s|ing)?|plac(?:e|es|ing)', 'created|submitted|added|posted|registered|uploaded|placed'],
+  // replacing the whole thing is PUT; changing a part of it is PATCH
+  ['PUT', 'replac(?:e|es|ing)|overwrit(?:e|es|ing)', 'replaced|overwritten'],
+  ['PATCH', 'updat(?:e|es|ing)|edit(?:s|ing)?|chang(?:e|es|ing)|renam(?:e|es|ing)', 'updated|edited|changed|renamed'],
+  ['DELETE', 'delet(?:e|es|ing)|remov(?:e|es|ing)|cancel(?:s|ling|ing)?', 'deleted|removed|cancell?ed'],
+];
+/** Verbs of a request that reads. */
+const READ_VERB = /\b(?:lists?|listing|fetch(?:es|ing)?|retriev(?:e|es|ing)|gets?|getting|reads?|reading|shows?|showing|displays?|search(?:es|ing)?|quer(?:y|ies|ying)|looks?\s+up|views?|viewing|loads?|loading|downloads?|exports?|finds?)\b/i;
+/** Verbs of the answer: what follows them describes the response, not the request ("returns the orders added by the user"). */
+const RESPONSE_VERB = /\b(?:returns?|returning|responds?|answers?|includes?|contains?)\b/i;
+
+/** The first write verb of a text and where it stands: an active form, a passive one ("is created"), or "newly created". */
+function firstWriteVerb(text: string): { method: string; index: number } | undefined {
+  let best: { method: string; index: number } | undefined;
+  for (const [method, active, participle] of WRITE_VERBS) {
+    // an active form; a passive one ("is created"); "newly created"; or a participle that says how the request was
+    // made ("an order added through /api/orders", "posted with an empty body", "sent to")
+    const re = new RegExp(
+      `\\b(?:${active})\\b|\\b(?:is|are|be|been|being|was|were|gets?|got)\\s+(?:${participle})\\b|\\b(?:newly|just)\\s+(?:${participle})\\b|\\b(?:${participle})\\s+(?:through|via|to|at|with|using|without)\\b`,
+      'i',
+    );
+    const m = re.exec(text);
+    if (m && (!best || m.index < best.index)) best = { method, index: m.index };
+  }
+  return best;
+}
+
+/**
+ * The HTTP method a criterion's wording describes, when it names none. The request is what the sentence
+ * starts from or what its "when ..." clause says; words after a verb of answering ("returns the orders
+ * added by the user") describe the response. `from` says which part decided; `default` means nothing did.
+ */
+export function methodFor(text: string, trigger?: CriterionFacts['trigger']): { method: string; from: 'trigger' | 'wording' | 'default' } {
+  if (trigger) {
+    const t = firstWriteVerb(trigger.text);
+    if (t) return { method: t.method, from: 'trigger' };
+    if (READ_VERB.test(trigger.text)) return { method: 'GET', from: 'trigger' };
+  }
+  const w = firstWriteVerb(text);
+  const answer = [RESPONSE_VERB.exec(text), READ_VERB.exec(text)].filter((m): m is RegExpExecArray => !!m).sort((x, y) => x.index - y.index)[0];
+  if (w && (!answer || w.index < answer.index)) return { method: w.method, from: 'wording' };
+  return { method: 'GET', from: READ_VERB.test(text) ? 'wording' : 'default' };
+}
+
+/** The upper-case HTTP methods a ticket's text names, in the order they first appear (`GET` in the title, `POST` in a criterion). */
+export function ticketMethods(ticket: TicketText | undefined): string[] {
+  if (!ticket) return [];
+  const out: string[] = [];
+  // An upper-case method word counts only where a method stands: before a route (`GET /x`, `GET/x`), beside a word
+  // for a request (`a POST request`, `the GET handler`, `method PUT`, `answers GET`), in a list of methods (`GET and
+  // POST`), or alone in code marks (\`DELETE\`). "The DELETE button" and "GET STARTED" are not methods.
+  const M = METHODS;
+  const NOUN = '(?:requests?|endpoints?|methods?|calls?|handlers?|routes?|verbs?)';
+  const res = [
+    new RegExp(`(?<![A-Za-z-])(${M})(?=\\s*[\`'"]?(?:https?:)?\\/)`, 'g'),
+    new RegExp(`(?<![A-Za-z-])(${M})(?=\\s+${NOUN}\\b)`, 'g'),
+    new RegExp(`\\b(?:${NOUN}|http|answers?|accepts?|supports?|handles?|allows?|via|using)\\s+(?:is\\s+|are\\s+|of\\s+|:\\s*)?[\`'"]?(${M})(?![A-Za-z]|-[A-Za-z])`, 'gi'),
+    new RegExp(`[\`'"](${M})[\`'"]`, 'g'),
+  ];
+  const list = new RegExp(`(?<![A-Za-z-])((?:${M})(?:\\s*(?:,|\\/|\\band\\b|\\bor\\b)\\s*(?:an?\\s+)?(?:${M}))+)(?![A-Za-z]|-[A-Za-z])`, 'g');
+  for (const t of [ticket.title, ticket.description, ...ticket.criteria]) {
+    const text = t ?? '';
+    const hits: Array<{ at: number; m: string }> = [];
+    for (const re of res) for (const m of text.matchAll(re)) hits.push({ at: (m.index ?? 0) + m[0].lastIndexOf(m[1]), m: m[1].toUpperCase() });
+    for (const m of text.matchAll(list)) for (const one of m[1].matchAll(new RegExp(M, 'g'))) hits.push({ at: (m.index ?? 0) + (one.index ?? 0), m: one[0] });
+    for (const h of hits.sort((a, b) => a.at - b.at)) if (new RegExp(`^(?:${M})$`).test(h.m) && !out.includes(h.m)) out.push(h.m);
+  }
+  return out;
 }
 
 function defaultStatus(method: string, text: string): number {
-  if (method === 'POST' && /\b(create[sd]?|add(s|ed)?|register(s|ed)?|place[sd]?)\b/i.test(text)) return 201;
+  if (method === 'POST' && firstWriteVerb(text)?.method === 'POST' && /\b(?:creat|add|register|plac)/i.test(text)) return 201;
   if (method === 'DELETE') return 204;
   return 200;
 }
@@ -914,6 +1047,8 @@ export function testCommand(repo: RepoInfo | undefined, testName: string): strin
       return `${base} --test-name-pattern ${name}`;
     case 'ava':
       return `${base} --match ${JSON.stringify(testName + '*')}`;
+    case 'playwright':
+      return `${base} -g ${name}`;
     default:
       return pm === 'npm' ? 'npm test' : `${pm} test`;
   }
@@ -969,7 +1104,12 @@ export function greenAtBaseFor(text: string, facts: CriterionFacts, repo: RepoIn
 }
 
 /** The check for a criterion, plus the unclear points found while building it. */
-export function checkFor(id: string, text: string, kind: CriterionKind, facts: CriterionFacts, repo: RepoInfo | undefined, ears?: EarsResult, ticket?: TicketText): CheckResult {
+export function checkFor(id: string, text: string, kind: CriterionKind, facts: CriterionFacts, repo: RepoInfo | undefined, ears?: EarsResult, ticket?: TicketText, origin?: CheckOrigin): CheckResult {
+  const why: string[] = [];
+  return { ...buildCheck(id, text, kind, facts, repo, ears, ticket, origin, why), why };
+}
+
+function buildCheck(id: string, text: string, kind: CriterionKind, facts: CriterionFacts, repo: RepoInfo | undefined, ears: EarsResult | undefined, ticket: TicketText | undefined, origin: CheckOrigin | undefined, why: string[]): Omit<CheckResult, 'why'> {
   const unclear: Unclear[] = [];
   const where = repo ? ` in ${repo.name}` : '';
   switch (kind) {
@@ -999,23 +1139,61 @@ export function checkFor(id: string, text: string, kind: CriterionKind, facts: C
     }
     case 'api': {
       const route = facts.routes.find((r) => r.method) ?? facts.routes[0];
-      let method = route?.method;
-      if (!method) {
-        const m = methodFor(text);
-        method = m.method;
-        unclear.push({ criterionId: id, topic: 'method', detail: `${id} names no HTTP method`, assume: `${id}: method ${method} (read from the wording)` });
+      let method: string;
+      if (origin?.method) {
+        method = origin.method;
+        why.push(`method ${method}: ${origin.methodFrom ?? 'given'}`);
+      } else if (route?.method) {
+        method = route.method;
+        why.push(`method ${method}: ${origin?.endpoint ?? 'named in the criterion'}`);
+      } else {
+        // the ticket's own word beats a guess: when it names exactly one method anywhere, that is the method
+        const named = ticketMethods(ticket);
+        const m = methodFor(text, facts.trigger);
+        // (a criterion that names a route of its own and whose wording clearly says another kind of request is about
+        // another endpoint: "Removing an item through /api/cart/items/:id" in a ticket that names GET /api/cart)
+        if (named.length === 1 && !(route && m.from !== 'default' && m.method !== named[0])) {
+          method = named[0];
+          why.push(`method ${method}: the only method the ticket names`);
+          unclear.push({ criterionId: id, topic: 'method', detail: `${id} names no HTTP method`, assume: `${id}: method ${method} (the only method the ticket names)` });
+        } else if (named.length > 1 && (m.from === 'default' || !named.includes(m.method))) {
+          // the ticket names several methods and the wording does not pick one of them: ask, and go on with the best guess
+          method = named.includes(m.method) ? m.method : named[0];
+          why.push(`method ${method}: assumed; the ticket names ${named.join(', ')} and ${id} names none`);
+          unclear.push({
+            criterionId: id,
+            topic: 'method',
+            detail: `${id} names no HTTP method and the ticket names ${named.join(', ')}`,
+            question: `${id} ("${short(text)}") names no HTTP method, and the ticket names ${named.join(', ')}. Which one does ${id} check?`,
+            options: named,
+            recommended: named.indexOf(method),
+            impact: 3,
+            uncertainty: 2,
+          });
+        } else {
+          method = m.method;
+          why.push(`method ${method}: ${m.from === 'default' ? 'assumed (the ticket names no method)' : `read from the wording${m.from === 'trigger' ? ' of the "when" part' : ''}`}`);
+          unclear.push({ criterionId: id, topic: 'method', detail: `${id} names no HTTP method`, assume: `${id}: method ${method} (${m.from === 'default' ? 'no method named; a read is assumed' : 'read from the wording'})` });
+        }
       }
       const dbDown = dbDownCriterion(text);
-      let status = facts.statuses[0];
+      // a status written bare beside the route (`POST /api/orders -> 400 for an empty body`) is the status
+      let status = facts.statuses[0] ?? (route ? httpStatusIn(text) : undefined);
+      if (status !== undefined) why.push(`status ${status}: ${origin?.status ?? 'named in the criterion'}`);
       if (dbDown) {
         const d = dbDownStatus(text);
         status = d.status;
-        if (!d.named) unclear.push({ criterionId: id, topic: 'status', detail: `${id} names no status code`, assume: `${id}: expected status ${status} while the database is unreachable` });
+        if (!d.named) {
+          why.push(`status ${status}: assumed for an unreachable database`);
+          unclear.push({ criterionId: id, topic: 'status', detail: `${id} names no status code`, assume: `${id}: expected status ${status} while the database is unreachable` });
+        }
       }
       if (status === undefined) {
         status = facts.statusWords[0] ?? defaultStatus(method, text);
+        why.push(`status ${status}: ${facts.statusWords.length ? 'read from the wording' : `assumed for ${method}`}`);
         unclear.push({ criterionId: id, topic: 'status', detail: `${id} names no status code`, assume: `${id}: expected status ${status} for ${method}${facts.statusWords.length ? ' (read from the wording)' : ''}` });
       }
+      if (route) why.push(`route ${route.path.split('?')[0]}: ${origin?.endpoint ?? 'named in the criterion'}`);
       const routePath = route?.path ?? '<route>';
       if (!route) {
         const kw = (facts.bodyFacts[0] ?? text.split(/\s+/).find((w) => w.length > 4) ?? '').replace(/[^\w-]/g, '');

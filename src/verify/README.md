@@ -189,7 +189,9 @@ the columns an assertion names (50 rows at most).
 If the user marks the run database `read-only` after launch (`harness db
 mark ... --read-only`), `verify db` still runs, but only reads: `--table` and
 `--query` as above, and a recipe only when the classifier proves its SQL
-reads; a recipe that changes data is refused with exit 4 and the reason
+reads (the session settings the classifier accepts, such as `SET NOCOUNT
+ON;`, may stand in front of the recipe's `SELECT`); a recipe that changes
+data is refused with exit 4 and the reason
 "<db> is marked read-only: this statement could write (<word>); stop and ask
 the user to run it or approve it".
 
@@ -311,6 +313,7 @@ The agent's own database commands go through the guard (src/guard/db.ts).
 | `db.seed`, `db.migrations` | conventions above |
 | `db.migrateAfterSnapshot` | `true`: apply the migrations a restored snapshot lacks (`false`, or `--no-migrate`, skips) |
 | `portBase`, `readyTimeoutMs` | 20000, 90000 |
+| `installCommand` | none. One command with its arguments (`npm ci --legacy-peer-deps`; no shell operators, quotes or variables), set by the user for the machine. `harness verify` does not run it: the task skill names it for the agent, the rendered permissions allow it, and the gate's "declared but not installed" messages name it. Never read from a repository's own `.harness/config.json` |
 
 ## Files
 

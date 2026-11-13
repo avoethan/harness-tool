@@ -74,6 +74,10 @@ test('per task rows keyed by ticket hash with the known counts; hook and adhoc r
 test('learning loop, caps, self-checks, work log rows and the period', () => {
   assert.deepEqual(report.learning, { captured: 4, proven: 2, approved: 1, expired: 1 });
   assert.deepEqual(report.caps, { tasksAtGateCap: 1, stopReleasesAtCap: 1 });
+  // checks set right by hand: two corrections on one ticket (a --clear is not a correction)
+  assert.deepEqual(report.checkCorrections, { corrections: 2, tickets: 1, byField: { method: 1, status: 1, repo: 1 } });
+  // peer reviews: drafted and sent are counted apart; a dry run and a refused send are not a send
+  assert.deepEqual(report.peerReviews, { drafted: 2, sent: 1, commentsDrafted: 2, commentsSent: 2, byClass: { correctness: 1, criteria: 1, standards: 1, preExisting: 1 } });
   assert.deepEqual(report.selfcheck, { devin: { steps: 17, recorded: 2, confirmed: ['markers'], different: ['stop-timeout'] } });
   assert.equal(report.worklogRows, 1);
   assert.deepEqual(report.period, { from: '2026-09-01', to: '2026-10-05' });
@@ -108,8 +112,13 @@ test('Markdown: plain language, one table per section, no ticket text', () => {
     '## Rails',
     '## Learning loop',
     '## Caps',
+    '## Check corrections',
+    '## Peer reviews',
     '## Self-checks',
   ]);
+  assert.match(md, /\| corrections \| 2 \|\n\| tickets with a correction \| 1 \|\n\| corrected: the request method \| 1 \|/);
+  assert.match(md, /## Peer reviews\n\nPeer reviews of pull requests drafted with `harness investigate start --pr`, and those sent with `harness github review send` after the user approved\./);
+  assert.match(md, /\| reviews drafted \| 2 \|\n\| reviews sent \| 1 \|\n\| comments drafted \| 2 \|\n\| comments sent \| 2 \|\n\| findings drafted: correctness \| 1 \|\n\| findings drafted: acceptance criteria \| 1 \|\n\| findings drafted: team standards \| 1 \|\n\| findings drafted: pre-existing \(not changed by the pull request\) \| 1 \|/);
   for (const block of md.split('\n## ').slice(1)) {
     const tables = block.split('\n').filter((l) => /^\| --- \|/.test(l)).length;
     assert.equal(tables, 1, `one table in section ${block.split('\n')[0]}`);
@@ -241,4 +250,18 @@ test('signals: derived corrections tied to the task count by source; repeat corr
   assert.match(renderMarkdown(r), /\| Repeat corrections \| Signals \|/);
   const scrub = await capture(() => main(['--check-scrub']));
   assert.equal(scrub.code, 0, scrub.stdout + scrub.stderr);
+});
+
+test('peer reviews: absent from a report with none, and every word of the section is in the report\'s own vocabulary', () => {
+  const { reportVocabulary, vocabularySample, wordsOf } = require('../../../src/report/scrub') as typeof import('../../../src/report/scrub');
+  const none = buildReport(collectState(), { harnessVersion: '0.1.0', since: '2026-10-10' });
+  assert.equal(none.peerReviews, undefined);
+  assert.doesNotMatch(renderMarkdown(none), /Peer reviews/);
+  const vocab = reportVocabulary();
+  const section = renderMarkdown(vocabularySample()).split('\n## ').find((b) => b.startsWith('Peer reviews')) ?? '';
+  assert.ok(section.includes('| findings drafted: other | 1 |'), 'a key the report does not know prints as "other"');
+  for (const w of wordsOf(section)) assert.ok(vocab.has(w), `not in the vocabulary: ${w}`);
+  // an unknown count key of an event never becomes a key of the report
+  const md = renderMarkdown({ ...report, peerReviews: { drafted: 1, sent: 0, commentsDrafted: 0, commentsSent: 0, byClass: { quokkaledger: 1 } } });
+  assert.doesNotMatch(md, /quokkaledger/);
 });
