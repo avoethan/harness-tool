@@ -56,8 +56,34 @@ export interface HarnessConfig {
   standards?: StandardsConfig;
   /** Learning-loop settings (optional): whether reviewed agent-authored items apply on their own. */
   learn?: LearnConfig;
+  /** Working copies for tasks that would share a repository folder (optional; machine config only; see src/intake/workcopy.ts). */
+  worktrees?: WorktreesConfig;
   createdAt: string;
   updatedAt: string;
+}
+
+/**
+ * When intake gives a task its own working copy (a git worktree on the task's branch) instead of the repository
+ * folder. Read from the machine config only: the folder named here becomes one the agents may write in.
+ */
+export interface WorktreesConfig {
+  /**
+   * `auto` (default): a working copy is made when the repository folder is busy (another open task works there,
+   * it has uncommitted changes, or it is on another open task's branch). `always`: every task gets one.
+   * `never`: none is made; intake prints a warning that the folder is busy and why.
+   */
+  mode?: 'auto' | 'always' | 'never';
+  /**
+   * The folder the working copies are made in, as `<dir>/<repository>/<task>`: an absolute path outside the
+   * harness home. Unset: the task-worktrees folder beside the harness home (`~/.harness-worktrees`).
+   */
+  dir?: string;
+  /**
+   * Git-ignored local files the app needs (`.env`, a local config), copied by the harness from the repository
+   * folder into a new working copy: file-name patterns (`*` and `?`, no folder), matched by base name.
+   * Unset: `[".env", ".env.*"]`. `[]` copies nothing.
+   */
+  copyFiles?: string[];
 }
 
 /**
@@ -172,6 +198,22 @@ export interface IntakeConfig {
    * intake.unattended true`). Same as `--unattended` on every intake.
    */
   unattended?: boolean;
+  /**
+   * Who sets a criterion's check right with `harness correct` (machine config only):
+   * `allow` (default): an agent corrects the repository, kind, method, route and status on its own; the brief
+   *   and the write-up mark the correction as the agent's, and the corrected check is proven red again. The two
+   *   forms that say "this is already done" (`--existing-test`, `--keeps-passing`) still wait for the user.
+   * `prompt`: every correction by an agent waits for the user's approval at the agent's prompt.
+   * `user`: only the user runs `harness correct`, in a terminal.
+   */
+  agentCorrections?: 'allow' | 'prompt' | 'user';
+  /**
+   * Intake remembers the user's answers and corrections and uses them in place of the same question later
+   * (src/learn/answers.ts). `on` by default; `off` neither records nor uses them.
+   */
+  learn?: 'on' | 'off';
+  /** How often the same answer must have been given before intake uses it without asking (default 2; 1 to 20). */
+  learnAfter?: number;
 }
 
 export interface RepoRef {
@@ -721,6 +763,13 @@ export interface CheckSpec {
    * commit and to be unchanged since, and requires it to pass. Always `greenAtBase`.
    */
   existingTest?: { file: string; name?: string; weak?: boolean };
+  /**
+   * The tests written for this criterion during the ticket, linked by `harness gate link <AC> --file <f> --name <n>`.
+   * Test names in the repository stay descriptive (no ticket or criterion id in them); the link lives in the brief,
+   * outside the repository. The gate runs the linked tests by their own names. Without a link, the older convention
+   * (a test named `<AC>: ...`) still counts.
+   */
+  tests?: Array<{ file: string; name: string }>;
   /** Written by `harness gate prove-red`: the run at the base commit that proved (or failed to prove) the check red. */
   redProof?: RedProof;
 }

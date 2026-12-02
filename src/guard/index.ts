@@ -72,6 +72,7 @@ import {
   JIRA_AGENT_SECOND,
   JIRA_WRITE_SECOND,
   HARNESS_ASK,
+  correctNeedsApproval,
   githubReviewSends,
   githubReviewVerdictIsNotComment,
   JIRA_BOOLEANS,
@@ -90,7 +91,7 @@ export interface GuardInput {
   toolInput: unknown;
   /** The hook process environment (inherited from the agent). */
   env: NodeJS.ProcessEnv;
-  config: { db: DbConfig; mcp: { allowedServers: Record<string, string[]> }; jira?: { agentWrites?: 'prompt' | 'user' } };
+  config: { db: DbConfig; mcp: { allowedServers: Record<string, string[]> }; jira?: { agentWrites?: 'prompt' | 'user' }; intake?: { agentCorrections?: 'allow' | 'prompt' | 'user' } };
   /** Absolute paths the agent may never write: harness home, agent config homes, the package root, ~/.claude.json. */
   protectedRoots: string[];
   repoRoot?: string | null;
@@ -111,6 +112,10 @@ export interface GuardInput {
   allowedShapedPaths?: string[];
   platform?: NodeJS.Platform;
   userHome?: string;
+  /** The installed harness package (the folder holding package.json): `node <packageRoot>/dist/src/cli.js` is the harness. */
+  packageRoot?: string;
+  /** The folder that holds the tasks' working copies (`<dir>/<repository>/<task>`); from the machine config. */
+  workingCopiesDir?: string;
   /** Symlink resolution for path checks. */
   realpath?: (p: string) => string;
 }
@@ -141,6 +146,8 @@ interface Ctx {
   explicitAllow?: boolean;
   /** With `explicitAllow`: what was previewed, when it was not a Jira write. */
   explicitAllowWhat?: string;
+  /** With `explicitAllow`: the whole reason, when the allow is not a preview (a correction an agent makes on its own). */
+  explicitAllowReason?: string;
   /** The command line runs more than one command: a preview among them gets a plain allow, never an explicit one. */
   explicitAllowShared?: boolean;
   /** The words of each harness command the guard asks about (one entry per reading of the line), for the hook's ask record. */
@@ -546,7 +553,7 @@ export function evaluateCommandText(command: string, ctx: Ctx): GuardDecision {
   const envHit = secretEnvCheck(command, ctx.env);
   if (envHit) return envHit;
   for (const d of dialectsFor(command, ctx)) {
-    const parsed = parseCommand(command, { dialect: d });
+    const parsed = parseCommand(command, { dialect: d, ...(d === 'posix' && ctx.windows ? { psShapes: true } : {}) });
     if (parsed.hiddenUnicode) {
       return deny('opaque', 'The command contains hidden Unicode characters (zero-width or bidi controls), which the guard treats as tampering; retype it with plain characters.');
     }
@@ -561,8 +568,31 @@ export function evaluateCommandText(command: string, ctx: Ctx): GuardDecision {
   // The preview of a Jira write sends nothing: say so, or the rendered ask rule for the verb would prompt. Only when
   // the preview is the whole command line: stated for a line that also runs something else (`harness jira comment
   // --dry-run; ssh host deploy`), the explicit allow would carry that other command past the agent's own prompt.
-  if (ctx.explicitAllow && !ctx.explicitAllowShared) return { decision: 'allow', rail: 'harness-admin', reason: `a preview of ${ctx.explicitAllowWhat ?? 'a Jira write'}: nothing is sent (the form that sends asks the user)`, explicit: true };
+  // An explicit allow skips the agent's own permission prompt, so it is stated for the harness alone, typed plainly:
+  // `harness ...`, `harness.cmd ...` or `node <the installed cli.js> ...` with plain or quoted words. A redirect, an
+  // environment prefix, a wrapper (`npx`, `sudo`, `bash`), another program's path or a node option gets the ordinary
+  // allow instead, and the agent's own rules decide whether to prompt.
+  if (ctx.explicitAllow && !ctx.explicitAllowShared && !plainHarnessLine(command, ctx.input.packageRoot, ctx.windows)) return ALLOW;
+  if (ctx.explicitAllow && !ctx.explicitAllowShared) return { decision: 'allow', rail: 'harness-admin', reason: ctx.explicitAllowReason ?? `a preview of ${ctx.explicitAllowWhat ?? 'a Jira write'}: nothing is sent (the form that sends asks the user)`, explicit: true };
   return ALLOW;
+}
+
+const PLAIN_WORD = String.raw`(?:[A-Za-z0-9_@%+=:,./~-]+|"(?:[^"$\`\\\n\r]|\\[A-Za-z0-9_.-])*"|'[^'\n\r]*')`;
+const PLAIN_HARNESS_RE = new RegExp(String.raw`^harness(?:\.cmd)?(?:[ \t]+${PLAIN_WORD})*$`);
+const PLAIN_NODE_RE = new RegExp(String.raw`^node[ \t]+(?:"([^"$\`\n\r]+)"|'([^'\n\r]+)'|([^\s"'$\`;&|<>()]+))((?:[ \t]+${PLAIN_WORD})*)$`);
+
+/** The whole line is one plain harness command: the bare program, or node with the installed CLI file and no option. */
+export function plainHarnessLine(command: string, packageRoot: string | undefined, windows: boolean): boolean {
+  const line = command.trim();
+  if (PLAIN_HARNESS_RE.test(line)) return true;
+  const m = PLAIN_NODE_RE.exec(line);
+  if (!m || !packageRoot) return false;
+  const norm = (p: string) => {
+    const x = p.replace(/\\/g, '/').replace(/\/+/g, '/').replace(/\/$/, '');
+    return windows ? x.toLowerCase() : x;
+  };
+  const cli = norm(m[1] ?? m[2] ?? m[3] ?? '');
+  return !cli.split('/').includes('..') && !cli.split('/').includes('.') && cli === `${norm(packageRoot)}/dist/src/cli.js`;
 }
 
 /**
@@ -1144,7 +1174,16 @@ function harnessAdminCheck(seg: Segment, ctx: Ctx, cwd: string): GuardDecision |
       );
     }
   }
-  if (askRule) {
+  // `harness correct`: who corrects a check is the user's setting (intake.agentCorrections, machine config only).
+  const corrections = sub === 'correct' ? (ctx.input.config.intake?.agentCorrections ?? 'allow') : null;
+  if (corrections === 'user') {
+    return deny('harness-admin', `harness correct changes what the gate accepts as done and intake.agentCorrections is set to user, so only the user runs it, in a terminal; ask the user to run: harness ${args.join(' ')}`, 'harness correct');
+  }
+  if (askRule && corrections === 'allow' && !correctNeedsApproval(args)) {
+    // the agent sets the reading right on its own: stated, so a prefix ask rule left from an older install does not prompt
+    ctx.explicitAllow = true;
+    ctx.explicitAllowReason ??= 'harness correct sets the reading of one criterion right (intake.agentCorrections allow); the brief marks it as the agent\'s and the check is proven red again';
+  } else if (askRule) {
     const name = `harness ${askRule.words.join(' ')}`;
     if (!askRule.sends || askRule.sends(args)) {
       (ctx.askArgs ??= []).push([...args]);
@@ -1474,6 +1513,13 @@ function gitCheck(seg: Segment, parsed: ParsedCommand, ctx: Ctx, cwd: string): G
     if (d) return d;
   }
 
+  // a forced removal of a task's working copy skips git's own check for uncommitted work
+  if (sub === 'worktree' && positionals[0] === 'remove' && flags.some((f) => f === '--force' || /^-[a-zA-Z]*f/.test(f))) {
+    for (const p of positionals.slice(1)) {
+      const copy = workingCopyHit(resolvePath(p, ctx, cwd), ctx);
+      if (copy) return deny('protect', `git worktree remove --force would delete ${copy} with whatever is uncommitted in it; ${COPY_REMOVAL}.`, copy);
+    }
+  }
   // clone / init / worktree add into protected roots
   if (sub === 'clone' || sub === 'init' || (sub === 'worktree' && positionals[0] === 'add')) {
     const dest = sub === 'clone' ? positionals[1] : sub === 'init' ? positionals[0] : positionals[1];
@@ -2274,6 +2320,23 @@ const PATHISH_RE = /[\/\\]|^~|^\.{0,2}[A-Za-z0-9_-]+\.[A-Za-z0-9]+$|^\.[A-Za-z]/
 /** Code that builds a path from the home folder, the environment or a config-dir lookup. */
 const RUNTIME_PATH_RE = /process\.env|os\.environ|homedir\(\)|expanduser|path\.join|os\.path\.join|\$\{|Path\.home\(\)|joinpath|USERPROFILE|HOMEPATH|APPDATA|XDG_CONFIG_HOME|GetFolderPath|\$env:|\$HOME|\$PROFILE|ENV\[|getenv/i;
 
+/**
+ * A working copy holds a task's work, and one task's agent can reach every other task's copy. Where the path sits
+ * relative to the copies folder: the folder itself or a folder above it, a repository's folder in it, or the root of
+ * one copy ('copy'); null for anything else, including a path inside a copy (its build output, its dependencies).
+ */
+function workingCopyHit(r: Resolved, ctx: Ctx): string | null {
+  const dir = ctx.input.workingCopiesDir;
+  if (!dir || !r.abs) return null;
+  const root = normPath(dir);
+  const rel = relation(r.abs, root, ctx.caseInsensitive);
+  if (rel === 'equal' || rel === 'ancestor') return r.abs;
+  if (rel !== 'inside') return null;
+  const depth = r.abs.slice(root.length).split('/').filter(Boolean).length;
+  return depth <= 2 ? r.abs : null;
+}
+const COPY_REMOVAL = 'a working copy is removed with `harness worktree remove <task>`, which keeps one that holds work that is nowhere else';
+
 function isRecursiveDelete(seg: Segment): boolean {
   const p = seg.prog;
   if (p === 'rm' || p === 'shred') return seg.args.some((a) => /^-[a-zA-Z]*[rR]/.test(a) || a === '--recursive');
@@ -2311,6 +2374,10 @@ function writeChecks(seg: Segment, parsed: ParsedCommand, ctx: Ctx, cwd: string)
     if (hit) {
       const what = hit.rel === 'ancestor' ? `${hit.path} (which contains ${hit.root})` : hit.path;
       return deny('protect', `${prog} would write to ${what}, which is harness-protected (harness state, agent configuration or the harness package are managed by the harness itself); leave it unchanged and continue with the task.`, hit.path);
+    }
+    if (c.destructive && isRecursiveDelete(seg)) {
+      const copy = workingCopyHit(c.resolved, ctx);
+      if (copy) return deny('protect', `${prog} would delete ${copy}, a task's working copy or the folder that holds them; ${COPY_REMOVAL}.`, copy);
     }
     // A recursive delete of a path the guard cannot resolve could reach anything.
     if (c.destructive && c.resolved.dynamic && !c.resolved.abs && isRecursiveDelete(seg)) {

@@ -109,7 +109,7 @@ export function e2eOutcome(ctx: Pick<GateContext, 'runDir' | 'tree'> & Partial<G
   const unit = liveOptionalTestOutcome(ctx as GateContext, c);
   if (unit.status === 'pass') return unit;
   const route = c.check.liveOptionalRoute ?? 'the route';
-  return fail([...live.reasons, `Or, since this check only expects a status: a passing unit test named "${c.id}:" in a test file that names the route "${route}". ${unit.reasons.join(' ')}`]);
+  return fail([...live.reasons, `Or, since this check only expects a status: a passing unit test in a test file that names the route "${route}", linked with harness gate link ${c.id} --file <test file> --name "<test name>". ${unit.reasons.join(' ')}`]);
 }
 
 function artefactsDigest(runDir: string): string {

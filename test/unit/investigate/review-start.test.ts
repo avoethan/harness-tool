@@ -313,11 +313,11 @@ test('refused before anything is fetched: another host, a closed or merged pull 
   } finally {
     fs.writeFileSync(cred, kept, { mode: 0o600 });
   }
-  // a 403 from GitHub is said in plain words, with no token and no body
-  const denied = await run(fakeGithub(fx, { [`${API}/pulls/7`]: { status: 403, body: { message: `Bad credentials ${GH_TOKEN}` } } }), 'start', '--pr', PR_URL);
+  // a 403 from GitHub is said in plain words with GitHub's own reason quoted, and never the token
+  const denied = await run(fakeGithub(fx, { [`${API}/pulls/7`]: { status: 403, body: { message: `Bad credentials ${GH_TOKEN}`, extra: 'BODY-FIELD' } } }), 'start', '--pr', PR_URL);
   assert.equal(denied.code, 1);
-  assert.match(denied.stderr, /GitHub answered 403 for pull request #7/);
-  assert.ok(!denied.stderr.includes(GH_TOKEN) && !denied.stderr.includes('Bad credentials'));
+  assert.match(denied.stderr, /GitHub answered 403 for pull request #7.*GitHub said: "Bad credentials /);
+  assert.ok(!denied.stderr.includes(GH_TOKEN) && !denied.stderr.includes('BODY-FIELD'), 'the token and the rest of the body never show');
 });
 
 test('the fetch fails: the command says so and gives the exact line for the user; once the commit is there, the same start adds the worktree', async () => {

@@ -18,7 +18,7 @@ const VALUE_PATTERNS: Array<{ name: string; re: RegExp }> = [
   { name: 'jwt', re: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/ },
   { name: 'bearer', re: /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/i },
   { name: 'connection-string-password', re: /(password|pwd)\s*=\s*[^;\s"']{3,}/i },
-  { name: 'url-credentials', re: /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/@]+@/i },
+  { name: 'url-credentials', re: /\b[a-z][a-z0-9+.-]{0,40}:\/\/[^\s/:@]+:[^\s/@]+@/i },
   { name: 'generic-assignment', re: /\b(api[_-]?key|secret|token|password|passwd)\b\s*[:=]\s*["']?[A-Za-z0-9_\-./+=]{12,}["']?/i },
 ];
 

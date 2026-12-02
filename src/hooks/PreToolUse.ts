@@ -16,6 +16,7 @@
  * (the report's author) and `investigate verify --from` (its second reader),
  * for the label on an investigation report (src/investigate/who.ts).
  */
+import { worktreeSettings } from '../intake/workcopy';
 import { recordAsk } from '../lib/askrecord';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -103,7 +104,7 @@ export function buildGuardInput(input: HookInput, ctx: HookContext): GuardInput 
     env: process.env,
     // jira.agentWrites is read from the machine config only: a repository's .harness/config.json (which a
     // pull request could change) never widens who may send a Jira write.
-    config: { db: resolved.config.db, mcp: resolved.config.mcp, ...(machineAgentWrites() ? { jira: { agentWrites: machineAgentWrites()! } } : {}) },
+    config: { db: resolved.config.db, mcp: resolved.config.mcp, ...(machineAgentWrites() ? { jira: { agentWrites: machineAgentWrites()! } } : {}), intake: { agentCorrections: machineAgentCorrections() } },
     protectedRoots: protectedRootsFor(repoRoot),
     repoRoot,
     cwd,
@@ -116,6 +117,8 @@ export function buildGuardInput(input: HookInput, ctx: HookContext): GuardInput 
     realpath: realpathOf,
     platform: process.platform,
     userHome: userHome(),
+    packageRoot: packageRoot(),
+    workingCopiesDir: copiesDir(),
   };
 }
 
@@ -148,6 +151,21 @@ export async function handle(input: HookInput, ctx: HookContext): Promise<HookRe
   // an explicit allow (the preview of a Jira write): the agent's own prefix ask rule does not prompt for it
   if (decision.explicit) return { exitCode: 0, stdout: { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: decision.reason } } };
   return { exitCode: 0 };
+}
+
+/** The folder of the tasks' working copies, from the machine config; undefined when it cannot be read. */
+function copiesDir(): string | undefined {
+  try {
+    return worktreeSettings().dir;
+  } catch {
+    return undefined;
+  }
+}
+
+/** intake.agentCorrections from the machine config only (a repository's own config never widens it). */
+function machineAgentCorrections(): 'allow' | 'prompt' | 'user' {
+  const v = loadConfig()?.intake?.agentCorrections;
+  return v === 'user' || v === 'prompt' ? v : 'allow';
 }
 
 function machineAgentWrites(): 'prompt' | 'user' | null {

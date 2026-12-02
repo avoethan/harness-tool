@@ -4,6 +4,7 @@
  *
  *   harness investigate start (--jira <KEY> | --question "<text>" | --from <file>) [--repo <path>]... [--json]
  *   harness investigate start --pr <PR url> [--quick] [--repo <path>] [--json]
+ *   harness investigate start --branch <name|.> [--base <branch>] [--quick] [--repo <path>] [--json]
  *   harness investigate check [id] [--json]
  *   harness investigate verify [id] [--from <file>] [--json]
  *   harness investigate finish [id] [--json]
@@ -56,11 +57,12 @@ import { checkInvestigation, readReport, readerSummary, renderCheck, type CheckR
 import { MAX_JIRA_BODY_CHARS, reportToJira } from '../investigate/jiratext';
 import { playbook, reviewPlaybook, sectionLines, summaryLines } from '../investigate/playbook';
 import { labelOf } from '../investigate/report';
-import { addWorktree, classifyFiles, ensureHeadCommit, pullRequestText, removeWorktree, reposWithOrigin, ticketKeyOf } from '../investigate/review';
+import { addWorktree, classifyFiles, ensureHeadCommit, localBranchText, pullRequestText, readLocalBranch, removeWorktree, reposWithOrigin, ticketKeyOf } from '../investigate/review';
 import { buildReview } from '../investigate/reviewdraft';
 import { recordRepo, repoRootOf } from '../investigate/scope';
 import {
   isReview,
+  reviewSubject,
   prWorktreeDir,
   pullRequestPath,
   reviewDraftPath,
@@ -95,10 +97,11 @@ export const meta: CommandMeta = {
   name: 'investigate',
   summary: 'Investigation mode (read-only, no gate): start, check the cited report, have it read a second time, finish with the Jira text; with --pr, a peer review of a pull request',
   usage:
-    'harness investigate start (--jira <KEY> | --question "<text>" | --from <file>) [--repo <path>]... [--json] | start --pr <PR url> [--quick] [--repo <path>] [--json] | check [id] [--json] | verify [id] [--from <file>] [--json] | finish [id] [--json] | close [id] [--json] | show [id] [--json] | list [--json]',
+    'harness investigate start (--jira <KEY> | --question "<text>" | --from <file>) [--repo <path>]... [--json] | start --pr <PR url> [--quick] [--repo <path>] [--json] | start --branch <name|.> [--base <branch>] [--quick] [--repo <path>] [--json] | check [id] [--json] | verify [id] [--from <file>] [--json] | finish [id] [--json] | close [id] [--json] | show [id] [--json] | list [--json]',
   examples: [
     'harness investigate start --jira SHOP-140',
     'harness investigate start --pr https://github.com/acme/app/pull/7',
+    'harness investigate start --branch .',
     'harness investigate start --question "Why do retries stop after three failures?" --repo ../api',
     'harness investigate check',
     'harness investigate verify',
@@ -137,6 +140,11 @@ function defaultRepoRoots(): string[] {
 
 function paths(id: string) {
   return { report: reportPath(id), scratch: scratchDir(id), question: questionPath(id), verdictsDraft: readerDraftPath(id), jiraText: jiraTextPath(id) };
+}
+
+/** The command that starts a review again. */
+function restartLine(rv: ReviewFacts): string {
+  return rv.local ? `harness investigate start --branch ${rv.headRef} --base ${rv.baseRef} --repo "${rv.localRepo}"` : `harness investigate start --pr ${rv.url}`;
 }
 
 function reviewPaths(id: string) {
@@ -302,14 +310,150 @@ async function startReview(p: ReturnType<typeof parseArgv>, json: boolean): Prom
   return 0;
 }
 
+// ---------------------------------------------------------------------------
+// start --branch: a review of a local branch that is not a pull request
+// ---------------------------------------------------------------------------
+
+/**
+ * The same review as `start --pr`, of a branch in the local repository: its commits since the base branch, read in a
+ * detached worktree of its head commit. Nothing is read from GitHub, no token is needed, and nothing can be posted:
+ * `finish` writes the review for the user to read. Uncommitted changes are not part of it.
+ */
+async function startLocalReview(p: ReturnType<typeof parseArgv>, json: boolean): Promise<number> {
+  const fail = (code: number, message: string): number => {
+    if (json) process.stdout.write(JSON.stringify({ ok: false, exitCode: code, message }, null, 2) + '\n');
+    else process.stderr.write(`investigate: ${message}\n`);
+    return code;
+  };
+  const branchFlag = flagStr(p, 'branch');
+  if (!branchFlag) return usage('--branch takes the name of a local branch, or . for the one checked out, for example: harness investigate start --branch .');
+  const quick = flagBool(p, 'quick');
+  const repoFlags = flagValues(p, 'repo');
+  if (repoFlags.length > 1) return usage('a review is of one repository: pass one --repo <path>');
+  let local: string | undefined;
+  if (repoFlags.length) {
+    const hit = repoRootOf(repoFlags[0]);
+    if (!hit.ok) return usage(`--repo ${hit.message}`);
+    local = hit.root;
+  } else {
+    const here = repoRootOf(process.cwd());
+    const roots = defaultRepoRoots();
+    if (here.ok) local = here.root;
+    else if (roots.length === 1) local = roots[0];
+    else return fail(2, roots.length ? `say which repository the branch is in with --repo <path> (${roots.join(', ')})` : 'run the command inside the repository the branch is in, or name it with --repo <path>');
+  }
+  const read = readLocalBranch(local, branchFlag, flagStr(p, 'base'));
+  if (!read.ok) return fail(2, read.message);
+  const l = read.local;
+  const cls = classifyFiles(l.files);
+  const name = path.basename(local);
+
+  const { id, hash } = reviewId('local', '', `${name}:${l.branch}`, 0, `${l.baseSha}..${l.headSha}`);
+  const now = new Date();
+  const previous = loadInvestigation(id);
+  const resumed = resumable(previous) && previous.kind === 'review' && !!previous.review;
+  if (resumed && path.resolve(previous.review!.localRepo) !== path.resolve(local)) return fail(2, `this review was started with the repository ${previous.review!.localRepo}; a review keeps the repository it started with`);
+  const work = ensureWorkDir(id);
+  if (!work.ok) return fail(1, work.message);
+  const repos: ScopeRepo[] = resumed ? previous.repos : [recordRepo(local, now)];
+
+  const notes: string[] = [];
+  const ticketKey = ticketKeyOf(l.branch, l.branch, l.commits.join('\n'));
+  let jira: InvestigationJira | undefined;
+  let ticketText = '';
+  const jcfg = loadConfig()?.jira;
+  if (ticketKey && jcfg?.baseUrl) {
+    const known = await knownFieldsFor(ticketKey, jcfg);
+    const got = known.ok ? await fetchJiraTicket(ticketKey, jcfg, process.env, known.known) : known;
+    if (got.ok && 'text' in got) {
+      ticketText = cleanText(got.text);
+      jira = { key: got.key, type: got.meta.type, status: got.meta.status, ...(got.meta.epic ? { epic: got.meta.epic.key } : {}) };
+    } else if (!got.ok) notes.push(`The ticket ${ticketKey} could not be read from Jira (${redactText(got.message).split('\n')[0].slice(0, 200)}). Review against what the commits say the change does, and say under "## Not checked" that the acceptance criteria were not read.`);
+  } else if (ticketKey) notes.push(`The branch names ${ticketKey}, and Jira is not set up on this machine: the acceptance criteria were not read. Ask the user for them, or say so under "## Not checked".`);
+  if (l.uncommitted) notes.push(`The checkout has ${l.uncommitted} change${l.uncommitted === 1 ? '' : 's'} that ${l.uncommitted === 1 ? 'is' : 'are'} not committed: a review reads commits, so ${l.uncommitted === 1 ? 'it is' : 'they are'} NOT part of this review. Tell the user; after a commit, start the review again.`);
+
+  let worktree: ScopeRepo | null = null;
+  let failure: string | undefined;
+  const wt = addWorktree(id, local, l.headSha, name);
+  if (wt.ok) worktree = resumed && previous.review!.worktree && !wt.added ? previous.review!.worktree : wt.worktree;
+  else failure = wt.message;
+
+  const facts: ReviewFacts = {
+    host: 'local',
+    owner: '',
+    repo: name,
+    number: 0,
+    url: '',
+    baseSha: l.baseSha,
+    headSha: l.headSha,
+    baseRef: l.baseRef,
+    headRef: l.branch,
+    files: cls.files,
+    filesTruncated: l.truncated,
+    sensitive: cls.sensitive,
+    installRisk: cls.installRisk,
+    ...(ticketKey ? { ticketKey } : {}),
+    quick,
+    localRepo: local,
+    worktree,
+    local: true,
+  };
+  const question = `Review of the local branch ${l.branch} of ${name} at ${l.headSha}, compared with ${l.baseRef}.`;
+  const inv: Investigation = {
+    version: 1,
+    id,
+    title: `Review of branch ${l.branch} (${name})`,
+    question,
+    questionHash: hash,
+    source: 'branch',
+    kind: 'review',
+    review: facts,
+    ...(jira ? { jira } : {}),
+    spike: false,
+    repos,
+    startedAt: resumed ? previous.startedAt : now.toISOString(),
+    status: 'open',
+  };
+  if (previous && !resumed) fs.rmSync(verdictsPath(id), { force: true });
+  try {
+    saveInvestigation(inv);
+    setCurrentInvestigation(id);
+  } catch (e) {
+    return fail(1, `Could not save the review record: ${(e as Error).message}`);
+  }
+  try {
+    writeTextAtomic(pullRequestPath(id), localBranchText(name, l, cls.files, cleanText));
+    writeTextAtomic(questionPath(id), (ticketText || question) + '\n');
+  } catch {
+    /* the record holds the facts either way */
+  }
+  instrument({ event: 'investigate.start', ids: { investigation: id, source: 'branch' }, counts: { repos: repos.length, resumed: resumed ? 1 : 0, added: 0, spike: 0, files: cls.files.length, sensitive: cls.sensitive.length, quick: quick ? 1 : 0, ticket: jira ? 1 : 0, worktree: worktree ? 1 : 0 } });
+
+  if (resumed) notes.unshift(`This review was already started (${previous.startedAt.slice(0, 16).replace('T', ' ')} UTC). The state of your checkout recorded then is kept.`);
+  else if (previous) notes.unshift('This review was finished before; it starts afresh. The report in its folder is the one you wrote then.');
+  if (l.truncated) notes.push('The branch changes more files than the harness read; a finding on a file that is not in the list above needs the [pre-existing] tag.');
+  if (l.skipped) notes.push(`${l.skipped} changed file${l.skipped === 1 ? ' has a name' : 's have names'} the harness does not cite (not a plain relative path); read ${l.skipped === 1 ? 'it' : 'them'} with git diff.`);
+  const out = { ...inv, resumed, paths: reviewPaths(id), next: 'harness investigate check' };
+  if (failure) {
+    const text = `${summaryLines(inv).slice(0, 2).join('\n')}\n\n${failure}\n\nThe review record is kept; nothing else was done. Your checkout was not changed.\n`;
+    if (json) process.stdout.write(JSON.stringify({ ...out, ok: false, exitCode: 1, message: failure }, null, 2) + '\n');
+    else process.stderr.write(text);
+    return 1;
+  }
+  say(json, out, reviewPlaybook(inv, notes.join('\n') || undefined));
+  return 0;
+}
+
 async function start(p: ReturnType<typeof parseArgv>, json: boolean): Promise<number> {
   const jiraKey = flagStr(p, 'jira');
   const questionFlag = flagStr(p, 'question');
   const fromFlag = flagStr(p, 'from');
-  const given = ['jira', 'question', 'from', 'pr'].filter((f) => p.flags[f] !== undefined);
-  if (given.length > 1) return usage(`use one of --jira <KEY>, --question "<text>", --from <file>, --pr <PR url>, not ${given.map((g) => `--${g}`).join(' and ')}`);
+  const given = ['jira', 'question', 'from', 'pr', 'branch'].filter((f) => p.flags[f] !== undefined);
+  if (given.length > 1) return usage(`use one of --jira <KEY>, --question "<text>", --from <file>, --pr <PR url>, --branch <name>, not ${given.map((g) => `--${g}`).join(' and ')}`);
   if (given[0] === 'pr') return startReview(p, json);
+  if (given[0] === 'branch') return startLocalReview(p, json);
   if (p.flags.quick !== undefined) return usage('--quick belongs to a review: harness investigate start --pr <PR url> --quick');
+  if (p.flags.base !== undefined) return usage('--base belongs to a review of a local branch: harness investigate start --branch <name> --base <branch>');
   if (!given.length) {
     process.stderr.write(
       [
@@ -318,6 +462,7 @@ async function start(p: ReturnType<typeof parseArgv>, json: boolean): Promise<nu
         '  harness investigate start --question "<text>"    a question in plain words',
         `  harness investigate start --from <file>          a longer question saved in a file, for example ${path.join(inboxHome(), 'question.txt')}`,
         '  harness investigate start --pr <PR url>          a peer review of a pull request (add --quick only when the user asks for a quick one)',
+        '  harness investigate start --branch <name|.>      a review of a local branch before it is put up (. is the branch checked out)',
         'A question with a backtick or a $ in it goes in a file: the guard refuses a harness command with a word the shell could compute.',
         'Add --repo <path> for each repository to read (default: the repositories of this workspace).',
         '',
@@ -443,7 +588,7 @@ function check(inv: Investigation, json: boolean): number {
 
 function verify(inv: Investigation, p: ReturnType<typeof parseArgv>, json: boolean): number {
   if (inv.kind === 'review' && inv.review?.quick) {
-    say(json, { id: inv.id, findings: [], quick: true, next: `harness investigate finish ${inv.id}` }, `Review ${inv.id} is a quick review: it has no second reading (for one, do the full review: harness investigate start --pr ${inv.review.url}).\n\nNext: harness investigate finish ${inv.id}\n`);
+    say(json, { id: inv.id, findings: [], quick: true, next: `harness investigate finish ${inv.id}` }, `Review ${inv.id} is a quick review: it has no second reading (for one, do the full review: ${restartLine(inv.review)}).\n\nNext: harness investigate finish ${inv.id}\n`);
     return 0;
   }
   const from = p.flags.from === undefined ? undefined : flagStr(p, 'from') || readerDraftPath(inv.id);
@@ -548,13 +693,15 @@ function finishReview(inv: Investigation & { review: ReviewFacts }, report: stri
   // a link left at either place would send the write somewhere else
   for (const f of [mdPath, draftPath]) fs.rmSync(f, { force: true, recursive: true });
   writeTextAtomic(mdPath, b.built.markdown);
-  writeJson(draftPath, b.built.draft);
-  const draftHash = sha256(fs.readFileSync(draftPath, 'utf8'));
+  // a review of a local branch has nothing to post: no draft is written, so `github review send` has nothing to send
+  const isLocal = !!inv.review.local;
+  if (!isLocal) writeJson(draftPath, b.built.draft);
+  const draftHash = isLocal ? undefined : sha256(fs.readFileSync(draftPath, 'utf8'));
   const gone = removeWorktree(inv);
   const rc = res.review!;
   const done: Investigation = {
     ...inv,
-    review: { ...inv.review, worktree: null, draftHash },
+    review: { ...inv.review, worktree: null, ...(draftHash ? { draftHash } : {}) },
     status: 'done',
     finishedAt: new Date().toISOString(),
     result: { findings: res.counts.findings, citations: res.counts.citations, commands: res.counts.commands, inconclusive: false, reader: res.reader, held: res.held, downgraded: res.downgraded, removed: res.removed, reportHash: res.reportHash ?? '' },
@@ -568,15 +715,22 @@ function finishReview(inv: Investigation & { review: ReviewFacts }, report: stri
   });
   const send = sendLines(draftPath);
   const rv = inv.review;
-  const L = [`Review ${inv.id} is finished: pull request ${rv.owner}/${rv.repo}#${rv.number}, head ${rv.headSha.slice(0, 12)}${rv.quick ? ' (quick review)' : ''}`];
+  const L = [`Review ${inv.id} is finished: ${reviewSubject(rv)}, head ${rv.headSha.slice(0, 12)}${rv.quick ? ' (quick review)' : ''}`];
   L.push(`  ${rc.findings.length ? `${rc.findings.length} finding${rc.findings.length === 1 ? '' : 's'}` : 'No findings (a legal result)'}: ${rc.inline} comment${rc.inline === 1 ? '' : 's'} on changed lines, ${rc.preExisting} pre-existing (in the review body).`);
   L.push(`  Proposed verdict: ${rc.verdict}. The user decides.`);
   L.push(`  Second reading: ${rv.quick && res.reader === 'not checked a second time' ? 'none (a quick review has none)' : readerSummary(res)}.`);
   L.push(`Review (for the user to read): ${mdPath}`);
-  L.push(`Draft (what would be posted):  ${draftPath}`);
-  L.push(gone.note ? `  Note: ${gone.note}` : '  The PR worktree was removed; your checkout was never changed.');
+  if (!isLocal) L.push(`Draft (what would be posted):  ${draftPath}`);
+  L.push(gone.note ? `  Note: ${gone.note}` : `  The ${isLocal ? 'review' : 'PR'} worktree was removed; your checkout was never changed.`);
   for (const n of res.notes) L.push(`  Note: ${n}`);
   L.push('');
+  if (isLocal) {
+    L.push(`Nothing was posted and nothing can be: this was a review of a local branch. Show the user the findings${rv.sensitive.length ? ' and the files that need their eyes' : ''} (the review file above).`);
+    L.push('Fixing what it found is the user\'s call: ask before you change anything. After new commits, run the review again: harness investigate start --branch ' + rv.headRef);
+    L.push('A review never authorizes merging or pushing; both stay with the user.');
+    say(json, { id: inv.id, ok: true, finished: true, local: true, report: res.reportPath, review: mdPath, proposedVerdict: b.built.draft.proposedVerdict, counts: res.counts, comments: rc.inline, preExisting: rc.preExisting, byClass: rc.byClass, quick: rv.quick, secondReading: { reader: res.reader, held: res.held, downgraded: res.downgraded, removed: res.removed } }, L.join('\n') + '\n');
+    return 0;
+  }
   L.push(`Nothing was posted. Show the user the proposed verdict, the findings${rv.sensitive.length ? ' and the files that need their eyes' : ''}.`);
   L.push('To see exactly what would be posted:');
   L.push(`  ${send.dry}`);
@@ -602,7 +756,7 @@ function close(inv: Investigation, json: boolean): number {
   instrument({ event: 'investigate.close', ids: { investigation: inv.id, kind: inv.kind ?? 'investigation' }, counts: { worktree: gone.removed ? 1 : 0 } });
   const L = [`${what} ${inv.id} is closed: ${inv.title}`];
   if (isReview(inv)) L.push(gone.note ? `  Note: ${gone.note}` : gone.removed ? '  The PR worktree was removed.' : '  There was no PR worktree to remove.');
-  L.push(`  Its record and its folder are kept. Starting it again resumes it, with the repository state recorded at the first start${isReview(inv) ? `: harness investigate start --pr ${inv.review.url}` : ''}.`);
+  L.push(`  Its record and its folder are kept. Starting it again resumes it, with the repository state recorded at the first start${isReview(inv) ? `: ${restartLine(inv.review)}` : ''}.`);
   say(json, { id: inv.id, status: 'closed', worktreeRemoved: gone.removed, ...(gone.note ? { note: gone.note } : {}) }, L.join('\n') + '\n');
   return 0;
 }
@@ -611,9 +765,14 @@ function show(inv: Investigation, json: boolean): number {
   const hasReport = fs.existsSync(reportPath(inv.id));
   if (isReview(inv)) {
     const send = sendLines(reviewDraftPath(inv.id));
-    const next = inv.status === 'done' ? send.dry : inv.status === 'closed' ? `harness investigate start --pr ${inv.review.url}` : 'harness investigate check';
+    const next = inv.status === 'done' ? (inv.review.local ? restartLine(inv.review) : send.dry) : inv.status === 'closed' ? restartLine(inv.review) : 'harness investigate check';
     const L = summaryLines(inv);
     L.push('', 'The report needs these sections, in this order:', ...sectionLines(inv));
+    if (inv.review.local && inv.status === 'done') {
+      L.push('', `Finished ${inv.finishedAt?.slice(0, 16).replace('T', ' ')} UTC. A local branch: nothing was posted. The review: ${reviewMdPath(inv.id)}. After new commits, review again: ${next}`);
+      say(json, { ...inv, current: currentInvestigation() === inv.id, hasReport, paths: reviewPaths(inv.id), next }, L.join('\n') + '\n');
+      return 0;
+    }
     L.push('', inv.status === 'done' ? `Finished ${inv.finishedAt?.slice(0, 16).replace('T', ' ')} UTC${inv.review.sent ? `; sent ${inv.review.sent.at.slice(0, 16).replace('T', ' ')} UTC as ${inv.review.sent.verdict}` : '; not sent'}. To see what would be posted: ${next}` : inv.status === 'closed' ? `Closed. To take it up again: ${next}` : hasReport ? `Next: ${next}` : `Next: write the report, then run: ${next} (the steps: run the start command again)`);
     say(json, { ...inv, current: currentInvestigation() === inv.id, hasReport, paths: reviewPaths(inv.id), next }, L.join('\n') + '\n');
     return 0;

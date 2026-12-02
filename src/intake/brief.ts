@@ -30,9 +30,11 @@ import {
   classifyKind,
   pickTicketEndpoint,
   ticketEndpoints,
+  ticketMethods,
   earsRewrite,
   extractFacts,
   forksFor,
+  methodForProse,
   mapCriterionRepos,
   mentionsRepo,
   repoInfos,
@@ -46,6 +48,26 @@ import {
 } from './classify';
 import { ambiguityGate, lintBrief, questionKey, questionLine, resolveAnswer, unattendedOption, type Observation, type Question } from './ambiguity';
 import { planUnits, UNMAPPED } from './units';
+import {
+  kindSignal,
+  learnedFrom,
+  lessonScope,
+  listIntakeLessons,
+  markLessonsUsed,
+  methodSignal,
+  namedRouteSignal,
+  recordDecisions,
+  repoSignal,
+  routeKey,
+  statusSignal,
+  usableLesson,
+  type DecisionEvent,
+  type IntakeDecision,
+  type IntakeLesson,
+  type LearnSettings,
+} from '../learn/answers';
+import { fitsHome, homeRepo, namesAnotherRepo, ownerSearchCommand, placeByRole, serverOverCallers, settleTie } from './place';
+import { namedEndpoint, registeredMethod, registeredMethods, routeNameSearch, ticketMethodApplies, type NamedEndpoint } from './endpoints';
 
 export interface CriterionMeta {
   /** The ticket's own label (AC3, 2, b) when it had one. */
@@ -65,6 +87,26 @@ export interface CriterionMeta {
   runs?: Array<{ repo: string; command: string }>;
   /** What `harness correct` set on this criterion, in words, with the reason given. */
   corrected?: string;
+  /**
+   * The general signals a lesson about this criterion's check is filed under (src/learn/answers.ts): what an
+   * answer or a correction of it is remembered by. Route prefixes, rule names, repository ids; never its text.
+   */
+  signals?: LearnSignals;
+  /** Parts of the check taken from earlier answers or corrections instead of asking (each is also an assumption of the brief). */
+  learned?: Array<{ decision: IntakeDecision; lesson: string; answer: string }>;
+}
+
+export interface LearnSignals {
+  repo?: string;
+  kind?: string;
+  /** The criterion's route as a lesson names it, and the method its check uses. */
+  route?: string;
+  method?: string;
+  /** The route as the ticket names it, when it names it by its last part only. */
+  named?: string;
+  /** The number of the question whose answer placed the criterion, or gave its method. */
+  repoAnswer?: number;
+  methodAnswer?: number;
 }
 
 /** What `harness correct` may set on one criterion's check. */
@@ -91,6 +133,8 @@ export interface Correction {
   set: CorrectionSet;
   reason: string;
   at: string;
+  /** `agent`: made by an agent on its own (intake.agentCorrections allow), with no person approving it. */
+  by?: 'agent';
 }
 
 export interface Clarification {
@@ -148,12 +192,20 @@ export interface BriefFile extends Brief {
   pinnedRepos?: string[];
   /** Repositories added after intake (`harness intake add-repo`), when the work turned out to need them. */
   addedRepos?: AddedRepo[];
+  /**
+   * The task's own working copies (git worktrees on the task branch), made by intake when a repository folder
+   * was busy (src/intake/workcopy.ts). The task works in `path` instead of `repo`: `taskRepoPath` below is the
+   * one place that decides it, and every repository id and path of the brief follows from it.
+   */
+  workingCopies?: WorkingCopy[];
   /** Where the ticket's routes, tables, paths and identifiers were found in the code (src/intake/scout.ts). */
   scout?: ScoutResult;
   /** The issue's Jira fields as `intake --jira` read them (names and keys, no description; D7). */
   jira?: BriefJira;
   /** Corrections of single checks (`harness correct`), oldest first; a later one of the same field wins. */
   corrections?: Correction[];
+  /** The tests linked to each criterion (`harness gate link`): kept across rebuilds, applied to the criterion's check. */
+  testLinks?: Record<string, Array<{ file: string; name: string }>>;
 }
 
 /**
@@ -180,6 +232,80 @@ export interface BriefJira {
   assignee?: { name: string; id?: string };
   reporter?: { name: string; id?: string };
   readAt: string;
+}
+
+/** One working copy of a task: a git worktree of `repo` at `path`, on the task's branch. */
+export interface WorkingCopy {
+  /** Absolute path of the repository folder the copy was made from (the main checkout). */
+  repo: string;
+  /** The repository's name (the copy's own folder is named after the task). */
+  name: string;
+  /** Absolute path of the working copy: where the task works. */
+  path: string;
+  branch: string;
+  /** The commit the branch started at (the tip of the default branch then). */
+  base: string;
+  /** Why a copy was made, completing "because ...". */
+  reason: string;
+  createdAt: string;
+  /** How the dependencies were installed there: the command, and whether it worked. Absent when nothing was to install. */
+  install?: { command: string; ok: boolean; detail?: string };
+  /** The git-ignored local files the harness copied in from the repository folder (`worktrees.copyFiles`): repository-relative names, never content. */
+  localFiles?: string[];
+  /** Set when the copy was removed (`harness worktree remove|clean`); the task then resolves to `repo` again. */
+  removedAt?: string;
+}
+
+function samePath(a: string, b: string): boolean {
+  const norm = (p: string) => {
+    const r = path.resolve(p);
+    return process.platform === 'win32' ? r.toLowerCase() : r;
+  };
+  return norm(a) === norm(b);
+}
+
+/** The task's working copy of a repository folder (or the copy at that very path), when it has one that still stands. */
+export function workingCopyFor(copies: readonly WorkingCopy[] | undefined, repoPath: string): WorkingCopy | undefined {
+  return (copies ?? []).find((c) => !c.removedAt && (samePath(c.repo, repoPath) || samePath(c.path, repoPath)));
+}
+
+/**
+ * Where a task works on a repository: its own working copy when it has one, else the repository folder.
+ * This is the single place a task's repository path is resolved. `assemble` passes every repository through
+ * it, so the brief's repository ids, paths, units, base commits and test commands all name the working copy,
+ * and the gate, verify, land and the write-up (which read the brief and the folder they run in) follow.
+ */
+/**
+ * A lesson names a repository by the id of its main folder, never of a task's working copy (a copy has an id of its
+ * own and is gone when the task is): the id of the main folder for an id that may be a copy's, and back.
+ */
+function mainRepoId(copies: readonly WorkingCopy[] | undefined, id: string): string {
+  const c = (copies ?? []).find((x) => repoIdFor(x.path) === id);
+  return c ? repoIdFor(c.repo) : id;
+}
+function taskRepoId(copies: readonly WorkingCopy[] | undefined, id: string): string {
+  // a copy that was removed is no longer where the task works: the task is back in the main folder
+  const c = (copies ?? []).find((x) => !x.removedAt && repoIdFor(x.repo) === id);
+  return c ? repoIdFor(c.path) : id;
+}
+
+export function taskRepoPath(copies: readonly WorkingCopy[] | undefined, repoPath: string): string {
+  return workingCopyFor(copies, repoPath)?.path ?? path.resolve(repoPath);
+}
+
+/** Repository facts with the task's working copies in place of their folders (the name and aliases stay the repository's). */
+export function inWorkingCopies(infos: RepoInfo[], copies: readonly WorkingCopy[] | undefined): RepoInfo[] {
+  if (!(copies ?? []).some((c) => !c.removedAt)) return infos;
+  const out = new Map<string, { info: RepoInfo; named: boolean }>();
+  for (const r of infos) {
+    const c = workingCopyFor(copies, r.path);
+    const info: RepoInfo = c ? { ...r, id: repoIdFor(c.path), path: c.path, name: samePath(r.path, c.repo) ? r.name : c.name, aliases: [...new Set([...r.aliases, c.name])] } : r;
+    // the repository's own entry (its name, its aliases) wins over an entry made from the copy's folder
+    const named = !!c && samePath(r.path, c.repo);
+    const prev = out.get(info.id);
+    if (!prev || (named && !prev.named)) out.set(info.id, { info, named });
+  }
+  return [...out.values()].map((x) => x.info);
 }
 
 export interface AddedRepo {
@@ -217,6 +343,11 @@ export interface IntakeContext {
   jiraKey?: string;
   /** The issue's Jira fields read with it. */
   jira?: BriefJira;
+  /**
+   * Remember answers and corrections, and use them in place of the same question later (`intake.learn`,
+   * `intake.learnAfter`; src/learn/answers.ts). Absent: nothing is recorded and nothing learned is used.
+   */
+  learn?: LearnSettings;
   /** Force an id (ledger tasks use their own id). */
   id?: string;
   source?: 'ticket' | 'ledger';
@@ -307,9 +438,11 @@ interface Seed {
   pinnedRepo?: string;
   pinnedRepos?: string[];
   addedRepos?: AddedRepo[];
+  workingCopies?: WorkingCopy[];
   scout?: ScoutResult;
   jira?: BriefJira;
   corrections?: Correction[];
+  testLinks?: Record<string, Array<{ file: string; name: string }>>;
   /** The ticket was read again (`harness intake`), as opposed to a rebuild of the stored brief. */
   reintake?: boolean;
 }
@@ -344,11 +477,14 @@ export function buildBrief(text: string, ctx: IntakeContext): BriefFile {
         ? { pinnedRepo: previous.pinnedRepo, ...(previous.pinnedRepos?.length ? { pinnedRepos: previous.pinnedRepos } : {}) }
         : {}),
     ...(previous && previous.ticketHash === parsed.hash && previous.addedRepos?.length ? { addedRepos: previous.addedRepos } : {}),
+    // the task keeps the working copies it already has (the same ticket read again works where it worked)
+    ...(previous?.workingCopies?.length ? { workingCopies: previous.workingCopies } : {}),
     ...(previous && previous.ticketHash === parsed.hash && previous.scout ? { scout: previous.scout } : {}),
     ...((ctx.jira ?? (previous && previous.ticketHash === parsed.hash ? previous.jira : undefined)) ? { jira: (ctx.jira ?? previous?.jira) as BriefJira } : {}),
     reintake: true,
     // a correction outlives a re-intake of the same text (it was a person's decision about this ticket)
     ...(previous && previous.ticketHash === parsed.hash && previous.corrections?.length ? { corrections: previous.corrections } : {}),
+    ...(previous && previous.ticketHash === parsed.hash && previous.testLinks && Object.keys(previous.testLinks).length ? { testLinks: previous.testLinks } : {}),
   };
   return assemble(seed, ctx, now);
 }
@@ -378,9 +514,11 @@ function seedOf(b: BriefFile): Seed {
     ...(b.pinnedRepo ? { pinnedRepo: b.pinnedRepo } : {}),
     ...(b.pinnedRepos?.length ? { pinnedRepos: b.pinnedRepos } : {}),
     ...(b.addedRepos?.length ? { addedRepos: b.addedRepos } : {}),
+    ...(b.workingCopies?.length ? { workingCopies: b.workingCopies } : {}),
     ...(b.scout ? { scout: b.scout } : {}),
     ...(b.jira ? { jira: b.jira } : {}),
     ...(b.corrections?.length ? { corrections: b.corrections } : {}),
+    ...(b.testLinks && Object.keys(b.testLinks).length ? { testLinks: b.testLinks } : {}),
   };
 }
 
@@ -397,8 +535,16 @@ const REPO_HOW: Record<string, string> = {
   default: 'the repository intake ran in',
   'only-repo': 'the only repository configured',
   given: 'given with --repo',
+  learned: 'learned from earlier answers',
   none: 'not found',
+  role: 'assumed from what the repository is',
+  inherited: "assumed: the repository of the ticket's other criteria",
 };
+
+/** How a correction no person approved is marked in the brief and the write-up. */
+export const BY_AGENT = 'set by the agent, not approved by a person';
+/** The `harness correct` flag that overturns a learned part of a check. */
+const CORRECT_FLAG: Record<IntakeDecision, string> = { repo: '--repo <path>', kind: '--kind <unit|api|db>', method: '--method <METHOD>', path: '--path </route>', status: '--status <code>' };
 
 /** The corrections of one criterion merged (a later one of the same field wins), with their reasons. */
 function correctionFor(list: Correction[] | undefined, id: string): { set: CorrectionSet; reasons: string[] } | null {
@@ -410,13 +556,13 @@ function correctionFor(list: Correction[] | undefined, id: string): { set: Corre
   const last = mine[mine.length - 1].set;
   if (last.existingTest) delete set.keepsPassing;
   else if (last.keepsPassing) delete set.existingTest;
-  return { set, reasons: [...new Set(mine.map((m) => m.reason))] };
+  return { set, reasons: [...new Set(mine.map((m) => (m.by === 'agent' ? `${m.reason}; ${BY_AGENT}` : m.reason)))] };
 }
 
 /** A correction in words, for the brief and the write-up. */
-export function describeCorrection(set: CorrectionSet, nameOf: (repoId: string) => string = (x) => x): string {
+export function describeCorrection(set: CorrectionSet, nameOf: (repoId: string) => string = (x) => x, copies?: readonly WorkingCopy[]): string {
   const parts: string[] = [];
-  if (set.repo) parts.push(`repository ${nameOf(repoIdFor(set.repo))}`);
+  if (set.repo) parts.push(`repository ${nameOf(repoIdFor(taskRepoPath(copies, set.repo)))}`);
   if (set.kind) parts.push(`kind ${set.kind}`);
   if (set.method) parts.push(`method ${set.method}`);
   if (set.path) parts.push(`route ${set.path}`);
@@ -467,18 +613,21 @@ function repoAnswerFor(answers: Clarification[], criterionId: string, pool: stri
 }
 
 /** Classification, ambiguity gate, size gate and lint over the stored criteria. */
-function assemble(seed: Seed, ctx: IntakeContext, now: string, round = 0): BriefFile {
+function assemble(seed: Seed, ctx: IntakeContext, now: string, round = 0, home?: string): BriefFile {
   const pinnedPath = ctx.repoPinned && ctx.defaultRepoPath ? ctx.defaultRepoPath : seed.pinnedRepo;
   const defaultPath = pinnedPath ?? ctx.defaultRepoPath;
   const added = seed.addedRepos ?? [];
   const correctedRepos = (seed.corrections ?? []).map((x) => x.set.repo).filter((x): x is string => !!x);
-  const infos = repoInfos(ctx.config, [...(defaultPath ? [defaultPath] : []), ...added.map((a) => a.path), ...correctedRepos]);
-  const defaultRepo = defaultPath ? repoIdFor(defaultPath) : undefined;
+  // Where the task works on each repository: its own working copy when it has one (taskRepoPath, the one place).
+  const copies = seed.workingCopies;
+  const idOf = (p: string) => repoIdFor(taskRepoPath(copies, p));
+  const infos = inWorkingCopies(repoInfos(ctx.config, [...(defaultPath ? [defaultPath] : []), ...added.map((a) => a.path), ...correctedRepos]), copies);
+  const defaultRepo = defaultPath ? idOf(defaultPath) : undefined;
   const pinned = !!pinnedPath;
   // several named repositories: place each criterion among them, by the same rules as the guess
   const pinnedSet = ctx.repoPinned && ctx.extraRepoPaths?.length && ctx.defaultRepoPath ? [ctx.defaultRepoPath, ...ctx.extraRepoPaths] : seed.pinnedRepos;
-  for (const p of pinnedSet ?? []) if (!infos.some((r) => r.id === repoIdFor(p))) infos.push(...repoInfos({ repos: [] }, [p]));
-  const pinnedIds = pinnedSet?.length ? new Set(pinnedSet.map((p) => repoIdFor(p))) : null;
+  for (const p of pinnedSet ?? []) if (!infos.some((r) => r.id === idOf(p))) infos.push(...inWorkingCopies(repoInfos({ repos: [] }, [p]), copies));
+  const pinnedIds = pinnedSet?.length ? new Set(pinnedSet.map((p) => idOf(p))) : null;
   const placeAmong = pinnedIds ? infos.filter((r) => pinnedIds.has(r.id)) : null;
   const byId = new Map(infos.map((r) => [r.id, r]));
   const allText = [seed.title, seed.description, ...seed.criteria.map((c) => c.text)].join('\n');
@@ -523,6 +672,41 @@ function assemble(seed: Seed, ctx: IntakeContext, now: string, round = 0): Brief
     sc = scoutRepos(terms, infos);
   }
   const nameOf = (id: string) => byId.get(id)?.name ?? id;
+  // What earlier answers and corrections taught (this workspace only). A lesson stands in for a question or a
+  // guess; it never beats what the code or the ticket says, and every use is listed as an assumption.
+  const learn = ctx.learn;
+  const scope = learn ? (learn.scope ?? lessonScope(ctx.config, defaultPath)) : [];
+  const lessonList = learn ? listIntakeLessons() : [];
+  const lessonOf = (decision: IntakeDecision, signal: string | undefined): IntakeLesson | undefined => (learn ? usableLesson(scope, decision, signal, learn.after, lessonList) : undefined);
+  const usedLessons = new Set<string>();
+  const learnedNotes: string[] = [];
+  // An endpoint a criterion names in plain words ("the orders endpoint"): the one registered route named so. Its
+  // method and path then count as that criterion's own, also for the criteria that describe the same endpoint.
+  const inWords: Record<string, NamedEndpoint> = {};
+  /** Endpoints that are in the ticket only because a criterion names them in words: an assumption wherever they are used. */
+  const wordedEndpoints = new Set<string>();
+  seed.criteria.forEach((c, i) => {
+    const f = extractFacts(c.text);
+    const ne = !f.routes.length && !headEndpoints.length ? namedEndpoint(c.text, f, sc?.repos.filter((r) => byId.has(r.repoId))) : undefined;
+    if (!ne) return;
+    inWords[c.id] = ne;
+    const m = ne.hit ? registeredMethod({ ...ne.hit, file: ne.hit.file }, c.text, f) : undefined;
+    if (ne.hit && m && !ownEndpoints[i].length) {
+      // (not when another criterion writes the same endpoint out)
+      if (!ownEndpoints.some((list) => list.some((e) => e.method === m.method && e.path === ne.hit!.path))) wordedEndpoints.add(`${m.method} ${ne.hit.path}`);
+      ownEndpoints[i].push({ method: m.method, path: ne.hit.path, params: [] });
+    }
+  });
+  // A criterion that writes its route without the method ("/api/posts lists ..."): the other criteria of the ticket
+  // are read against that route too, with the method the code registers, else the one its wording describes.
+  seed.criteria.forEach((c, i) => {
+    if (ownEndpoints[i].length || headEndpoints.length) return;
+    const f = extractFacts(c.text);
+    const r = f.routes.find((x) => !x.named && x.path.split('?')[0].split('/').some((seg) => seg && !/^[:{<[*]/.test(seg)));
+    if (!r || classifyKind(c.text, f, ticketText).kind !== 'api') return;
+    const reg = registeredMethods(sc?.defines?.[c.id]);
+    ownEndpoints[i].push({ method: reg.length === 1 ? reg[0] : methodForProse(c.text, f).method, path: r.path.split('?')[0], params: [] });
+  });
   /** Criteria the code search found in several repositories with nothing to tell them apart, grouped by that set of repositories. */
   const ties = new Map<string, { pool: string[]; ids: string[] }>();
   const repoAnswers = seed.clarifications.filter((x) => x.topic === 'repo');
@@ -532,17 +716,24 @@ function assemble(seed: Seed, ctx: IntakeContext, now: string, round = 0): Brief
     const factAnswers = clar.filter((x) => FACT_TOPICS.has(x.topic)).map((x) => x.a);
     const classifyText = factAnswers.length ? `${c.text} (${factAnswers.join('; ')})` : c.text;
     const corr = correctionFor(seed.corrections, c.id);
-    const own = extractFacts(classifyText);
+    let own = extractFacts(classifyText);
+    const worded = !own.routes.length && !corr?.set.path ? inWords[c.id] : undefined;
+    if (worded?.hit) own = { ...own, routes: [{ path: worded.hit.path }] };
     // A criterion about the response of the endpoint the ticket names is checked against that endpoint.
     const eps = endpointsFor(index);
-    const inherited = applyTicketEndpoint(classifyText, own, eps);
+    // (a criterion whose verb describes a request its named route is not registered for does not take another
+    // criterion's endpoint of another method either: "Deleting through the order endpoint" is not GET /api/orders)
+    const unregistered = worded?.unregistered;
+    const updates = (m: string) => /^(?:PUT|PATCH)$/.test(m);
+    const otherRequest = !!unregistered && eps.length > 0 && ((m: string) => m !== unregistered && !(updates(m) && updates(unregistered)))(pickTicketEndpoint(classifyText, own, eps).ep.method);
+    const inherited = otherRequest ? undefined : applyTicketEndpoint(classifyText, own, eps);
     let facts = inherited ?? own;
     const origin: CheckOrigin = {};
     const routeAnswer = clar.find((x) => x.topic === 'route');
     if (inherited) {
       const pick = pickTicketEndpoint(classifyText, own, eps);
       const where = headEndpoints.some((e) => e.method === pick.ep.method && e.path === pick.ep.path) ? "the ticket's title or description" : 'another criterion of the ticket';
-      origin.endpoint = `from ${where}${pick.by === 'named' ? ' (the criterion names the method)' : pick.by === 'wording' ? ' (picked by the wording)' : pick.by === 'first' ? ' (assumed: the ticket has several endpoints)' : ''}`;
+      origin.endpoint = `from ${where}${pick.by === 'named' ? ' (the criterion names the method)' : pick.by === 'wording' ? ' (picked by the wording)' : pick.by === 'first' ? ' (assumed: the ticket has several endpoints)' : ''}${wordedEndpoints.has(`${pick.ep.method} ${pick.ep.path}`) && where !== "the ticket's title or description" ? ' (assumed: that criterion names the route in words)' : ''}`;
       if (facts.statuses.length && !own.statuses.length) origin.status = 'read from the criterion';
       // several endpoints and nothing in the criterion picks one: go on with the nearest, and ask
       const distinct = eps.filter((e, i) => eps.findIndex((x) => x.method === e.method && x.path === e.path) === i);
@@ -565,16 +756,18 @@ function assemble(seed: Seed, ctx: IntakeContext, now: string, round = 0): Brief
       // gives the method (a screen criterion that mentions the route stays a screen criterion)
       const samePath = eps.filter((e) => own.routes.some((r) => r.path.split('?')[0] === e.path));
       const methods = [...new Set(samePath.map((e) => e.method))];
-      if (methods.length === 1) {
+      if (methods.length === 1 && !worded?.hit && ticketMethodApplies(methods[0], classifyText, own, registeredMethods(sc?.defines?.[c.id]))) {
         facts = { ...facts, routes: facts.routes.map((r) => (r.path.split('?')[0] === samePath[0].path && !r.method ? { ...r, method: methods[0] } : r)) };
         origin.endpoint = 'the route is named in the criterion; the method is the one the ticket gives for that route';
       }
     }
+    let methodAnswerN: number | undefined;
     const methodAnswer = clar.find((x) => x.topic === 'method');
     const answeredMethod = methodAnswer ? /\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b/.exec(methodAnswer.a.toUpperCase())?.[1] : undefined;
     if (answeredMethod && !facts.routes.some((r) => r.method)) {
       origin.method = answeredMethod;
       origin.methodFrom = `your answer to Q${methodAnswer!.n}`;
+      if (!methodAnswer!.unattended) methodAnswerN = methodAnswer!.n;
     }
     // A correction (`harness correct`) wins over everything read or guessed.
     if (corr && (corr.set.method || corr.set.path || corr.set.status !== undefined)) {
@@ -595,10 +788,21 @@ function assemble(seed: Seed, ctx: IntakeContext, now: string, round = 0): Brief
       }
     }
     const kr = classifyKind(classifyText, facts, ticketText);
+    const kindRules = kr.reasons;
     if (inherited) kr.reasons = [...kr.reasons, `endpoint ${inherited.routes[0].method} ${inherited.routes[0].path.split('?')[0]} from the ticket`];
     let kind: CriterionKind = kr.kind;
+    const signals: LearnSignals = { kind: kindSignal(kr.kind, kindRules, facts), ...(methodAnswerN ? { methodAnswer: methodAnswerN } : {}) };
+    let kindLesson: IntakeLesson | undefined;
     if (corr?.set.kind) kind = corr.set.kind;
     else if (corr && (corr.set.method || corr.set.path || corr.set.status !== undefined) && kind !== 'api' && kind !== 'nonfunctional') kind = 'api';
+    else if (!(corr && (corr.set.method || corr.set.path || corr.set.status !== undefined || corr.set.existingTest || corr.set.keepsPassing))) {
+      // the kind the user set, twice or more, for criteria the classifier read the same way
+      const l = lessonOf('kind', signals.kind);
+      if (l && (l.answer === 'unit' || l.answer === 'api' || l.answer === 'db') && l.answer !== kind) {
+        kindLesson = l;
+        kind = l.answer;
+      }
+    }
     if (corr?.set.existingTest && kind === 'untestable') kind = 'unit';
 
     const guessed = placeAmong
@@ -606,7 +810,14 @@ function assemble(seed: Seed, ctx: IntakeContext, now: string, round = 0): Brief
       : mapCriterionRepos(c.text, facts, infos, ticketRepos, defaultRepo);
     let first: RepoMatch;
     let repoWhy: string;
-    const correctedRepo = corr?.set.repo ? repoIdFor(corr.set.repo) : undefined;
+    let repoLesson: IntakeLesson | undefined;
+    /** The repositories a lesson names, when all of them are among `among`. */
+    const lessonRepos = (l: IntakeLesson | undefined, among: (id: string) => boolean): string[] | undefined => {
+      const ids = l ? l.answer.split('+').filter(Boolean).map((id) => taskRepoId(copies, id)) : [];
+      return ids.length && ids.every(among) ? ids : undefined;
+    };
+    signals.repo = repoSignal(kind, facts);
+    const correctedRepo = corr?.set.repo ? idOf(corr.set.repo) : undefined;
     if (correctedRepo && byId.has(correctedRepo)) {
       first = { repos: [correctedRepo], how: 'given' };
       repoWhy = `corrected (${corr!.reasons.join('; ')})`;
@@ -616,17 +827,37 @@ function assemble(seed: Seed, ctx: IntakeContext, now: string, round = 0): Brief
     } else if (pinned && defaultRepo && guessed.how !== 'mention') {
       first = { repos: [defaultRepo], how: 'given' };
       repoWhy = 'given with --repo';
+    } else if (worded?.hit && byId.has(worded.hit.repoId) && guessed.how !== 'mention' && guessed.how !== 'path') {
+      first = { repos: [worded.hit.repoId], how: 'code' };
+      repoWhy = `it registers the route the criterion names in words (${worded.hit.file})`;
     } else if (guessed.how !== 'mention' && guessed.how !== 'path' && sc?.byCriterion[c.id]?.length) {
       const found = sc.byCriterion[c.id].filter((id) => byId.has(id));
-      const placed = placeByCode(kind, found, sc.defines?.[c.id] ?? {}, sc.tests?.[c.id] ?? {});
+      const ranked = serverOverCallers(kind, found, sc.defines?.[c.id] ?? {}, sc.repos) ?? placeByCode(kind, found, sc.defines?.[c.id] ?? {}, sc.tests?.[c.id] ?? {});
+      const settled = ranked.tie ? settleTie(kind, c.text, ranked.tie, sc.repos, infos) : undefined;
+      const placed = settled ? { repos: [settled.repo], why: settled.why, tie: undefined } : ranked;
       // an answer about where the change goes ("api-server", "All of them") settles a tie, for every criterion found in the same repositories
       const answer = placed.tie ? repoAnswerFor(repoAnswers, c.id, placed.tie, nameOf) : undefined;
+      if (placed.tie) signals.repo = repoSignal(kind, facts, placed.tie.map((id) => mainRepoId(copies, id)));
+      // the same tie, answered before: the lesson stands in for the question (only among the repositories the code names)
+      // A placement the search only assumed (by a repository's role or name; nothing defines the route or table there)
+      // is a guess too, and the user's own repeated answer stands in for it; a placement read from the code is not.
+      const assumedPlace = !placed.tie && (!placed.repos.length || /^assumed:/.test(placed.why));
+      const l = (placed.tie && !answer) || assumedPlace ? lessonOf('repo', signals.repo) : undefined;
+      const taught = lessonRepos(l, (id) => (placed.tie ? placed.tie.includes(id) : byId.has(id)));
       if (answer) {
         first = { repos: answer.repos, how: 'given' };
         repoWhy = `your answer to Q${answer.n}`;
+        if (!repoAnswers.find((x) => x.n === answer.n)?.unattended) signals.repoAnswer = answer.n;
+      } else if (l && taught) {
+        repoLesson = l;
+        first = { repos: taught, how: 'learned' };
+        repoWhy = learnedFrom(l);
       } else {
-        first = { repos: placed.repos, how: 'code' };
+        first = { repos: placed.repos, how: placed.repos.length ? 'code' : 'none' };
         repoWhy = placed.why;
+        // the code says where it is defined, and that stands; an earlier answer that said otherwise is only mentioned
+        const other = placed.tie || assumedPlace ? undefined : lessonRepos(lessonOf('repo', signals.repo), (id) => byId.has(id));
+        if (other && other.join('+') !== placed.repos.join('+')) repoWhy += ` (earlier answers said ${other.map(nameOf).join(', ')}; the code is followed)`;
         if (placed.tie) {
           const key = [...placed.tie].sort().join('|');
           const t = ties.get(key) ?? { pool: placed.tie, ids: [] };
@@ -635,16 +866,114 @@ function assemble(seed: Seed, ctx: IntakeContext, now: string, round = 0): Brief
         }
       }
     } else {
-      first = guessed;
-      repoWhy = REPO_HOW[guessed.how] ?? guessed.how;
+      // nothing in the code and nothing in the criterion places it: where the harness would guess or leave it open, a
+      // lesson (the user's own repeated answer) decides; else the only repository of the right kind (a server, a
+      // client), else the ticket's own
+      const l = guessed.how === 'default' || guessed.how === 'resource' || guessed.how === 'none' ? lessonOf('repo', signals.repo) : undefined;
+      const taught = lessonRepos(l, (id) => byId.has(id));
+      if (l && taught) {
+        repoLesson = l;
+        first = { repos: taught, how: 'learned' };
+        repoWhy = learnedFrom(l);
+      } else {
+        const byRole = guessed.repos.length ? undefined : placeByRole(kind, sc?.repos.filter((r) => byId.has(r.repoId)), c.text);
+        const inherit = !guessed.repos.length && !byRole && home && byId.has(home) && fitsHome(kind, home, sc?.repos) && !namesAnotherRepo(c.text, home, infos);
+        first = byRole ? { repos: [byRole.repo], how: 'role' } : inherit ? { repos: [home!], how: 'inherited' } : guessed;
+        repoWhy = byRole?.why ?? REPO_HOW[first.how] ?? first.how;
+      }
     }
     // a repository added during the ticket for this criterion: the criterion needs a change there too
-    const also = added.filter((a) => a.criteria.includes(c.id)).map((a) => repoIdFor(a.path)).filter((id) => !first.repos.includes(id));
+    const also = added.filter((a) => a.criteria.includes(c.id)).map((a) => idOf(a.path)).filter((id) => !first.repos.includes(id));
     const match: RepoMatch = also.length ? { repos: [...first.repos, ...also], how: first.how } : first;
     const repo: RepoInfo | undefined = match.repos.length ? byId.get(match.repos[0]) : undefined;
     const system = repo?.name ?? (ticketRepos.length === 1 ? byId.get(ticketRepos[0])?.name : undefined) ?? 'system';
     const ears = kr.needsRewrite ? earsRewrite(classifyText, system, facts, kind) : undefined;
-    const res = checkFor(c.id, classifyText, kind, facts, repo, ears, ticketText, origin);
+    // A route without a method (or named only by its last part): the code that registers it gives the method and path.
+    const def = repo ? sc?.defines?.[c.id]?.[repo.id] : undefined;
+    const ownRoute = facts.routes.find((r) => r.method) ?? facts.routes[0];
+    const learned: NonNullable<CriterionMeta['learned']> = [];
+    const use = (decision: IntakeDecision, l: IntakeLesson, what: string): string => {
+      const from = learnedFrom(l);
+      learned.push({ decision, lesson: l.id, answer: l.answer });
+      usedLessons.add(l.id);
+      learnedNotes.push(`${c.id}: ${what}: ${from}; if it is wrong here: harness correct ${c.id} ${CORRECT_FLAG[decision]} --reason "<why>"`);
+      return from;
+    };
+    if (kindLesson) use('kind', kindLesson, `kind ${kindLesson.answer}`);
+    if (repoLesson) use('repo', repoLesson, `repository ${repoLesson.answer.split('+').map((id) => nameOf(taskRepoId(copies, id))).join(', ')}`);
+    signals.named = ownRoute?.named ? routeKey(ownRoute.path) : undefined;
+    // a route the ticket names by its last part, whose whole path the code does not give: the path given for that name before
+    const pathLesson = kind === 'api' && ownRoute?.named && !corr?.set.path && !(def?.kind === 'route' && def.path && def.fullPath) && signals.named ? lessonOf('path', namedRouteSignal(signals.named)) : undefined;
+    if (pathLesson && ownRoute) {
+      facts = { ...facts, routes: [{ ...(ownRoute.method ? { method: ownRoute.method } : {}), path: pathLesson.answer }] };
+      origin.endpoint = `the ticket names the route by its last part; its path: ${use('path', pathLesson, `route ${pathLesson.answer}`)}`;
+    }
+    if (kind === 'api' && worded?.hit && ownRoute && !corr?.set.method && !corr?.set.path) {
+      const reg = registeredMethod(worded.hit, classifyText, facts);
+      // the words are not a path: the route is an assumption, and so is the method read from its registration
+      const only = worded.byMethod ? `the only registered route named so that takes ${worded.hit.method}` : 'the only registered route named so';
+      if (reg && !ownRoute.method && !origin.method) Object.assign(origin, { method: reg.method, methodFrom: `${reg.from}, for the assumed route` });
+      origin.endpoint = `assumed: named in words ("${worded.name}"); ${only} is in ${worded.hit.file}`;
+      unclear.push({ criterionId: c.id, topic: 'route', detail: `${c.id} names its endpoint in words and writes no path`, assume: `${c.id}: route ${worded.hit.path} (assumed: the criterion says "the ${worded.name} endpoint" and writes no path; ${only} is in ${worded.hit.file}); if it is another route: harness correct ${c.id} ${CORRECT_FLAG.path} --reason "<why>"` });
+      if (!worded.hit.full) unclear.push({ criterionId: c.id, topic: 'route', detail: `${c.id}: ${worded.hit.file} registers ${worded.hit.path}; find where that router is mounted and put the whole path in the run line`, command: `git -C ${JSON.stringify(repo!.path)} grep -n -e ".use(" -e ".register(" -e "Controller(" -e "prefix"` });
+    } else if (kind === 'api' && def?.kind === 'route' && ownRoute && !corr?.set.method && !corr?.set.path) {
+      const reg = registeredMethod(def, classifyText, facts);
+      if (!ownRoute.method && !origin.method && reg) {
+        origin.method = reg.method;
+        origin.methodFrom = reg.from;
+      }
+      if (ownRoute.named && def.path && def.fullPath) {
+        facts = { ...facts, routes: [{ ...(ownRoute.method ? { method: ownRoute.method } : {}), path: def.path }] };
+        origin.endpoint = `the ticket names the route; its path is the one registered in ${def.file}, with its mount`;
+      } else if (ownRoute.named && !pathLesson) {
+        origin.endpoint = `the ticket names the route by its last part; ${def.file} registers it, and the part in front comes from where that router is mounted`;
+        unclear.push({
+          criterionId: c.id,
+          topic: 'route',
+          detail: `${c.id}: the ticket names the route only by its last part (${ownRoute.path}); find where ${def.file} is mounted and put the whole path in the run line`,
+          command: `git -C ${JSON.stringify(repo!.path)} grep -n -e ".use(" -e "Controller(" -e "prefix"`,
+        });
+      }
+    } else if (kind === 'api' && ownRoute?.named && !corr?.set.path && !pathLesson) {
+      // a route named in words that no file registers under that name: the name is not a path, and nothing is invented
+      facts = { ...facts, routes: facts.routes.filter((r) => !r.named) };
+      origin.routeSearch = `${repo ? `git -C ${JSON.stringify(repo.path)} ` : ''}${routeNameSearch(ownRoute.path)}`;
+    }
+    if (kind === 'api' && !facts.routes.length && worded && !worded.hit && worded.candidates.length) {
+      origin.routeSearch = undefined;
+      const listed = worded.candidates.map((x) => `${x.method ?? 'ANY'} ${x.path} (${nameOf(x.repoId)}: ${x.file})`).join(', ');
+      if (worded.unregistered) {
+        // the one route named so is not registered with the method the wording describes: it is not taken as the route
+        unclear.push({ criterionId: c.id, topic: 'route', detail: `${c.id} names "the ${worded.name} endpoint" and its wording describes a ${worded.unregistered} request, but the code registers only ${listed} under that name; assumed: the change adds the ${worded.unregistered} route, so no path is filled in. Find or decide the route before writing the check`, command: routeNameSearch(worded.name) });
+        unclear.push({ criterionId: c.id, topic: 'route', detail: `${c.id}: no registered route takes ${worded.unregistered}`, assume: `${c.id}: no route filled in (assumed: the ${worded.unregistered} route of "the ${worded.name} endpoint" is not registered yet; only ${listed} is); when the route is known: harness correct ${c.id} ${CORRECT_FLAG.path} --reason "<why>"` });
+      } else
+        unclear.push({ criterionId: c.id, topic: 'route', detail: `${c.id} names "the ${worded.name} endpoint" and several registered routes are named so: ${worded.candidates.map((x) => `${x.method ?? 'ANY'} ${x.path} (${nameOf(x.repoId)}: ${x.file})`).join(', ')}; pick the one the criterion is about before writing the check`, command: routeNameSearch(worded.name) });
+    }
+    let res = checkFor(c.id, classifyText, kind, facts, repo, ears, ticketText, origin);
+    const checkRoute = facts.routes.find((r) => r.method) ?? facts.routes[0];
+    signals.route = checkRoute ? routeKey(checkRoute.path) : undefined;
+    let methodLesson: IntakeLesson | undefined;
+    if (kind === 'api' && signals.route) {
+      // a method the harness assumed (the ticket names none, or names several and the wording picks none): the one given for this route before
+      const assumed = res.why.find((w) => /^method [A-Z]+: assumed/.test(w));
+      const l = assumed && !corr?.set.method ? lessonOf('method', methodSignal(signals.route)) : undefined;
+      const named = l ? ticketMethods(ticketText) : [];
+      if (l && /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/.test(l.answer) && (named.length < 2 || named.includes(l.answer))) {
+        methodLesson = l;
+        origin.method = l.answer;
+        origin.methodFrom = use('method', l, `method ${l.answer}`);
+        res = checkFor(c.id, classifyText, kind, facts, repo, ears, ticketText, origin);
+      }
+      signals.method = /^method ([A-Z]+):/.exec(res.why.find((w) => /^method [A-Z]+:/.test(w)) ?? '')?.[1];
+      // a status the harness assumed for the method: the one given for this request before
+      const guessed = res.why.some((w) => /^status \d+: assumed for [A-Z]+$/.test(w));
+      const sl = guessed && signals.method && corr?.set.status === undefined ? lessonOf('status', statusSignal(signals.method, signals.route)) : undefined;
+      if (sl && /^[1-5]\d\d$/.test(sl.answer)) {
+        facts = { ...facts, statuses: [Number(sl.answer)] };
+        origin.status = use('status', sl, `status ${sl.answer}`);
+        res = checkFor(c.id, classifyText, kind, facts, repo, ears, ticketText, origin);
+      }
+    }
     let check = res.check;
     // An answered fact question settles the criterion even when the classifier is still unsure.
     if (!check && factAnswers.length) {
@@ -667,31 +996,37 @@ function assemble(seed: Seed, ctx: IntakeContext, now: string, round = 0): Brief
     } else if (corr?.set.keepsPassing && check && check.kind !== 'gate' && check.kind !== 'manual') {
       check = { ...check, redFirst: false, greenAtBase: true, greenAtBaseReason: `already true before the change (${corr.reasons.join('; ')})`, description: check.description.replace('; red at the base commit, green after the change', '; green at the base commit and must stay green after the change') };
     }
+    // the tests written for this criterion, linked by `harness gate link`: the check runs them by their own names
+    const links = seed.testLinks?.[c.id];
+    if (links?.length && check && !check.existingTest && (check.kind === 'unit' || check.liveOptional)) {
+      const runName = links.length === 1 ? links[0].name : links.map((l) => l.name).join('|');
+      const command = check.kind === 'unit' ? testCommand(repo, runName) : undefined;
+      const said = links.map((l) => `"${l.name}" in ${l.file}`).join(', ');
+      check = {
+        ...check,
+        tests: links,
+        ...(command ? { command } : {}),
+        description: `${check.description.replace(/; link it: harness gate link .*$/, '').replace(/, linked with harness gate link .*$/, '')}; linked test${links.length === 1 ? '' : 's'}: ${said}`,
+      };
+    }
     const forkAnswers = clar.filter((x) => !FACT_TOPICS.has(x.topic) && x.topic !== 'method' && x.topic !== 'repo');
     if (check && forkAnswers.length) check = { ...check, description: `${check.description} (clarified: ${forkAnswers.map((x) => x.a).join('; ')})` };
-    unclear.push(...res.unclear.filter((u) => !(u.topic === 'method' && u.question && (answeredMethod || corr?.set.method))), ...forksFor(c.id, c.text, kind, facts));
+    unclear.push(...res.unclear.filter((u) => !(u.topic === 'method' && u.question && (answeredMethod || corr?.set.method || methodLesson))), ...forksFor(c.id, c.text, kind, facts));
     if (!match.repos.length && infos.length > 1) {
-      const tok = facts.routes[0]?.path ?? facts.tables[0] ?? facts.bodyFacts[0] ?? '';
-      unclear.push({
-        criterionId: c.id,
-        topic: 'repo',
-        detail: `${c.id} names no repo; find the one that owns ${tok ? `"${tok}"` : 'this behaviour'}`,
-        command: `git grep -n -F -e ${JSON.stringify(tok || c.text.split(/\s+/).slice(0, 2).join(' '))} (in each repo: ${infos
-          .slice(0, 6)
-          .map((r) => r.name)
-          .join(', ')})`,
-      });
+      const search = ownerSearchCommand(c.text, facts, infos.map((r) => r.name));
+      unclear.push({ criterionId: c.id, topic: 'repo', detail: `${c.id} names no repo; find the one that owns ${search.what.startsWith('the ') || search.what === 'this behaviour' ? search.what : `"${search.what}"`}`, command: search.command });
     } else if (!match.repos.length && infos.length === 0) {
       unclear.push({ criterionId: c.id, topic: 'repo', detail: `${c.id}: no repo is configured or given`, command: 'harness intake --from <file> --repo <path to the repo>' });
     }
     criteria.push({ id: c.id, text: c.text, kind, ...(ears ? { ears: ears.ears } : {}), ...(check ? { check } : {}) });
     // why: the check's parts, then the repository, then the runner of a test the repository's own runner runs
     const why = [...res.why];
+    if (kindLesson) why.push(`kind ${kind}: ${learnedFrom(kindLesson)}`);
     if (repo) why.push(`repository ${repo.name}: ${repoWhy}`);
     if (repo && check && (check.kind === 'unit' || check.liveOptional) && repo.testRunner) {
       why.push(`test runner ${repo.testRunner === 'other' ? 'not recognised' : repo.testRunner}: ${repo.testRunnerWhy ?? 'the test script'}${repo.testRunnerNotLast ? ' (it is not the last command of the script, so a name filter cannot be passed through it)' : ''}`);
     }
-    const runs = check?.kind === 'unit' && match.repos.length > 1 && !check.existingTest ? match.repos.map((id) => ({ repo: nameOf(id), command: testCommand(byId.get(id), `${c.id}:`) ?? '' })).filter((r) => r.command) : [];
+    const runs = check?.kind === 'unit' && match.repos.length > 1 && !check.existingTest ? match.repos.map((id) => ({ repo: nameOf(id), command: testCommand(byId.get(id), links?.length ? links.map((l) => l.name).join('|') : '<test name>') ?? '' })).filter((r) => r.command) : [];
     meta[c.id] = {
       ...(c.label ? { label: c.label } : {}),
       source: c.source,
@@ -703,10 +1038,18 @@ function assemble(seed: Seed, ctx: IntakeContext, now: string, round = 0): Brief
       facts,
       ...(why.length ? { why } : {}),
       ...(runs.length > 1 ? { runs } : {}),
-      ...(corr ? { corrected: `${describeCorrection(corr.set, nameOf)} (${corr.reasons.join('; ')})` } : {}),
+      ...(corr ? { corrected: `${describeCorrection(corr.set, nameOf, copies)} (${corr.reasons.join('; ')})` } : {}),
+      ...(learn ? { signals: JSON.parse(JSON.stringify(signals)) as LearnSignals } : {}),
+      ...(learned.length ? { learned } : {}),
     };
     byCriterion[c.id] = match.repos;
   });
+
+  // Criteria still unplaced go where every placed criterion of the ticket is: built once more with that repository.
+  if (!home) {
+    const h = homeRepo(byCriterion);
+    if (h && criteria.some((c) => !byCriterion[c.id].length && fitsHome(c.kind, h, sc?.repos) && !namesAnotherRepo(c.text, h, infos))) return assemble({ ...seed, ...(sc ? { scout: sc } : {}), reintake: false }, { ...ctx, rescout: false }, now, round, h);
+  }
 
   // One question per group of criteria the search could not place in a single repository.
   for (const t of ties.values()) {
@@ -736,7 +1079,8 @@ function assemble(seed: Seed, ctx: IntakeContext, now: string, round = 0): Brief
       impact: 5,
       uncertainty: 3,
     });
-  } else if (seed.inferred && seed.criteria.length) {
+  } else if (seed.inferred && seed.criteria.some((c) => c.source === 'prose')) {
+    // (a list under an unlabelled heading is the ticket's list: read with a low-confidence assumption, not a question)
     unclear.push({
       topic: 'criteria',
       detail: 'the ticket has no criteria list; criteria were read from prose',
@@ -754,7 +1098,7 @@ function assemble(seed: Seed, ctx: IntakeContext, now: string, round = 0): Brief
     const blocking = [...gate.questions, ...gate.queued].filter((x) => x.blocking);
     if (blocking.length) {
       const taken: Clarification[] = blocking.map((x) => ({ n: x.n, key: x.key, ...(x.criterionId ? { criterionId: x.criterionId } : {}), topic: x.topic, q: x.text, a: unattendedOption(x), at: now, unattended: true, options: x.options, recommended: x.recommended }));
-      return assemble({ ...seed, clarifications: [...seed.clarifications, ...taken] }, ctx, now, round + 1);
+      return assemble({ ...seed, clarifications: [...seed.clarifications, ...taken] }, ctx, now, round + 1, home);
     }
   }
   // A question answered by default stays listed, so a person can overturn the assumption with `harness intake answer`.
@@ -769,7 +1113,10 @@ function assemble(seed: Seed, ctx: IntakeContext, now: string, round = 0): Brief
   for (const c of seed.criteria) if (c.parseConfidence < LOW_CONFIDENCE) assumptions.push(`${c.id}: read from the ticket's prose (low confidence)`);
   for (const cl of seed.clarifications) assumptions.push(`${cl.criterionId ? cl.criterionId + ': ' : ''}answered Q${cl.n} (${cl.topic}): ${cl.a}${cl.unattended ? ' (unattended: no one to answer)' : ''}`);
   // a corrected check is listed with its reason, so the reviewer reads in the write-up what was changed by hand and why
-  for (const c of seed.criteria) if (meta[c.id]?.corrected) assumptions.push(`${c.id}: check corrected by hand: ${meta[c.id].corrected}`);
+  for (const c of seed.criteria) if (meta[c.id]?.corrected) assumptions.push(`${c.id}: check corrected ${meta[c.id].corrected!.includes(BY_AGENT) ? 'by the agent' : 'by hand'}: ${meta[c.id].corrected}`);
+  // what was taken from earlier answers instead of asking: always said, so one `harness correct` overturns it
+  assumptions.push(...learnedNotes);
+  if (usedLessons.size) markLessonsUsed([...usedLessons], new Date(now));
 
   const open = [...gate.questions, ...gate.queued];
   for (const cr of criteria) {
@@ -788,7 +1135,7 @@ function assemble(seed: Seed, ctx: IntakeContext, now: string, round = 0): Brief
     criteria.map((c) => ({ id: c.id, kind: c.kind, repos: byCriterion[c.id] ?? [], facts: meta[c.id].facts })),
     repoNames,
   );
-  const repos = [...new Set([...plan.units.map((u) => u.repo).filter((r) => r !== UNMAPPED), ...added.map((a) => repoIdFor(a.path))])];
+  const repos = [...new Set([...plan.units.map((u) => u.repo).filter((r) => r !== UNMAPPED), ...added.map((a) => idOf(a.path))])];
   const baseShas = { ...seed.baseShas };
   for (const r of repos) {
     const info = byId.get(r);
@@ -835,9 +1182,11 @@ function assemble(seed: Seed, ctx: IntakeContext, now: string, round = 0): Brief
     ...(seed.pinnedRepo ? { pinnedRepo: seed.pinnedRepo } : {}),
     ...(seed.pinnedRepos?.length ? { pinnedRepos: seed.pinnedRepos } : {}),
     ...(seed.addedRepos?.length ? { addedRepos: seed.addedRepos } : {}),
+    ...(seed.workingCopies?.length ? { workingCopies: seed.workingCopies } : {}),
     ...(sc ? { scout: sc } : {}),
     ...(seed.jira ? { jira: seed.jira } : {}),
     ...(seed.corrections?.length ? { corrections: seed.corrections } : {}),
+    ...(seed.testLinks && Object.keys(seed.testLinks).length ? { testLinks: seed.testLinks } : {}),
   };
 }
 
@@ -858,13 +1207,82 @@ export function lintCounts(b: Pick<BriefFile, 'criteria' | 'lint' | 'questionDet
  * criterion or an empty correction. Validation of the values (a real repository, a test file that exists)
  * is the command's job (src/commands/intake.ts).
  */
-export function correctCriterion(b: BriefFile, criterionId: string, set: CorrectionSet | 'clear', reason: string, ctx: IntakeContext): BriefFile {
+export function correctCriterion(b: BriefFile, criterionId: string, set: CorrectionSet | 'clear', reason: string, ctx: IntakeContext, by?: 'agent'): BriefFile {
   if (!b.criteria.some((c) => c.id === criterionId)) throw new Error(`${criterionId} is not a criterion of ${b.id} (it has ${b.criteria.map((c) => c.id).join(', ')})`);
   const rest = b.corrections ?? [];
-  if (set === 'clear') return reassemble({ ...b, corrections: rest.filter((x) => x.criterionId !== criterionId) }, ctx);
+  // an agent on its own clears only what an agent set: a correction a person made or approved stays
+  if (set === 'clear') return reassemble({ ...b, corrections: rest.filter((x) => x.criterionId !== criterionId || (by === 'agent' && x.by !== 'agent')) }, ctx);
   if (!Object.keys(set).length) throw new Error('the correction sets nothing');
   const at = (ctx.now ?? new Date()).toISOString();
-  return reassemble({ ...b, corrections: [...rest, { criterionId, set, reason: reason.replace(/\s+/g, ' ').trim().slice(0, 300), at }] }, ctx);
+  if (ctx.learn && !by) learnFromCorrection(b, criterionId, set, ctx);
+  return reassemble({ ...b, corrections: [...rest, { criterionId, set, reason: reason.replace(/\s+/g, ' ').trim().slice(0, 300), at, ...(by ? { by } : {}) }] }, ctx);
+}
+
+/** The workspace the lessons of a brief belong to (the same one `assemble` looks them up in). */
+function scopeOf(b: Pick<BriefFile, 'pinnedRepo'>, ctx: IntakeContext): string[] {
+  if (ctx.learn?.scope) return ctx.learn.scope;
+  return lessonScope(ctx.config, (ctx.repoPinned && ctx.defaultRepoPath ? ctx.defaultRepoPath : b.pinnedRepo) ?? ctx.defaultRepoPath);
+}
+
+/**
+ * A correction is a lesson: what was set, filed under the criterion's general signals as they were before it
+ * (never its text, never the reason given). A field set to the value it already had is not counted again.
+ */
+function learnFromCorrection(b: BriefFile, criterionId: string, set: CorrectionSet, ctx: IntakeContext): void {
+  const sig = b.criteriaMeta[criterionId]?.signals ?? reassemble(b, ctx).criteriaMeta[criterionId]?.signals;
+  if (!sig) return;
+  const had = correctionFor(b.corrections, criterionId)?.set ?? {};
+  const events: DecisionEvent[] = [];
+  if (set.repo && sig.repo && (!had.repo || repoIdFor(had.repo) !== repoIdFor(set.repo))) events.push({ decision: 'repo', signal: sig.repo, answer: mainRepoId(b.workingCopies, repoIdFor(set.repo)) });
+  if (set.kind && sig.kind && had.kind !== set.kind) events.push({ decision: 'kind', signal: sig.kind, answer: set.kind });
+  const key = (set.path ? routeKey(set.path) : undefined) ?? sig.route;
+  const method = set.method ?? sig.method;
+  if (set.method && key && had.method !== set.method) events.push({ decision: 'method', signal: methodSignal(key), answer: set.method });
+  if (set.status !== undefined && key && method && had.status !== set.status) events.push({ decision: 'status', signal: statusSignal(method, key), answer: String(set.status) });
+  // the whole path of a route the ticket named by its last part
+  if (set.path && sig.named && routeKey(set.path) && had.path !== set.path) events.push({ decision: 'path', signal: namedRouteSignal(sig.named), answer: set.path.split(/[?#]/)[0] });
+  recordDecisions(scopeOf(b, ctx), events, 'correction', ctx.now);
+}
+
+/** An answer to "which repository" or "which method" is a lesson, filed under the general signals of the criteria it settled. */
+function learnFromAnswer(after: BriefFile, q: Question, ctx: IntakeContext): void {
+  const events: DecisionEvent[] = [];
+  for (const m of Object.values(after.criteriaMeta)) {
+    const sig = m.signals;
+    if (!sig) continue;
+    if (q.topic === 'repo' && sig.repoAnswer === q.n && sig.repo && m.repos.length) events.push({ decision: 'repo', signal: sig.repo, answer: m.repos.map((id) => mainRepoId(after.workingCopies, id)).sort().join('+') });
+    if (q.topic === 'method' && sig.methodAnswer === q.n && sig.route && sig.method) events.push({ decision: 'method', signal: methodSignal(sig.route), answer: sig.method });
+  }
+  recordDecisions(scopeOf(after, ctx), events, 'answer', ctx.now);
+}
+
+/**
+ * Link a test written for a criterion (`harness gate link`), or clear the criterion's links, and rebuild the brief.
+ * Validation of the file and the name is the command's job (src/commands/gate.ts).
+ */
+export function linkTest(b: BriefFile, criterionId: string, link: { file: string; name: string } | 'clear', _ctx?: IntakeContext): BriefFile {
+  void _ctx;
+  if (!b.criteria.some((c) => c.id === criterionId)) throw new Error(`${criterionId} is not a criterion of ${b.id} (it has ${b.criteria.map((c) => c.id).join(', ')})`);
+  const all = { ...(b.testLinks ?? {}) };
+  if (link === 'clear') delete all[criterionId];
+  else {
+    const mine = (all[criterionId] ?? []).filter((l) => !(l.file === link.file && l.name === link.name));
+    all[criterionId] = [...mine, link];
+  }
+  // The brief is not rebuilt (that could move a criterion while the work is under way): the link is recorded and put
+  // on the criterion's check as it stands. Every later rebuild applies the recorded links again (assemble).
+  const links = all[criterionId] ?? [];
+  const criteria = b.criteria.map((c) => {
+    if (c.id !== criterionId || !c.check || c.check.existingTest || !(c.check.kind === 'unit' || c.check.liveOptional)) return c;
+    const { tests: _old, ...rest } = c.check;
+    void _old;
+    const base = rest.description.replace(/; link it: harness gate link .*$/, '').replace(/, linked with harness gate link .*$/, '').replace(/; linked tests?: .*$/, '');
+    if (!links.length) return { ...c, check: { ...rest, description: base } };
+    const runName = links.length === 1 ? links[0].name : links.map((l) => l.name).join('|');
+    const command = rest.command && rest.kind === 'unit' ? rest.command.replace(/(--grep|-t|--test-name-pattern|-g|--match) ("[^"]*")\s*$/, (_m, flag: string) => `${flag} ${JSON.stringify(flag === '--match' ? `${runName}*` : runName)}`) : rest.command;
+    return { ...c, check: { ...rest, tests: links, ...(command ? { command } : {}), description: `${base}; linked test${links.length === 1 ? '' : 's'}: ${links.map((l) => `"${l.name}" in ${l.file}`).join(', ')}` } };
+  });
+  return { ...b, criteria, testLinks: all, updatedAt: new Date().toISOString() };
 }
 
 /** Re-run classification and the gates over a stored brief (after an answer, or with a new config). */
@@ -918,7 +1336,10 @@ export function answerQuestion(b: BriefFile, n: number, answer: string, ctx: Int
       dropped = true;
     }
   }
-  return { brief: reassemble(next, ctx), question: q, recorded, dropped };
+  const brief = reassemble(next, ctx);
+  // only an answer a person gave teaches (`answersTeach` is false when an agent ran the command)
+  if (ctx.learn && ctx.learn.answersTeach !== false && (q.topic === 'repo' || q.topic === 'method')) learnFromAnswer(brief, q, ctx);
+  return { brief, question: q, recorded, dropped };
 }
 
 /**

@@ -488,6 +488,22 @@ agent's settings), and the gate names it when a tool the repository declares
 is not installed. The gate itself never installs anything. Only the machine
 setting counts: a repository's own `.harness/config.json` cannot set it.
 
+### Several agents on the same repositories
+
+Nothing to set up. When a ticket's repository folder is busy (another open
+task works there, tracked files are modified or staged, or it is on another open
+task's branch), `harness intake` gives the new task its own working copy
+under `~/.harness-worktrees`, on its own branch from the up-to-date default
+branch, copies your git-ignored `.env` files into it (names set by
+`worktrees.copyFiles`), installs the dependencies there with the command above, and tells
+the agent to work there. Your own folder is never switched or changed.
+`harness worktree list` shows the copies; finished ones (task closed, clean,
+pushed or merged, no git-ignored file of their own such as notes or an
+edited `.env`) are removed by themselves at the next intake, or with
+`harness worktree clean`. The copy of a task that is still open is removed
+only by you: `harness worktree remove <task>` in a terminal. To turn it off: `harness config set worktrees.mode
+never` (the agent then only gets a warning that the folder is busy).
+
 ### Re-run the setup later
 
 Ask the agent to set the harness up again (the `setup` skill): it repeats

@@ -15,7 +15,7 @@ import { main as investigate } from '../../../src/commands/investigate';
 import { setHttpGet, setHttpPost, type HttpGet, type HttpPost } from '../../../src/lib/http';
 import { githubHostOf, githubPost } from '../../../src/github/api';
 import { patchRanges, readPrFiles, safeRepoPath } from '../../../src/github/files';
-import { AI_LINE, MAX_DRAFT_BYTES, QUICK_LINE, parseDraft, reviewPayload, type ReviewDraft } from '../../../src/github/review';
+import { MAX_DRAFT_BYTES, QUICK_LINE, parseDraft, reviewPayload, type ReviewDraft } from '../../../src/github/review';
 import { saveGithubCredentials } from '../../../src/github/token';
 import { loadInvestigation, reportPath, reviewDraftPath, reviewId, saveInvestigation } from '../../../src/investigate/store';
 import { defaultConfig, saveConfig } from '../../../src/lib/config';
@@ -117,7 +117,8 @@ test('--dry-run prints exactly what would be posted, for every verdict, and post
   const out = r.stdout;
   assert.ok(out.startsWith(`Dry run: this is exactly what would be posted as ONE review on acme/app#7 on ${HOST}. Nothing was posted.\n\nPOST ${REVIEWS_URL}\n  commit_id: ${fx.headSha}\n  event:     COMMENT   (--verdict comment; the report proposed: request-changes)\n`));
   assert.ok(out.includes('    | The count works. Two things need a change before this can merge: the empty list, and the threshold.\n'));
-  assert.ok(out.includes(`    | ${AI_LINE}\n  comments on changed lines: 2\n    1. src/api/stock.ts:2 (side RIGHT)\n       | **Correctness** (traced through the code): An empty list now throws instead of returning an empty array.\n    2. src/api/stock.ts:7 (side RIGHT)\n`));
+  assert.doesNotMatch(out, /AI assistant/);
+  assert.ok(out.includes(`\n  comments on changed lines: 2\n    1. src/api/stock.ts:2 (side RIGHT)\n       | **Correctness** (traced through the code): An empty list now throws instead of returning an empty array.\n    2. src/api/stock.ts:7 (side RIGHT)\n`));
   assert.ok(out.includes('  pre-existing findings: 1 (in the body above, not posted on a line)\n'));
   assert.match(out, /To send it \(the user approves the prompt\): the same command without --dry-run\.\n$/);
   assert.ok(!out.includes(GH_TOKEN));
@@ -319,8 +320,7 @@ test('the send posts ONE review to the configured host: the commit, the event, t
       { path: 'src/api/stock.ts', line: 7, side: 'RIGHT', body: '**Acceptance criteria** (ran it): The threshold of the second criterion is still ignored (`$ npm test -- -t threshold`). Lines 6 to 7.' },
     ]);
     assert.ok(p.body.body.startsWith('The count works. Two things need a change before this can merge: the empty list, and the threshold.\n\n**Pre-existing (on lines this pull request does not change)**\n- `src/util.ts:2` **Team standards**'));
-    assert.ok(p.body.body.endsWith(`\n\n${AI_LINE}`), 'the body ends with the line that says how the review was made');
-    assert.equal(AI_LINE, '_This review was drafted with an AI assistant and checked by the sender before posting._');
+    assert.doesNotMatch(p.body.body, /AI assistant|drafted with/i, 'nothing is added to the sender\'s text');
     // the one read before the POST: the pull request itself, on the same host
     assert.deepEqual(seen.map((s) => s.url), [`${API}/pulls/7`]);
     assert.equal(r.stdout, `Posted one review on acme/app#7 on ${HOST}: comments only, no verdict, 2 comments on changed lines.\n  ${PR_URL}\nA review never authorizes merging: merging, replying and resolving threads stay with the user.\n`);
@@ -352,7 +352,7 @@ test('a verdict is the sender\'s: approve and request-changes post that event (t
   assert.equal(reviewPayload(base, 'request-changes').event, 'REQUEST_CHANGES');
   assert.equal(reviewPayload(base, 'comment').comments.length, 2, 'a pre-existing finding is never posted on a line');
   const quick = reviewPayload({ ...base, quick: true }, 'comment');
-  assert.ok(quick.body.endsWith(`\n\n${QUICK_LINE}\n${AI_LINE}`));
+  assert.ok(quick.body.endsWith(`\n\n${QUICK_LINE}`));
   // through the command: a finished review of the same commit, sent with a verdict
   const inv = loadInvestigation(id)!;
   saveInvestigation({ ...inv, review: { ...inv.review!, sent: undefined } });

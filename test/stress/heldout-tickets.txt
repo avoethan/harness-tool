@@ -1,0 +1,152 @@
+Held-out tickets for the intake stress run (see heldout.ts). Every name is made up.
+A ticket starts at a line "=== <id> ===" and runs to the next such line.
+
+=== H01 ===
+Title: Waitlist for full classes
+
+Description:
+When a class is full, members want to queue for a place.
+
+Success criteria:
+1. POST /api/classes/:id/waitlist puts the member on the waitlist and answers 201
+2. Joining twice answers 409
+3. The class screen shows "On the waitlist" instead of the Book button
+
+=== H02 ===
+# Who booked my class
+
+As a trainer I want to see who booked my class so that I can plan the equipment.
+
+### Acceptance criteria
+* /api/classes/:id/attendees returns the members who booked, sorted by name
+* Members who cancelled are not returned
+* Only the trainer of the class may call it; others get 403
+
+=== H03 ===
+Title: Late checkout
+
+Acceptance Criteria
+
+Scenario: guest asks in time
+Given a stay that ends tomorrow
+When the desk sends PATCH /api/stays/{stay_id} with `lateCheckout` true
+Then the response is 200
+And the stay has the new checkout time
+
+Scenario: room already booked
+Given the room is booked by another guest from noon
+When the desk sends PATCH /api/stays/{stay_id} with `lateCheckout` true
+Then the response is 409
+
+=== H04 ===
+Title: Rooms under repair
+
+Description:
+Rooms under repair keep showing up at the front desk. The rooms endpoint must not return rooms that are under repair. The room grid of the desk app must show the number of free rooms above the grid.
+
+=== H05 ===
+Title: Paying a ticket twice charges twice
+
+Steps to reproduce:
+1. Take a ticket at the barrier
+2. Pay it at the kiosk
+3. Press Pay again before the screen changes
+
+Expected result: the second POST /api/tickets/:id/pay answers 409 and nothing is charged
+
+Actual result: both payments go through
+
+=== H06 ===
+## Free first quarter of an hour
+
+## Definition of done
+- [ ] The `tickets` table has a new column `paid_at`, null until the ticket is paid
+- [ ] `feeFor` returns 0 for a stay under 15 minutes
+- [ ] GET /api/bays responds in under 200 ms at p95
+- [ ] No change to the barrier firmware
+
+=== H07 ===
+Title: Freeze a membership
+
+Description:
+Members can pause their membership for up to three months.
+
+| Method | Path | What |
+|--------|------|------|
+| POST | /api/members/:id/freeze | freeze from a date |
+| GET | /api/members/:id | the member |
+
+Acceptance criteria:
+- Freezing a membership that is already frozen is rejected
+- The member has a `frozenUntil` field
+- A frozen member cannot book a class
+
+=== H08 ===
+Title: Empty state for the bookings view
+
+Acceptance Criteria:
+- The /bookings page shows "No bookings yet" when the guest has none
+- Clicking "Find a room" opens /rooms
+- The illustration is hidden on screens narrower than 400 px
+
+=== H09 ===
+h2. Grades export
+
+Teachers want the grades of their class as a file.
+
+h3. Acceptance Criteria
+# GET /api/grades/export returns a CSV with one row per pupil
+# The file has the columns {{pupil}}, {{subject}} and {{grade}}
+# A teacher of another class gets 403
+
+=== H10 ===
+Title: Limit bookings per day
+
+Acceptance:
+1. The booking flow should be intuitive
+2. A member can book at most 3 classes per day
+3. Booking a fourth class on the same day answers 422 from POST /api/bookings
+
+=== H11 ===
+Title: Daily price cap
+
+Done when:
+- `dailyCap` in the rates library returns 18.00 for a weekday
+- The kiosk shows the capped price with the note "Daily maximum reached"
+- POST /api/tickets/:id/pay charges the capped amount
+
+=== H12 ===
+Title: Floor of a room
+
+Requirements
+- https://desk.hotel.example.test/api/rooms/{room_id} returns the room with its `floor`
+- An unknown room answers 404
+
+We will add photos later, do not build that now.
+
+=== H13 ===
+Title: Retire the legacy pass
+
+What done looks like:
+* Delete the old `legacyPass` helper from the server
+* GET /api/passes/legacy answers 410
+* The members screen no longer shows the "Legacy pass" row
+
+=== H14 ===
+Title: Ticket details for the kiosk
+
+Acceptance criteria
+1. GET /api/tickets/:id returns
+   - `plate`
+   - `enteredAt`
+   - `fee`
+2. Without a token the request is refused with 401
+3. The fee is rounded up to the next 10 cents
+
+=== H15 ===
+Title: Nightly reminder for unpaid stays
+
+Acceptance Criteria:
+- The nightly job sends one email per unpaid stay older than 7 days
+- A stay that was reminded in the last 3 days is skipped
+- The job writes the number of emails to the log

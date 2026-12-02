@@ -28,11 +28,14 @@
  * are listed), nothing found, or Jira refused; 2 usage (including `--jira` with `--from`, a bad
  * key, jira not set up, a missing token).
  */
+import { isPerson } from '../lib/person';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { CommandMeta } from '../cli';
+import { learnSettings, lessonScope } from '../learn/answers';
 import { DEFAULT_BOOLEANS, flagBool, flagStr, flagValues, parseArgv } from '../lib/argv';
 import { loadConfig, repoIdFor, resolveConfig } from '../lib/config';
+import { isInteractive } from '../lib/prompt';
 import { harnessHome, inboxHome } from '../lib/paths';
 import { isSecretPath, SECRET_EXTRA_RE } from '../lib/redact';
 import { fetchJiraTicket, fetchNextJiraKey } from '../intake/jira';
@@ -50,11 +53,14 @@ import type { HarnessConfig, RepoRef } from '../types';
 import { formatQuestionsBlock } from '../intake/ambiguity';
 import { UNMAPPED } from '../intake/units';
 import { briefSnapshots, recordBriefSnapshots, snapshotLines } from '../intake/localchanges';
+import { autoClean, installLine, localFilesLine, placeTask, repositoryFolderOf, withStandingCopies, workingCopyLine } from '../intake/workcopy';
 import {
   answerQuestion,
   briefPath,
   buildBrief,
   getCurrentTask,
+  inWorkingCopies,
+  taskRepoPath,
   kindCounts,
   lintCounts,
   listBriefs,
@@ -122,13 +128,38 @@ function repoRootFrom(flag: string | undefined): string | undefined {
   return nearestRepoRoot(process.cwd()) ?? undefined;
 }
 
+/** Whether this run was typed by a person (src/lib/person.ts). An answer teaches intake only then. */
+export function typedByPerson(): boolean {
+  return isPerson();
+}
+
 export function ctxFor(repoFlag: string | undefined, unattended = false, moreRepos: string[] = []) {
-  const defaultRepoPath = repoRootFrom(repoFlag);
+  // a task's working copy stands for its repository: which folder the task works in is decided from the brief (taskRepoPath)
+  const from = repoRootFrom(repoFlag);
+  const defaultRepoPath = from ? repositoryFolderOf(from) : undefined;
   const resolved = resolveConfig(defaultRepoPath ?? process.cwd());
-  const extra = moreRepos.map((r) => path.resolve(r));
+  const extra = moreRepos.map((r) => repositoryFolderOf(r));
   const config = withLiveRepos(resolved.config, process.cwd());
   const hands = unattended || config.intake?.unattended === true;
-  return { config, defaultRepoPath, ...(repoFlag ? { repoPinned: true } : {}), ...(extra.length ? { extraRepoPaths: extra } : {}), ...(hands ? { unattended: true } : {}) };
+  // answers and corrections are remembered and used in place of the same question later, unless intake.learn is off
+  // Whether intake learns, after how many answers, and which workspace a lesson belongs to are the user's own
+  // settings: read from the machine config only, never from a repository's .harness/config.json (which an agent can write).
+  const machine = loadConfig();
+  const settings = learnSettings(machine);
+  const learn = settings ? { ...settings, scope: lessonScope({ repos: machine?.repos ?? [] }, defaultRepoPath), answersTeach: typedByPerson() } : undefined;
+  return { config, defaultRepoPath, ...(repoFlag ? { repoPinned: true } : {}), ...(extra.length ? { extraRepoPaths: extra } : {}), ...(hands ? { unattended: true } : {}), ...(learn ? { learn } : {}) };
+}
+
+/**
+ * The context an answer is read in: the brief's own first repository as the place intake ran in, unless `--repo`
+ * names one. Only `--repo` pins: a brief's repository taken as a pin would put every criterion there and undo the
+ * very answer that says which repository a criterion belongs to.
+ */
+function answerCtx(b: BriefFile, repoFlag: string | undefined, unattended = false): ReturnType<typeof ctxFor> {
+  if (repoFlag) return ctxFor(repoFlag, unattended);
+  const { repoPinned: _pinned, ...rest } = ctxFor(b.repos[0] ? b.repoMap.repos[b.repos[0]]?.path : undefined, unattended) as ReturnType<typeof ctxFor> & { repoPinned?: boolean };
+  void _pinned;
+  return rest;
 }
 
 /**
@@ -144,7 +175,7 @@ export function withLiveRepos(config: HarnessConfig, cwd: string): HarnessConfig
   const ws = config.workspaceRoot && path.isAbsolute(config.workspaceRoot) ? path.resolve(config.workspaceRoot) : null;
   if (ws) roots.add(ws);
   const here = path.resolve(cwd);
-  if (!ws || !(here === ws || here.startsWith(ws + path.sep))) roots.add(nearestRepoRoot(here) ?? here);
+  if (!ws || !(here === ws || here.startsWith(ws + path.sep))) roots.add(repositoryFolderOf(nearestRepoRoot(here) ?? here));
   const found: RepoRef[] = [];
   for (const root of roots) {
     let paths: string[] = [];
@@ -155,7 +186,8 @@ export function withLiveRepos(config: HarnessConfig, cwd: string): HarnessConfig
     }
     for (const p of paths) {
       const abs = path.resolve(p);
-      if (known.has(abs)) continue;
+      // a task's working copy is not another repository (worktrees.dir may lie inside the workspace)
+      if (known.has(abs) || repositoryFolderOf(abs) !== abs) continue;
       known.add(abs);
       found.push({ id: repoIdFor(abs), path: abs, name: path.basename(abs), isGit: fs.existsSync(path.join(abs, '.git')) });
     }
@@ -167,13 +199,31 @@ function repoName(b: BriefFile, id: string): string {
   return id === UNMAPPED ? 'unmapped repo' : (b.repoMap.repos[id]?.name ?? id);
 }
 
+/**
+ * Where the task works when it is not the repository folder: one line per working copy, then what the agent
+ * must know about them (run everything there; an install that failed, with the exact command).
+ */
+export function workingCopyLines(b: BriefFile): string[] {
+  const copies = (b.workingCopies ?? []).filter((c) => !c.removedAt && b.repos.some((r) => b.repoMap.repos[r]?.path === c.path));
+  if (!copies.length) return [];
+  const out = copies.map(workingCopyLine);
+  out.push(`Do all the work of ${b.id} there, on the branch ${copies[0].branch} (already checked out): edit, test and run every harness command from that folder, never from the repository's own folder.`);
+  for (const c of copies) {
+    for (const line of [localFilesLine(c), installLine(c)]) if (line) out.push(line);
+  }
+  return out;
+}
+
 /** Plain-language rendering of a brief. */
-export function renderBrief(b: BriefFile, local: string[] = snapshotLines(briefSnapshots(b))): string {
+export function renderBrief(b: BriefFile, local: string[] = snapshotLines(briefSnapshots(b)), notes: string[] = []): string {
   const out: string[] = [];
   out.push(`Brief ${b.id}: ${b.title}`);
   out.push(`Saved: ${briefPath(b.id)}`);
   if (b.repos.length) out.push(`Repos: ${b.repos.map((r) => repoName(b, r)).join(', ')} (current task set to ${b.id})`);
   else out.push('Repos: none mapped yet (see "To find out by running")');
+  out.push(...workingCopyLines(b));
+  // warnings of this run (a busy folder with worktrees.mode never, a copy that could not be made); an install line is already above
+  out.push(...notes.filter((n) => !out.includes(n)));
   out.push(...local);
   // The Epic block: computed now from the local Jira cache (never stored on the brief).
   out.push(...epicContextLines(epicContextFor(b.jiraKey, b.jira)));
@@ -235,7 +285,7 @@ export function renderBrief(b: BriefFile, local: string[] = snapshotLines(briefS
     for (const p of b.lint) out.push(`  - ${p}`);
   }
   out.push('');
-  if (b.criteria.some((c) => c.check)) out.push(`A check that is wrong for its criterion (repository, method, route, status, kind, or an existing test already proves it): harness correct <AC> ... --reason "<why>" (the user approves it; \`harness help correct\` lists the options).`);
+  if (b.criteria.some((c) => c.check)) out.push(`A check that is wrong for its criterion (repository, method, route, status, kind, or an existing test already proves it): harness correct <AC> ... --reason "<what in the code or the ticket shows it>" (run it yourself when the code or the ticket shows the brief is wrong: no approval is needed for the repository, method, route, status or kind, and the brief marks the correction as yours; only --existing-test and --keeps-passing wait for the user. \`harness help correct\` lists the options).`);
   out.push('Next: harness phase tests (write the failing checks, prove them red), then harness phase implement, then harness verify, harness gate, harness writeup.');
   return out.join('\n') + '\n';
 }
@@ -340,9 +390,17 @@ export async function main(argv: string[]): Promise<number> {
       process.stdout.write(`Plan lint ok for ${b.id}: every criterion has a red-first or green-at-base check, or an open question.\n`);
       return 0;
     }
-    const epicContext = json ? epicContextFor(b.jiraKey, b.jira) : null;
-    process.stdout.write(json ? JSON.stringify(epicContext ? { ...b, epicContext } : b, null, 2) + '\n' : renderBrief(b));
-    return b.lint.length ? 1 : 0;
+    // a working copy deleted outside the harness: the task is placed again, never shown on a folder that is not there
+    const stood = withStandingCopies(b, answerCtx(b, repoFlag));
+    const shown = stood.brief;
+    if (shown !== b) {
+      saveBrief(shown);
+      setCurrent(shown);
+    }
+    if (json && stood.notes.length) process.stderr.write(stood.notes.join('\n') + '\n');
+    const epicContext = json ? epicContextFor(shown.jiraKey, shown.jira) : null;
+    process.stdout.write(json ? JSON.stringify(epicContext ? { ...shown, epicContext } : shown, null, 2) + '\n' : renderBrief(shown, undefined, stood.notes));
+    return shown.lint.length ? 1 : 0;
   }
 
   if (sub === 'answer') {
@@ -360,16 +418,20 @@ export async function main(argv: string[]): Promise<number> {
         return 1;
       }
       const before = new Set(cur.clarifications.filter((c) => c.unattended).map((c) => c.key));
-      const next = reassemble(cur, ctxFor(repoFlag ?? (cur.repos[0] ? cur.repoMap.repos[cur.repos[0]]?.path : undefined), true));
+      // an answer can move a criterion to another repository: the same placement as at intake, so a busy folder is not shared
+      const allCtx = answerCtx(cur, repoFlag, true);
+      const allPlaced = placeTask(reassemble(cur, allCtx), allCtx);
+      const next = allPlaced.brief;
       const taken = next.clarifications.filter((c) => c.unattended && !before.has(c.key));
       saveBrief(next);
       setCurrent(next);
       logBrief('intake.answer', next, { answered: taken.length, recommended: taken.length });
       logLint(next);
+      if (json && allPlaced.notes.length) process.stderr.write(allPlaced.notes.join('\n') + '\n');
       if (json) process.stdout.write(JSON.stringify(next, null, 2) + '\n');
       else {
         process.stdout.write(taken.length ? `Took the recommended option for ${taken.map((c) => 'Q' + c.n).join(', ')} (recorded as assumptions: unattended). Overturn one with: harness intake answer ${id} --q <n> --answer "<text>"\n\n` : `No blocking question is open on ${id}; nothing to take.\n\n`);
-        process.stdout.write(renderBrief(next));
+        process.stdout.write(renderBrief(next, undefined, allPlaced.notes));
       }
       return next.lint.length ? 1 : 0;
     }
@@ -387,7 +449,7 @@ export async function main(argv: string[]): Promise<number> {
       process.stderr.write('--q takes the question number, e.g. --q 2\n');
       return 2;
     }
-    const ctx = ctxFor(repoFlag ?? (b.repos[0] ? b.repoMap.repos[b.repos[0]]?.path : undefined));
+    const ctx = answerCtx(b, repoFlag);
     let res;
     try {
       res = answerQuestion(b, n, answer, ctx);
@@ -395,16 +457,26 @@ export async function main(argv: string[]): Promise<number> {
       process.stderr.write(`${(e as Error).message}\n`);
       return 1;
     }
+    // the answer may have moved a criterion to another repository: placed as at intake (a busy folder is not shared)
+    const ansPlaced = placeTask(res.brief, ctx);
+    res = { ...res, brief: ansPlaced.brief };
     saveBrief(res.brief);
     setCurrent(res.brief);
     // an unattended assumption overturned by another answer than the one taken is a correction (D10); never the text
     const overturned = overturnedAssumption(res.brief.id, res.question, res.recorded);
     logBrief('intake.answer', res.brief, { answered: 1, dropped: res.dropped ? 1 : 0, ...(overturned ? { overturned: 1 } : {}) });
     logLint(res.brief);
+    if (json && ansPlaced.notes.length) process.stderr.write(ansPlaced.notes.join('\n') + '\n');
     if (json) process.stdout.write(JSON.stringify(res.brief, null, 2) + '\n');
     else {
-      process.stdout.write(`Recorded Q${res.question.n}: ${res.recorded}${res.dropped ? ` (${res.question.criterionId} dropped)` : ''}\n\n`);
-      process.stdout.write(renderBrief(res.brief));
+      process.stdout.write(`Recorded Q${res.question.n}: ${res.recorded}${res.dropped ? ` (${res.question.criterionId} dropped)` : ''}\n`);
+      // an answer run by an agent settles this ticket and is not remembered for the next one
+      if (ctx.learn && ctx.learn.answersTeach === false && (res.question.topic === 'repo' || res.question.topic === 'method')) {
+        const flag = res.question.topic === 'repo' ? '--repo <repository name>' : '--method <METHOD>';
+        process.stdout.write(`Not remembered as a lesson: this command was not typed by a person in a terminal. To teach intake this answer, the user runs in their own terminal: harness correct ${res.question.criterionId ?? '<AC>'} --task ${res.brief.id} ${flag} --reason "<why>"\n`);
+      }
+      process.stdout.write('\n');
+      process.stdout.write(renderBrief(res.brief, undefined, ansPlaced.notes));
     }
     return res.brief.lint.length ? 1 : 0;
   }
@@ -507,14 +579,20 @@ export async function main(argv: string[]): Promise<number> {
   // A chore or a question is not a ticket: say so and save nothing (a ticket read from Jira is never refused).
   const notTicket = jiraKey || flagBool(p, 'as-ticket') ? undefined : notATicket(text);
   if (notTicket) return refuseNotATicket(notTicket);
-  const b = buildBrief(text, { ...ctx, ...(jiraKey ? { jiraKey } : {}), ...(jiraMeta ? { jira: jiraMeta } : {}) });
+  // Working copies of tasks that are finished go first (only clean ones with nothing unpushed; src/intake/workcopy.ts).
+  autoClean();
+  const bctx = { ...ctx, ...(jiraKey ? { jiraKey } : {}), ...(jiraMeta ? { jira: jiraMeta } : {}) };
+  // A repository folder that is busy (another open task, uncommitted changes) is not shared: the task gets its own working copy.
+  const placed = placeTask(buildBrief(text, bctx), bctx);
+  const b = placed.brief;
   saveBrief(b);
   setCurrent(b);
   // Local changes already in the repositories (the user's notes) are not the ticket's (src/intake/localchanges.ts).
   recordBriefSnapshots(b, 'intake');
   logBrief('intake.brief', b, { lowConfidence: Object.values(b.criteriaMeta).filter((m) => m.parseConfidence < 0.7).length, hiddenRemoved: b.hiddenRemoved });
   logLint(b);
-  process.stdout.write(json ? JSON.stringify(b, null, 2) + '\n' : renderBrief(b));
+  if (json && placed.notes.length) process.stderr.write(placed.notes.join('\n') + '\n');
+  process.stdout.write(json ? JSON.stringify(b, null, 2) + '\n' : renderBrief(b, undefined, placed.notes));
   return b.lint.length ? 1 : 0;
 }
 
@@ -535,7 +613,8 @@ function addRepo(target: string | undefined, taskFlag: string | undefined, reaso
     process.stderr.write('add-repo needs --reason "<why the ticket needs this repository>"; the write-up shows it to the reviewer.\n');
     return 2;
   }
-  const root = nearestRepoRoot(path.resolve(target));
+  const found = nearestRepoRoot(path.resolve(target));
+  const root = found ? repositoryFolderOf(found) : null;
   if (!root) {
     process.stderr.write(`${target} is not inside a git repository.\n`);
     return 2;
@@ -556,7 +635,10 @@ function addRepo(target: string | undefined, taskFlag: string | undefined, reaso
   const existing = prev.find((a) => repoIdFor(a.path) === id);
   const entry = { path: root, criteria: [...new Set([...(existing?.criteria ?? []), ...criteria])], reason: reason.trim(), at: new Date().toISOString() };
   const withAdded: BriefFile = { ...b, addedRepos: [...prev.filter((a) => a !== existing), entry] };
-  const next = reassemble(withAdded, ctxFor(undefined));
+  const actx = ctxFor(undefined);
+  // the added repository's folder may be busy too: the task then gets its own working copy of it
+  const placed = placeTask(reassemble(withAdded, actx), actx);
+  const next = placed.brief;
   saveBrief(next);
   setCurrent(next);
   recordBriefSnapshots(next, 'intake');
@@ -565,9 +647,9 @@ function addRepo(target: string | undefined, taskFlag: string | undefined, reaso
     process.stdout.write(JSON.stringify({ id: next.id, repos: next.repos, addedRepos: next.addedRepos, units: next.units }, null, 2) + '\n');
     return 0;
   }
-  const name = next.repoMap.repos[id]?.name ?? path.basename(root);
+  const name = next.repoMap.repos[repoIdFor(taskRepoPath(next.workingCopies, root))]?.name ?? path.basename(root);
   process.stdout.write(`Added ${name} to ${next.id}${entry.criteria.length ? ` for ${entry.criteria.join(', ')}` : ' as a supporting change (its gate runs the base steps; no criterion of its own)'}. Its base is its HEAD now; your local changes there are recorded as not the ticket's.\n`);
-  process.stdout.write(renderBrief(next));
+  process.stdout.write(renderBrief(next, undefined, placed.notes));
   return 0;
 }
 
@@ -585,7 +667,7 @@ function scoutCmd(id: string | undefined, repoFlag: string | undefined, apply: b
     return 1;
   }
   const ctx = ctxFor(undefined);
-  const infos = repoInfos(ctx.config, [...Object.values(b.repoMap.repos).map((r) => r.path), ...(b.addedRepos ?? []).map((a) => a.path)]);
+  const infos = inWorkingCopies(repoInfos(ctx.config, [...Object.values(b.repoMap.repos).map((r) => r.path), ...(b.addedRepos ?? []).map((a) => a.path)]), b.workingCopies);
   const terms: Record<string, ReturnType<typeof scoutTerms>> = {};
   for (const c of b.criteria) terms[c.id] = scoutTerms(b.criteriaMeta[c.id]?.facts ?? extractFacts(c.text), c.text);
   const sc = scout(terms, infos, { budgetMs: 15000 });
@@ -618,14 +700,15 @@ function scoutCmd(id: string | undefined, repoFlag: string | undefined, apply: b
     const reason = `found in the code: ${[...cs].map((cid) => evidenceLine(info.name, sc.evidence[cid]?.[rid] ?? [])).join(' | ')}`.slice(0, 400);
     next = { ...next, addedRepos: [...(next.addedRepos ?? []).filter((a) => repoIdFor(a.path) !== rid), { path: info.path, criteria: [...cs], reason, at }] };
   }
-  next = reassemble(next, ctx);
+  const placed = placeTask(reassemble(next, ctx), ctx);
+  next = placed.brief;
   saveBrief(next);
   setCurrent(next);
   recordBriefSnapshots(next, 'intake');
   instrument({ event: 'intake.scout', task: next.id, ids: { brief: next.id }, counts: { repos: next.repos.length, added: missing.size, withEvidence: Object.values(sc.byCriterion).filter((r) => r.length).length } });
   if (!json) {
     process.stdout.write(missing.size ? `Added ${[...missing.keys()].map(nameOf).join(', ')}; criteria re-placed on the new search.\n` : 'Criteria re-placed on the new search.\n');
-    process.stdout.write(renderBrief(next));
+    process.stdout.write(renderBrief(next, undefined, placed.notes));
   }
   return 0;
 }

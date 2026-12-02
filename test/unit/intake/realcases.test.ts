@@ -212,7 +212,7 @@ test('the laptop case: a criterion about an endpoint goes to the server that def
   assert.equal(info.testRunner, 'mocha');
   assert.match(info.testRunnerWhy!, /the test script "nyc mocha"/);
   const unit = correctCriterion(b, 'AC1', { kind: 'unit' }, 'the team tests endpoints with supertest in mocha', { config: cfg(client, server) });
-  assert.equal(unit.criteria[0].check!.command, 'npm test -- --grep "AC1:"');
+  assert.equal(unit.criteria[0].check!.command, 'npm test -- --grep "<test name>"');
   assert.match(unit.criteria[0].check!.description, /in api-server/);
 });
 
@@ -225,7 +225,7 @@ test('a router file that holds only the end of the path (mounted elsewhere) is s
   });
   const b = buildBrief('Title: Order summary\nAcceptance Criteria:\n1. GET /api/orders/summary returns the totals.\n', { config: cfg(client, server) });
   assert.deepEqual(b.repoMap.byCriterion.AC1, [repoIdFor(server)]);
-  assert.deepEqual(b.scout?.defines?.AC1?.[repoIdFor(server)], { term: '/orders/summary', kind: 'route', file: 'src/routes/orders.js', how: 'suffix' });
+  assert.deepEqual(b.scout?.defines?.AC1?.[repoIdFor(server)], { term: '/orders/summary', kind: 'route', file: 'src/routes/orders.js', how: 'suffix', method: 'GET' });
   // without a mount and without a telling file name, the end of a path alone proves nothing
   const other = repo('billing', { 'package.json': '{"name":"billing"}', 'src/misc.js': "router.get('/summary', x);\n" });
   const b2 = buildBrief('Title: Order summary\nAcceptance Criteria:\n1. GET /api/orders/summary returns the totals.\n', { config: cfg(other) });
@@ -256,10 +256,10 @@ test('a criterion in two repositories shows the test command of each', () => {
   const c = repo('pricing-lib', { 'package.json': '{"name":"pricing-lib","scripts":{"test":"vitest run"}}' });
   const b = buildBrief('Title: Rounding\nAcceptance Criteria:\n1. In orders-api and pricing-lib the round function rounds half up.\n', { config: cfg(a, c), noScout: true });
   assert.deepEqual(b.criteriaMeta.AC1.runs, [
-    { repo: 'orders-api', command: 'npm test -- --grep "AC1:"' },
-    { repo: 'pricing-lib', command: 'npm test -- -t "AC1:"' },
+    { repo: 'orders-api', command: 'npm test -- --grep "<test name>"' },
+    { repo: 'pricing-lib', command: 'npm test -- -t "<test name>"' },
   ]);
-  assert.match(renderBrief(b, []), /run in orders-api: npm test -- --grep "AC1:"\n\s+run in pricing-lib: npm test -- -t "AC1:"/);
+  assert.match(renderBrief(b, []), /run in orders-api: npm test -- --grep "<test name>"\n\s+run in pricing-lib: npm test -- -t "<test name>"/);
 });
 
 test('the stored search: reused on a rebuild, run again by a re-intake that knows a new repository, and when an older version wrote it', () => {
@@ -278,7 +278,7 @@ test('the stored search: reused on a rebuild, run again by a re-intake that know
   // a search stored before 0.15 has no version and no definitions: any rebuild runs it again
   const old = { ...again, scout: { ...again.scout!, v: undefined, defines: undefined, byCriterion: { AC1: [repoIdFor(client), repoIdFor(server)] } } };
   const rebuilt = reassemble(old as never, { config: cfg(client, server) });
-  assert.equal(rebuilt.scout?.v, 2);
+  assert.equal(rebuilt.scout?.v, 3);
   assert.deepEqual(rebuilt.repoMap.byCriterion.AC1, [repoIdFor(server)]);
 });
 

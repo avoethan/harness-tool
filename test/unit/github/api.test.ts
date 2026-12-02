@@ -288,3 +288,33 @@ test('a list is read page by page up to the cap; a list under a key; a next link
     setHttpGet(restore);
   }
 });
+
+test("a refusal carries GitHub's own reason, cleaned: one line, short, quoted, never the token", async () => {
+  const host = githubHostOf('https://github.example.test');
+  assert.ok(host.ok);
+  const token = 'ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE0000';
+  const seen: Seen[] = [];
+  const restore = setHttpGet(
+    mock(
+      {
+        'https://github.example.test/api/v3/repos/acme/app/pulls/7': { status: 403, body: { message: 'The acme organization forbids access via a personal access token (classic).\nUse a fine-grained token.', documentation_url: 'https://docs.example.test' } },
+        'https://github.example.test/api/v3/repos/acme/app/pulls/8': { status: 403, body: { message: `token ${token} is not allowed‮ here` } },
+        'https://github.example.test/api/v3/repos/acme/app/pulls/9': { status: 403, raw: '<html>Forbidden</html>' },
+      },
+      seen,
+    ),
+  );
+  try {
+    const r = await githubGet(host.ok ? host.host : (null as never), token, '/repos/acme/app/pulls/7', 'the pull request');
+    assert.equal(r.ok, false);
+    assert.match(!r.ok ? r.message : '', /GitHub answered 403 for the pull request \(access denied.*\)\. GitHub said: "The acme organization forbids access via a personal access token \(classic\)\. Use a fine-grained token\."$/);
+    const s = await githubGet(host.ok ? host.host : (null as never), token, '/repos/acme/app/pulls/8', 'the pull request');
+    const m = !s.ok ? s.message : '';
+    assert.doesNotMatch(m, /ghp_FAKE/);
+    assert.doesNotMatch(m, /‮/);
+    const n = await githubGet(host.ok ? host.host : (null as never), token, '/repos/acme/app/pulls/9', 'the pull request');
+    assert.doesNotMatch(!n.ok ? n.message : '', /GitHub said/, 'no JSON message: nothing quoted');
+  } finally {
+    setHttpGet(restore);
+  }
+});

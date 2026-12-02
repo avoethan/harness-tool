@@ -24,6 +24,8 @@ const DENY = [
   'harness db mark --server prod-db --test',
   'harness db unmark --server localhost,1433',
   'harness learn review --approve l1',
+  'harness learn forget in-3fa2c1b0',
+  'harness learn forget --all',
   'harness learn --scan --approve l1',
   'harness learn review --revert l1',
   'harness learn review --renew l1',
@@ -141,6 +143,12 @@ const ASK = [
 ];
 
 const ALLOW = [
+  // the tasks' working copies: listing them, and the removals that cannot lose work (a dirty or unpushed copy is refused by the command itself)
+  'harness worktree list',
+  'harness worktree list --json',
+  'harness worktree clean',
+  'harness worktree remove SHOP-102',
+  'node /opt/tools/harness/dist/src/cli.js worktree clean',
   // the preview forms of the Jira writes send nothing
   'harness jira comment --dry-run',
   'harness jira comment --key ABC-123 --body-file /home/u/.harness-inbox/investigations/i-1a2b3c4d5e/report.jira.txt --dry-run',

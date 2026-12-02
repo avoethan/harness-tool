@@ -184,6 +184,8 @@ committed harness files (`AGENTS.md`, `CLAUDE.md`, `.claude/`, `.codex/`,
   learn/applied/<ap-id>.json  the journal of every change the loop or the user applied (add, expire, renew, revert: plan id, review
                               label, provenance), read by `harness changes` and the digest
   learn/tombstones.json       what the user took back (revert, reject, a check's expire), by content hash: never proposed again
+  learn/intake-lessons.json   what intake learned from the user's answers and corrections ({version:1, lessons: IntakeLesson[]}:
+                              decision, general signal, answer, repository-set scope, counts; never ticket text; src/learn/answers.ts)
   learn/review-signals.json   hashes of the review comments already recorded as corrections (each comment once; src/learn/signals.ts)
   learn/digest-state.json     when a digest was ready and whether the user read it; learn/digest-<date>.txt the page
   understanding/<repoId>/<area>.json  an area note (UnderstandingNote in src/types.ts): purpose, conventions and traps with their
@@ -249,6 +251,34 @@ node_modules linked in; the gate inside one resolves the worktree's own repo id,
 They are outside `~/.harness` because the agent edits its task there, while the guard and the permission rules deny
 every agent write under `~/.harness` (a worktree inside it could not be edited at all; found by the personal
 integration run with the harness installed).
+
+Intake makes the same kind of worktree on demand (src/intake/workcopy.ts): when a repository folder a fresh brief maps is
+busy (another open task is the folder's recorded `current-task` and its brief names the folder; or the folder has
+tracked files modified or something staged, never untracked files alone; or it is on another open task's branch), the task gets a working copy at
+`<worktrees.dir>/<repo>/<task>` (default: the folder above, the names kept short for Windows) on `task/<briefId>`, cut with
+`--no-track` from the default branch as the remote has it, with the git-ignored local files named by `worktrees.copyFiles` (default `.env`, `.env.*`; base-name
+patterns, regular files up to 1 MB, at most 50, never under a dependency or build folder, never overwriting) copied in by the
+harness and recorded by name on the copy (`localFiles`), and with dependencies installed by `verify.installCommand` or the
+lockfile's tool (a failed install is recorded and printed, never an intake failure). The copies are recorded on the
+brief (`workingCopies`: repo, name, path, branch, base, reason, install, removedAt); the briefs are the only register.
+`taskRepoPath()` in src/intake/brief.ts is the one place a task's repository path is resolved: `assemble` passes every
+repository through it, so the brief's repository ids, paths, units, base commits and test commands name the copy, and
+the gate, verify, land and the write-up (which read the brief and the folder they run in) follow without a change of
+their own. `worktrees.mode` is `auto` (default), `always` or `never` (a warning only); all three keys are read from the
+machine config. `harness worktree list|remove|clean` and the automatic cleanup (intake, a landing, `task done`) remove a
+copy only with `git worktree remove` (no `--force`) and `git worktree prune`, only when it is clean, its branch is
+pushed or merged, and it holds no git-ignored file that exists nowhere else (dependency and build folders, tool caches
+and local files identical to the repository folder's do not count), and for the cleanup only when its task is closed
+(its branch is in the default branch, by ancestry or as one squashed commit, or it landed). `remove` of an open task's
+copy is for the user at a terminal only (`personAtTerminal()` in src/commands/worktree.ts). After a removal the brief is
+rebuilt on the repository folder; a copy deleted outside the harness is noticed by `intake show` and `answer`, which
+place the task again. The busy check and the record that a task works in a folder happen under a lock file per
+repository (`runs/<repoId>/place.lock`, stale after a minute), and every change of a brief's repositories (answer,
+add-repo, scout, a correction) goes through the same placement. A task's branch is never deleted (only the empty branch
+of a `git worktree add` that failed, by the attempt that made it). `worktrees.dir` is validated when set and again when
+read (`worktreesDirProblem()` in src/lib/config.ts: not the home folder, a repository, a folder above one, or inside the
+harness home). The rendered permissions allow the agents' file tools
+in the copies folder, and Codex gets it as a writable root.
 
 `resolveConfig(cwd)` in `src/lib/config.ts` returns the effective config:
 the machine config, overlaid with `<repoRoot>/.harness/config.json` when the

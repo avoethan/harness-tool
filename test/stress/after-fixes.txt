@@ -1,0 +1,102 @@
+DIFF T15  no criteria section, no must/should
+     ! ask: 1 question(s) (criteria), at most 0 expected
+     AC1 [ui/manual] repo=library-web(role) "Put an "Export CSV" button next to the filter."
+         why: repository library-web: assumed: the only repository with screen code | rules: ui-noun
+     AC2 [unit/unit] repo=library-web(inherited) "The file has one row per loan with the reader name, the book title and the due date."
+         why: repository library-web: assumed: the repository of the ticket's other criteria; test runner vitest: the test script "vitest run" | rules: default: behaviour sentence
+     Q1 [criteria] The ticket has no acceptance-criteria list; I read 2 sentence(s) as criteria (AC1, AC2). Is that the full list?
+
+DIFF T20  bug: steps to reproduce / expected result / actual result
+     ! unplaced: AC1 repo: expected shop-api, got none
+     AC1 [unit/unit] repo=none(none) "The total equals the price of the remaining book."
+         why:  | rules: outcome-verb
+     obs AC1: AC1 names no repo; find the one that owns this behaviour $ git grep -n -i -E -e "remaining|equals|total" (in each repo: shop-web, shop-api)
+
+DIFF T34  "after ... is updated, /x returns the updated list"; "is rejected" with no code
+     ! wrong: AC2 kind: expected api, got unit
+     AC1 [api/e2e-http] GET /api/cart -> 200 repo=shop-api(code) "After the quantity is updated, /api/cart returns the updated list with the new line totals"
+         why: method GET: the route is named in the criterion; the method is the one the ticket gives for that route; status 200: assumed for GET; route /api/cart: the route is named in the criterion; the method is the one the ticket gives for that route; repository shop-api: it defines route /cart in src/routes/cart.js; test runner mocha: the test script "mocha" | rules: method+route
+     AC2 [unit/unit] repo=shop-api(inherited) "A quantity of 0 removes the line"
+         why: repository shop-api: assumed: the repository of the ticket's other criteria; test runner mocha: the test script "mocha" | rules: outcome-verb
+     AC3 [api/e2e-http] PATCH /api/cart/items/:id -> 400 repo=shop-api(code) "A negative quantity is rejected"
+         why: method PATCH: from the ticket's title or description (picked by the wording); status 400: assumed from the wording (a refusal with no status named; 422 or 409 if the service answers so); route /api/cart/items/:id: from the ticket's title or description (picked by the wording); repository shop-api: it defines route /cart/items in src/routes/cart.js; test runner mocha: the test script "mocha" | rules: method+route, endpoint PATCH /api/cart/items/:id from the ticket
+
+DIFF T56  client + server + shared library; the helper is imported by all three
+     ! unplaced: AC1 repo: expected stock-shared, got none
+     AC1 [unit/unit] repo=none(none) "`isValidIsbn` returns false for an ISBN-13 with a wrong check digit"
+         why:  | rules: outcome-verb
+     AC2 [api/e2e-http] POST /api/stock -> 400 repo=stock-api(code) "POST /api/stock answers 400 for an invalid ISBN"
+         why: method POST: named in the criterion; status 400: named in the criterion; route /api/stock: named in the criterion; repository stock-api: it defines route /stock in src/server.js; test runner mocha: the test script "mocha" | rules: method+route
+     AC3 [ui/manual] repo=stock-web(role) "The stock form shows "Invalid ISBN" before submitting"
+         why: repository stock-web: assumed: the only repository with screen code | rules: ui-noun+verb, shown-or-hidden
+     obs AC1: AC1 names no repo; find the one that owns "isValidIsbn" $ git grep -n -F -e "isValidIsbn" (in each repo: stock-web, stock-api, stock-shared)
+
+DIFF T57  a third repository (a mailer) that consumes an event
+     ! unplaced: AC3 repo: expected shop-mailer, got none
+     ! ask: 1 question(s) (repo AC1), at most 0 expected
+     AC1 [unit/unit] repo=shop-api(code) "When an order is marked shipped, the `order.shipped` event is published"
+         why: repository shop-api: assumed: the best match of several; test runner mocha: the test script "mocha" | rules: default: behaviour sentence
+     AC2 [unit/unit] repo=shop-mailer(code) "The mailer consumes `order.shipped` and sends the "Your order is on its way" email"
+         why: repository shop-mailer: assumed: the criterion uses a word of its name, and the code search found the details there; test runner mocha: the test script "mocha" | rules: outcome-verb
+     AC3 [unit/unit] repo=none(none) "The email contains the tracking link"
+         why:  | rules: outcome-verb
+     Q1 [repo AC1] The code search found the details of AC1 in shop-api and shop-mailer, and nothing says which one the change goes in. Which repository?
+     obs AC3: AC3 names no repo; find the one that owns this behaviour $ git grep -n -i -E -e "contains|tracking|email" (in each repo: shop-web, shop-api, shop-mailer)
+
+DIFF T68  a measured target and a vague one
+     ! ask: AC2 has no check (it waits for an answer); expected untestable|ui|nonfunctional
+     AC1 [nonfunctional/e2e-http] GET /api/books -> undefined repo=library-api(code) "GET /api/books responds in under 300 ms at p95 with 10000 books"
+         why: repository library-api: it defines route /books in src/loans/loans.controller.ts | rules: measure+metric, metric-words
+     AC2 [untestable] repo=none(none) "The catalogue page feels fast on a slow connection"
+         why:  | rules: vague: fast, slow
+     Q1 [meaning AC2 BLOCKING] AC2 ("The catalogue page feels fast on a slow connection") is not testable as written. I would check: "The system shall ensure that the catalogue page feels fast [measurable: a time limit, e.g. p95 under 500 ms] on a slow [measurable: a time limit, e.g. p95 under 500 ms] connection.". What should replace the bracketed part?
+     obs AC2: AC2 names no repo; find the one that owns the catalogue page $ git grep -n -i -E -e "CataloguePage|catalogue-page|catalogue_page|Catalogue|catalogue" (in each repo: library-web, library-api)
+
+DIFF T79  the ticket names POST once; another criterion reads the same path
+     ! unplaced: AC1 repo: expected shop-api, got none
+     AC1 [unit/unit] repo=none(none) "Adding a product twice keeps one entry"
+         why:  | rules: default: behaviour sentence
+     AC2 [ui/manual] repo=shop-web(role) "The wishlist page lists the products newest first"
+         why: repository shop-web: assumed: the only repository with screen code | rules: ui-noun
+     AC3 [api/e2e-http] GET /api/wishlist -> 200 repo=shop-api(role) "/api/wishlist returns at most 100 products"
+         why: method GET: read from the wording; status 200: assumed for GET; route /api/wishlist: named in the criterion; repository shop-api: assumed: the only repository that serves routes or owns tables; test runner mocha: the test script "mocha" | rules: route+response
+     obs AC1: AC1 names no repo; find the one that owns this behaviour $ git grep -n -i -E -e "product|adding|keeps" (in each repo: shop-web, shop-api)
+
+DIFF H06  held-out: checkboxes: a column, a function, a response time, a non-change
+     ! wrong: AC3 status: expected 200, got undefined
+     AC1 [db/e2e-db] repo=parking-go(code) "The `tickets` table has a new column `paid_at`, null until the ticket is paid"
+         why: repository parking-go: it defines table tickets in migrations/001_tickets.sql | rules: table/column
+     AC2 [unit/unit] repo=parking-go(inherited) "`feeFor` returns 0 for a stay under 15 minutes"
+         why: repository parking-go: assumed: the repository of the ticket's other criteria | rules: outcome-verb
+     AC3 [nonfunctional/e2e-http] GET /api/bays -> undefined repo=parking-go(code) "GET /api/bays responds in under 200 ms at p95"
+         why: repository parking-go: it defines route /bays in main.go | rules: measure+metric, metric-words
+     AC4 [unit/unit] repo=parking-go(inherited) "No change to the barrier firmware"
+         why: repository parking-go: assumed: the repository of the ticket's other criteria | rules: default: behaviour sentence
+
+DIFF H10  held-out: a vague criterion, a rule, a status with the route at the end of the sentence
+     ! ask: AC1 has no check (it waits for an answer); expected untestable
+     AC1 [untestable] repo=none(none) "The booking flow should be intuitive"
+         why:  | rules: vague: intuitive
+     AC2 [unit/unit] repo=gym-api(inherited) "A member can book at most 3 classes per day"
+         why: repository gym-api: assumed: the repository of the ticket's other criteria; test runner mocha: the test script "mocha" | rules: default: behaviour sentence
+     AC3 [api/e2e-http] POST /api/bookings -> 422 repo=gym-api(code) "Booking a fourth class on the same day answers 422 from POST /api/bookings"
+         why: method POST: named in the criterion; status 422: named in the criterion; route /api/bookings: named in the criterion; repository gym-api: it defines route /bookings in src/routes/bookings.js; test runner mocha: the test script "mocha" | rules: method+route
+     Q1 [meaning AC1 BLOCKING] AC1 ("The booking flow should be intuitive") is not testable as written. I would check: "The system shall ensure that the booking flow be intuitive [measurable: an observable UI fact, e.g. done in 3 clicks, or matching an existing screen].". What should replace the bracketed part?
+     obs AC1: AC1 names no repo; find the one that owns this behaviour $ git grep -n -i -E -e "intuitive|booking|flow" (in each repo: gym-app, gym-api)
+
+81 tickets, 74 fully as expected, 7 differ
+  3 of them differ only by a repository or a path left open with an observation (no wrong answer, no question)
+  wrong     1 tickets: T34
+  ask       3 tickets: T15 T57 T68
+  count     0 tickets: 
+  unplaced  4 tickets: T20 T56 T57 T79
+  noroute   0 tickets: 
+  blocking question 1 tickets: T68
+15 held-out tickets, 13 fully as expected, 2 differ
+  0 of them differ only by a repository or a path left open with an observation (no wrong answer, no question)
+  wrong     1 tickets: H06
+  ask       1 tickets: H10
+  count     0 tickets: 
+  unplaced  0 tickets: 
+  noroute   0 tickets: 
+  blocking question 1 tickets: H10

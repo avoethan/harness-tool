@@ -17,6 +17,9 @@ import { spawnSync } from 'node:child_process';
 delete process.env.XDG_CONFIG_HOME;
 // No test talks to a real server: a token of the surrounding session (a CI runner's, a developer's) is taken out of
 // the environment before any test process starts, so a test that forgets its fake can at worst fail, never send it.
+// the suites decide themselves whether a command runs from an agent's shell (src/lib/person.ts): the shell that
+// runs them may be one
+for (const name of ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'HARNESS_AGENT', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'CURSOR_AGENT', 'CURSOR_TRACE_ID', 'GEMINI_CLI']) delete process.env[name];
 for (const name of ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN', 'JIRA_API_TOKEN', 'JIRA_TOKEN', 'JIRA_PAT']) delete process.env[name];
 import * as fs from 'node:fs';
 import * as path from 'node:path';

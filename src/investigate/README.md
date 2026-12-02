@@ -17,6 +17,7 @@ Research or Investigation: it makes no brief and prints the `investigate start` 
 ```
 harness investigate start (--jira <KEY> | --question "<text>" | --from <file>) [--repo <path>]... [--json]
 harness investigate start --pr <PR url> [--quick] [--repo <path>] [--json]
+harness investigate start --branch <name|.> [--base <branch>] [--quick] [--repo <path>] [--json]
 harness investigate check [id] [--json]
 harness investigate verify [id] [--from <file>] [--json]
 harness investigate finish [id] [--json]
@@ -216,9 +217,8 @@ approved the prompt. A review never authorizes merging; green checks and an appr
 not a verdict; "no findings" is a legal result. Thorough by default: `--quick` only when the user
 asks for it.
 
-There is no skill and no new top-level command. The always-on file carries one line ("Peer
-review of a pull request: `harness investigate start --pr <url>` (it prints the steps; never
-approve or merge)."), and the start prints the steps.
+There is no skill and no new top-level command. The always-on file carries one line ("Reviews: pull request `harness investigate start --pr <url>`; your own branch `--branch .` (never approve or
+merge)."), and the start prints the steps.
 
 ### What the start does
 
@@ -361,6 +361,23 @@ harness github review send --draft "<file>" --verdict comment              comme
 harness github review send --draft "<file>" --verdict approve              the user's, in a terminal
 harness github review send --draft "<file>" --verdict request-changes      the user's, in a terminal
 ```
+
+### A local branch (`harness investigate start --branch <name|.>`)
+
+The same review, of a branch in the local repository that is not a pull request: the review of your own work
+before it is put up. `.` is the branch checked out. The branch is compared with the base from the commit the two
+share (`git merge-base`): the base is `--base <branch>`, else where `origin/HEAD` points, else the first of
+`origin/main`, `origin/master`, `origin/develop`, `main`, `master`, `develop` that exists. The changed files and
+the lines each one adds come from `git diff` between that commit and the branch's head (argv, no shell; a branch
+or base name is one plain word and never starts with a dash). Nothing is fetched, no token is read, nothing is
+asked of GitHub. The head commit is added as the same detached worktree, so the checkout is never switched; the
+ticket is the key in the branch name or the commit subjects. Uncommitted changes are not part of the review, and
+the start says how many there are.
+
+The record is a review with `review.local` set (`host` is `local`, `number` 0, `source` is `branch`), and its id
+is from the repository's name, the branch, the shared commit and the head, so a new commit starts a new review.
+`check` and `verify` are the same. `finish` writes `review.md` and no `review.draft.json`: there is nothing to
+post, so `harness github review send` has no file to send. Fixing what the review found is the user's decision.
 
 To change a finished review, change the report and finish again: `harness investigate start --pr
 <url>` on a finished review starts it afresh (the report in its folder is kept), then `check`,

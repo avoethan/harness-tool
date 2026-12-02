@@ -19,7 +19,8 @@ import * as path from 'node:path';
 import type { CommandMeta } from '../cli';
 import { ALL_AGENTS, type AgentId, type HarnessConfig } from '../types';
 import { flagBool, parseArgv } from '../lib/argv';
-import { defaultConfig, installCommandProblem, loadConfig, saveConfig } from '../lib/config';
+import { copyFilesProblem, defaultConfig, installCommandProblem, loadConfig, saveConfig, worktreesDirProblem } from '../lib/config';
+import { isSecretPath } from '../lib/redact';
 import { getPath, setPath } from '../lib/jsonc';
 import { instrument } from '../lib/log';
 import { configPath } from '../lib/paths';
@@ -35,12 +36,14 @@ export const meta: CommandMeta = {
 };
 
 /** Top-level keys `set` may touch. Everything else is refused. */
-export const SETTABLE_TOP = new Set(['setting', 'agents', 'workspaceRoot', 'repos', 'mcp', 'caps', 'include', 'reviews', 'verify', 'jira', 'github', 'intake', 'standards', 'learn']);
+export const SETTABLE_TOP = new Set(['setting', 'agents', 'workspaceRoot', 'repos', 'mcp', 'caps', 'include', 'reviews', 'verify', 'jira', 'github', 'intake', 'standards', 'learn', 'worktrees']);
 
 /** Keys of the `standards` and `learn` objects, each with its check (a whole object is checked key by key). */
 const NESTED_CHECKS: Record<string, (v: unknown) => string | null> = {
   'standards.rediscoverEvery': (v) => (typeof v === 'number' && Number.isInteger(v) && v >= 1 ? null : 'standards.rediscoverEvery must be a whole number of tickets, at least 1 (default 1: after every ticket)'),
   'learn.autoApply': (v) => (typeof v === 'boolean' ? null : 'learn.autoApply must be true or false (default true)'),
+  'worktrees.mode': (v) => (v === 'auto' || v === 'always' || v === 'never' ? null : 'worktrees.mode must be auto (a separate working copy when the repository folder is busy; the default), always or never'),
+  'worktrees.copyFiles': (v) => copyFilesProblem(v),
 };
 
 /** Keys that `set` must never write: the DB allowlist has its own command with a hash; the rest is bookkeeping. */
@@ -50,6 +53,11 @@ export function refusedKeyReason(key: string): string | null {
   if (top === 'version' || top === 'createdAt' || top === 'updatedAt') return `${top} is maintained by the harness`;
   if (!SETTABLE_TOP.has(top)) return `unknown setting "${top}"; settable keys: ${[...SETTABLE_TOP].join(', ')}`;
   return null;
+}
+
+/** The `worktrees.copyFiles` patterns whose files the secrets rail would not deny an agent (the pattern with a letter in place of each wildcard is not a secret name). */
+export function unprotectedCopyNames(patterns: readonly string[] | undefined): string[] {
+  return (patterns ?? []).filter((p) => typeof p === 'string' && !isSecretPath(p.replace(/[*?]/g, 'x')));
 }
 
 export function parseValue(raw: string): unknown {
@@ -83,17 +91,41 @@ export function setConfigValue(c: HarnessConfig, key: string, value: unknown): s
     case 'intake.unattended':
       if (typeof value !== 'boolean') return 'intake.unattended must be true or false';
       break;
+    case 'intake.learn':
+      // `on`/`off` as typed; true and false mean the same
+      if (value === true) value = 'on';
+      if (value === false) value = 'off';
+      if (value !== 'on' && value !== 'off') return 'intake.learn must be on (intake remembers your answers and corrections and stops asking the same thing; the default) or off';
+      break;
+    case 'intake.learnAfter':
+      if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 20) return 'intake.learnAfter must be a whole number from 1 to 20: how often the same answer is given before intake uses it without asking (default 2)';
+      break;
+    case 'worktrees.dir': {
+      const bad = worktreesDirProblem(value, c);
+      if (bad) return bad;
+      break;
+    }
     case 'standards.rediscoverEvery':
+    case 'worktrees.mode':
+    case 'worktrees.copyFiles':
     case 'learn.autoApply': {
       const bad = NESTED_CHECKS[key](value);
       if (bad) return bad;
       break;
     }
     case 'standards':
+    case 'worktrees':
     case 'learn': {
       if (!value || typeof value !== 'object' || Array.isArray(value)) return `${key} must be a JSON object`;
       for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-        const bad = NESTED_CHECKS[`${key}.${k}`]?.(v);
+        const check = NESTED_CHECKS[`${key}.${k}`];
+        if (key === 'worktrees' && k === 'dir') {
+          const badDir = worktreesDirProblem(v, c);
+          if (badDir) return badDir;
+          continue;
+        }
+        if (!check && key === 'worktrees') return `unknown setting "worktrees.${k}"; the worktrees settings are worktrees.mode, worktrees.dir and worktrees.copyFiles`;
+        const bad = check?.(v);
         if (bad) return bad;
       }
       break;
@@ -138,6 +170,9 @@ export function setConfigValue(c: HarnessConfig, key: string, value: unknown): s
       break;
     case 'jira.project':
       if (typeof value !== 'string' || !/^[A-Z][A-Z0-9_]{1,19}$/.test(value)) return 'jira.project must be a project key such as SHOP (upper case letters and digits)';
+      break;
+    case 'intake.agentCorrections':
+      if (value !== 'allow' && value !== 'prompt' && value !== 'user') return 'intake.agentCorrections must be allow (an agent corrects a check on its own, marked as its own in the brief; the default), prompt (each correction waits for your approval at the agent\'s prompt) or user (only you run harness correct, in a terminal)';
       break;
     case 'jira.agentWrites':
       if (value !== 'prompt' && value !== 'user') return 'jira.agentWrites must be prompt (an agent may send a Jira write once you approve it at its prompt; the default) or user (only you run the Jira writes, in a terminal)';
@@ -188,6 +223,8 @@ export function setConfigValue(c: HarnessConfig, key: string, value: unknown): s
         if (bad) return bad;
       } else if (key === 'verify.portBase' || key === 'verify.readyTimeoutMs') {
         if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) return `${key} must be a positive whole number`;
+      } else if (key.startsWith('worktrees.')) {
+        return `unknown setting "${key}"; the worktrees settings are worktrees.mode, worktrees.dir and worktrees.copyFiles`;
       } else if (key.startsWith('github.')) {
         return `unknown setting "${key}"; the only github setting is github.baseUrl`;
       } else if (key.startsWith('caps.')) {
@@ -256,7 +293,13 @@ export async function main(argv: string[]): Promise<number> {
     for (const n of notes) process.stdout.write(`Note: ${n}\n`);
     process.stdout.write(json ? JSON.stringify({ key, value: getPath(c, key) }) + '\n' : `Set ${key} = ${JSON.stringify(getPath(c, key))}\n`);
     // The task skill and the agents' allow rules are rendered files: they carry the command after the next render.
+    if (!json && (key === 'worktrees.copyFiles' || key === 'worktrees')) {
+      const open = unprotectedCopyNames(c.worktrees?.copyFiles);
+      if (open.length) process.stdout.write(`Note: the secrets rail does not cover ${open.join(', ')}. The harness copies such a file into a working copy and keeps it out of commits there, but an agent can read it in the copy exactly as it can in your repository folder. Only names the rail treats as secret (.env and .env.*, *.pem, *.key, credentials.json, secrets.json and the like) are closed to agents.\n`);
+    }
+    if (!json && !fromInstall && (key === 'worktrees.dir' || (key === 'worktrees' && c.worktrees?.dir))) process.stdout.write('Next: run `harness self-update` so your agents may work in that folder without a prompt.\n');
     if (!json && !fromInstall && (key === 'verify.installCommand' || (key === 'verify' && c.verify?.installCommand))) process.stdout.write('Next: run `harness self-update` so the task skill names this command and your agents may run it without a prompt.\n');
+    if (!json && !fromInstall && (key === 'intake.agentCorrections' || key === 'jira.agentWrites')) process.stdout.write("Next: run `harness self-update --yes` so your agents' permission files follow this setting (the harness hook follows it at once).\n");
     return 0;
   }
 

@@ -145,6 +145,11 @@ What to do with it:
   user can object.
 - **Units.** Work through the units in the printed order, one at a time. A
   unit names one repo; stay inside it.
+- **Where to work.** A line `<repo>: working in <path> (a separate working
+  copy, because ...)` means the repo's own folder is busy: do all the work,
+  and run every harness command, in `<path>` (its branch is checked out, the
+  harness made it; never create or switch one yourself). No such line: work
+  in the repo's folder. An install it reports as failed: run it there first.
 - Run `harness intake lint`. Exit 0 means every criterion has a red-first
   check or an open question. Exit 1 lists what is missing: fix the brief
   (answer the question, or ask the user) before coding.
@@ -216,9 +221,10 @@ existing lockfile; with no lockfile, ask the user. The gate never installs.
 
 For every criterion, write the check the brief planned:
 
-- `unit`: a test named after the criterion id (for example `AC1 returns the
-  total`), so the gate can link it. Use the repo's test runner and the place
-  where its tests live (the always-on file and the hook notes say where).
+- `unit`: a test with a descriptive name of its own, in the repo's style;
+  never a ticket key or criterion id (`AC1`) in a name, file or comment. Then
+  link it: `harness gate link AC1 --file <test file> --name "<test name>"`.
+  Use the repo's test runner and the place where its tests live.
 - `api` / `db`: an end-to-end assertion you will run in phase 4 with the
   brief's `run:` line. If the route or table does not exist yet, the
   assertion is red now by construction; note that.
@@ -283,7 +289,7 @@ phase: do not launch or drive anything.
 
 An `api` criterion whose check says "live optional" expects only a status. When
 every `api` criterion is marked "live optional" and you wrote the route tests
-(each test named `<id>:` and naming the route, as the check says), you may skip
+(each linked with `harness gate link` and naming the route), you may skip
 launch and drive: the gate accepts the passing test. Any `api` criterion that
 expects a body, JSON, a header, a timing or a database effect, and every `db`
 criterion, still needs the live drive.

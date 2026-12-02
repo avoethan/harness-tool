@@ -372,6 +372,27 @@ function runRegexCheck(spec: CheckSpec, ctx: FileCtx): Array<{ line: number; sni
   return out;
 }
 
+/**
+ * The id a repository's standards are recorded under: its own, or for a linked worktree (a task's working copy,
+ * the runner's worktree) its main checkout's, so a record scoped to the repository applies in every copy of it.
+ */
+const scopeIds = new Map<string, string>();
+export function scopeRepoId(repoRoot: string): string {
+  const root = path.resolve(repoRoot);
+  let id = scopeIds.get(root);
+  if (id === undefined) {
+    let linked = false;
+    try {
+      linked = fs.statSync(path.join(root, '.git')).isFile();
+    } catch {
+      /* not a checkout */
+    }
+    id = linked ? (require('../lib/repos') as typeof import('../lib/repos')).mainRepoId(root) : repoIdFor(root);
+    scopeIds.set(root, id);
+  }
+  return id;
+}
+
 function fileCtx(abs: string, ledger: Ledger, opts: RunOptions): FileCtx | null {
   const a = path.resolve(abs);
   const repoRoot = opts.repoRoot ? path.resolve(opts.repoRoot) : nearestRepoRoot(a);
@@ -380,7 +401,7 @@ function fileCtx(abs: string, ledger: Ledger, opts: RunOptions): FileCtx | null 
   if (rel.startsWith('..')) return null;
   const ws = ledger.workspaceRoot ? path.resolve(ledger.workspaceRoot) : repoRoot;
   const display = path.relative(ws, a).split(path.sep).join('/');
-  return { abs: a, repoRoot, repoId: opts.repoRoot && opts.ignoreScope ? '' : repoIdFor(repoRoot), rel, display: display.startsWith('..') ? rel : display };
+  return { abs: a, repoRoot, repoId: opts.repoRoot && opts.ignoreScope ? '' : scopeRepoId(repoRoot), rel, display: display.startsWith('..') ? rel : display };
 }
 
 function inRecordScope(r: LedgerRecord, ctx: FileCtx, opts: RunOptions): boolean {

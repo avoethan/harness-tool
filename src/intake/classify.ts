@@ -33,6 +33,11 @@ import { detectTestRunner, type RunnerPackage } from '../lib/testrunner';
 export interface Route {
   method?: string;
   path: string;
+  /**
+   * Named in a sentence by its last part ("the existing order-history route"), not written as a path: the full path
+   * and the method are in the code that registers it (the code search reads both).
+   */
+  named?: boolean;
 }
 
 export interface Measure {
@@ -130,6 +135,29 @@ const STATUS_WORDS: Array<[RegExp, number]> = [
   [/\btoo many requests\b|\brate[- ]limited\b/i, 429],
 ];
 
+/** An order about the code that happens to start with a method word: "DELETE the route /x from the server". */
+const CODE_ORDER = /^(?:DELETE|Delete|PATCH|Patch|PUT|Put)\s+the\s+(?:route|endpoint|handler|controller)\b|\bfrom\s+the\s+(?:server|code|codebase|app|router|api|backend|service)\b/;
+const NAVIGATION = /\b(?:opens?|opening|navigat(?:e|es|ing)\s+to|redirect(?:s|ed|ing)?\s+(?:\w+\s+){0,3}?to|go(?:es)?\s+to|links?\s+to|linking\s+to|lands?\s+on|typing|types?|enters?|entering|back\s+to|(?:returns?|sends?|takes?|brings?|leads?)\s+(?:the\s+)?(?:\w+\s+){1,2}to)\s+[`'"]?$/i;
+
+/** Whether a bare path at `at` is a page of the client or something a person types, not a route a server answers. */
+function isPagePath(text: string, at: number, p: string): boolean {
+  if (/^\/api(?:\/|$)/i.test(p)) return false;
+  const after = text.slice(at + p.length, at + p.length + 30);
+  if (/^[`'"]?\s+(?:page|screen|view|tab|site|form|wizard|dialog)\b/i.test(after)) return true;
+  // a screen verb right after it: "/cart shows ..."
+  if (/^[`'"]?\s+(?:shows?|displays?|renders?|lists?\s+the|has\s+a\s+(?:link|button|banner))\b/i.test(after) && !/\b(?:endpoint|api|route)\b/i.test(text)) return true;
+  return NAVIGATION.test(text.slice(Math.max(0, at - 60), at));
+}
+
+/** The bare paths of a sentence that are pages or typed commands: search terms for the code that shows them. */
+export function pagePaths(text: string): string[] {
+  const out: string[] = [];
+  const bare = /(^|[\s(`'"])(\/[A-Za-z0-9_{}:.\-]+(?:\/[A-Za-z0-9_{}:.\-]*)*)/g;
+  let m: RegExpExecArray | null;
+  while ((m = bare.exec(text))) if (isPagePath(text, m.index + m[1].length, m[2]) && !out.includes(m[2])) out.push(m[2]);
+  return out;
+}
+
 /** Every leading-slash token that is not a file path is a route. */
 function findRoutes(text: string): Route[] {
   const out: Route[] = [];
@@ -152,14 +180,19 @@ function findRoutes(text: string): Route[] {
   // 1. `GET /x`, `get "/x"`, `GET https://host/x`, `GET {{baseUrl}}/x` (any letter case)
   const withMethod = new RegExp(`\\b(${METHODS})\\s+[\`'"]?${ROUTE_HOST}${ROUTE_PATH}`, 'gi');
   let m: RegExpExecArray | null;
-  while ((m = withMethod.exec(text))) add(m[1], m[2]);
+  // "DELETE the route /x from the server", "Remove the endpoint /x": an order about the code, not a request
+  const aboutCode = (at: number, len: number): boolean => CODE_ORDER.test(text.slice(at, at + len + 40));
+  while ((m = withMethod.exec(text))) if (!aboutCode(m.index, m[0].length)) add(m[1], m[2]);
   // 2. an upper-case method written against the path or with words between: `GET/x`, `GET:/x`, `GET - /x`,
   //    `[GET] /x`, `GET request to /x`, `GET endpoint /x`. Upper case only: `get/set` and `post/pre` are words.
   const glued = new RegExp(
     `(?<![A-Za-z/])(${COMMON_METHODS})(?:\\]\\s*|\\s*[:\\u2013-]\\s*|\\s+(?:(?:requests?|calls?|endpoints?|routes?|methods?)\\s+)?(?:(?:to|on|for|at|against)\\s+)?(?:the\\s+)?(?:(?:endpoint|route|url|path)\\s+)?)?[\`'"]?${ROUTE_HOST}${ROUTE_PATH}`,
     'g',
   );
-  while ((m = glued.exec(text))) if (!METHOD_SEGMENT.test(m[2])) add(m[1], m[2]);
+  while ((m = glued.exec(text))) if (!METHOD_SEGMENT.test(m[2]) && !aboutCode(m.index, m[0].length)) add(m[1], m[2]);
+  // 2b. a row of an endpoint table: `| GET | /x | ...`
+  const cell = new RegExp(`\\|\\s*(${COMMON_METHODS})\\s*\\|\\s*[\`'"]?${ROUTE_PATH}`, 'g');
+  while ((m = cell.exec(text))) add(m[1], m[2].replace(/\|.*$/, ''));
   // 3. several methods for one path: `GET/POST /x`, `GET or POST /x`, `GET, POST /x`
   const several = new RegExp(`\\b((?:${METHODS})(?:\\s*(?:\\/|,|\\||\\bor\\b|\\band\\b)\\s*(?:${METHODS}))+)\\s+[\`'"]?${ROUTE_HOST}${ROUTE_PATH}`, 'g');
   while ((m = several.exec(text))) for (const one of m[1].match(new RegExp(METHODS, 'g')) ?? []) add(one, m[2]);
@@ -170,7 +203,24 @@ function findRoutes(text: string): Route[] {
   while ((m = bare.exec(text))) {
     const before = text.slice(Math.max(0, m.index - 1), m.index + m[1].length);
     if (/[A-Za-z0-9_.-]$/.test(before.trim()) && m[1] === '') continue;
+    // a page of the client, or something typed ("the /checkout page", "opens /search?q=", "typing /cancel"): not an API route
+    if (isPagePath(text, m.index + m[1].length, m[2])) continue;
     add(undefined, m[2]);
+  }
+  // a full URL with no method: `https://shop.example.test/api/orders/{id} returns ...`
+  const url = /(?:^|[\s(`'"])https?:\/\/[^\/\s`'"]+(\/[^\s,;)'"`]*)/g;
+  while ((m = url.exec(text))) add(undefined, m[1]);
+  // 5. a route named in a sentence by a code-like name: "the existing order-history route", "the `orderHistory`
+  //    endpoint", "the order_history API". Only a name with a hyphen, an underscore, an inner capital or code marks:
+  //    "the orders route" is prose. The path is the name; the code that registers it gives the rest.
+  if (!out.length) {
+    // case-sensitive on purpose: the inner capital of `orderHistory` is what makes it code-like
+    const named = /\b[Tt]he\s+(?:(?:[Ee]xisting|[Nn]ew|[Cc]urrent|[Ss]ame|[Oo]ld|v\d+)\s+)?(?:`([A-Za-z][\w.-]*)`|([a-z][a-z0-9]*(?:[-_][a-z0-9]+)+|[a-z]+[A-Z][A-Za-z0-9]*))\s+(?:[Rr]oute|[Ee]ndpoint|API|[Aa]pi|[Cc]all|[Hh]andler|[Ss]ervice\s+call)s?\b/g;
+    while ((m = named.exec(text))) {
+      const name = m[1] ?? m[2];
+      const r = `/${name}`;
+      if (!out.some((x) => x.path === r)) out.push({ path: r, named: true });
+    }
   }
   return out;
 }
@@ -224,9 +274,17 @@ function findMeasures(text: string): Measure[] {
   return out;
 }
 
+/** A "column" or a "table" that is said to be somewhere other than the database: in a response, a file, on a screen. */
+const NOT_IN_DB = /\b(?:to|in|of|on|from)\s+the\s+(?:[\w-]+\s+){0,3}?(?:response|list|export|csv|file|spreadsheet|report|grid|screen|page|web\s+app|app|ui|view|pdf|email|payload|json|output)\b/i;
+const FILE_COLUMNS = /\b(?:file|csv|export|spreadsheet|sheet|report|response|pdf|download)\s+(?:has|have|contains?|includes?|gets?|shows?|lists?|starts?\s+with)\b[^.]{0,30}\bcolumns?\b/i;
+const SCREEN_TABLE = /\btable\b[^.]{0,40}\b(?:shows?|displays?|renders?|lists?|is\s+sorted|has\s+a\s+(?:header|row\s+per))\b/i;
+const DB_SAID = /\b(?:database|db|schema|migration|sql|index|primary\s+key|foreign\s+key|nullable|stored|persist(?:ed|s)?|inserted)\b/i;
+
 function findTablesAndColumns(text: string): { tables: string[]; columns: string[] } {
   const tables = new Set<string>();
   const columns = new Set<string>();
+  // "add a column to the list response", "the loans table in the web app shows it": no database fact
+  if (!DB_SAID.test(text) && (NOT_IN_DB.test(text) || SCREEN_TABLE.test(text) || FILE_COLUMNS.test(text))) return { tables: [], columns: [] };
   const ident = '[`\'"\\[]?([A-Za-z_][A-Za-z0-9_]*)[`\'"\\]]?';
   let m: RegExpExecArray | null;
   const dotted = /(?<![\w/.-])[`'"[]?([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)[`'"\]]?(?![\w(/-])/g;
@@ -235,6 +293,8 @@ function findTablesAndColumns(text: string): { tables: string[]; columns: string
     const [, t, c] = m;
     if (FILE_EXT.test(`.${c}`) || /^\d/.test(t)) continue;
     if (!dbContext) continue;
+    // `Book.genre` beside "field", "type", "query": a GraphQL field, not table.column
+    if (/^[A-Z]/.test(t) && /\b(?:graphql|introspection|quer(?:y|ies)|mutations?|resolvers?|types?)\b/i.test(text) && !/\b(?:column|table|database|db|migration)\b/i.test(text)) continue;
     if (/^(e|i|etc|vs|dbo)$/i.test(t) && !/^dbo$/i.test(t)) continue;
     if (/^dbo$/i.test(t)) {
       tables.add(c);
@@ -245,11 +305,12 @@ function findTablesAndColumns(text: string): { tables: string[]; columns: string
   }
   const reTableBefore = new RegExp(`\\btable\\s+${ident}`, 'gi');
   while ((m = reTableBefore.exec(text))) if (!NOT_TABLE.has(m[1].toLowerCase())) tables.add(m[1]);
-  const reTableAfter = new RegExp(`${ident}\\s+table\\b`, 'gi');
+  // (the name starts at the start of a word: tried from every letter of a long word, the search takes minutes)
+  const reTableAfter = new RegExp(`(?<![A-Za-z0-9_])${ident}\\s+table\\b`, 'gi');
   while ((m = reTableAfter.exec(text))) if (!NOT_TABLE.has(m[1].toLowerCase())) tables.add(m[1]);
   const reColBefore = new RegExp(`\\bcolumns?\\s+${ident}`, 'gi');
   while ((m = reColBefore.exec(text))) if (!NOT_COLUMN.has(m[1].toLowerCase()) && !ENV_NAME.test(m[1])) columns.add(m[1]);
-  const reColAfter = new RegExp(`${ident}\\s+columns?\\b`, 'gi');
+  const reColAfter = new RegExp(`(?<![A-Za-z0-9_])${ident}\\s+columns?\\b`, 'gi');
   while ((m = reColAfter.exec(text))) {
     const c = m[1];
     if (NOT_COLUMN.has(c.toLowerCase()) || ENV_NAME.test(c) || [...columns].some((x) => x.endsWith(`.${c}`))) continue;
@@ -269,22 +330,65 @@ function findRowCount(text: string): number | undefined {
   return Number.isFinite(v) ? v : undefined;
 }
 
-const BODY_STOP = new Set(['the', 'a', 'an', 'its', 'their', 'all', 'with', 'and', 'or', 'of', 'to', 'in', 'for', 'when', 'if', 'status', 'http', 'code', 'response', 'body', 'json', 'list', 'error', 'ok', 'it', 'them', 'this', 'that', 'be', 'is', 'are', 'only', 'same', 'new']);
+const BODY_STOP = new Set(['the', 'a', 'an', 'its', 'their', 'all', 'with', 'and', 'or', 'of', 'to', 'in', 'for', 'when', 'if', 'status', 'http', 'code', 'response', 'body', 'json', 'list', 'error', 'ok', 'it', 'them', 'this', 'that', 'be', 'is', 'are', 'only', 'same', 'new', 'these', 'those', 'following', 'field', 'fields', 'data', 'values', 'more', 'additional', 'extra', 'each', 'every', 'some', 'any', 'several', 'other', 'additionally', 'also', 'now']);
+
+/**
+ * Field names written the way a screen shows them ("returns these fields ...: Placed On, Last Viewed"): Title Case
+ * words after the last colon, separated by commas or "and". The response names them in its own way (`placedOn`,
+ * `placed_on`), which only the code says.
+ */
+export function displayFields(text: string): string[] {
+  if (!/\b(?:fields?|columns?|properties|attributes|values|data)\b/i.test(text)) return [];
+  const tail = text.slice(text.lastIndexOf(':') + 1);
+  if (tail === text) return [];
+  const parts = tail.split(/,|\band\b/).map((p) => p.trim().replace(/[.;]+$/, '')).filter(Boolean);
+  const ok = parts.filter((p) => /^[A-Z][A-Za-z0-9]*(?:\s+[A-Za-z][A-Za-z0-9]*){0,4}$/.test(p) && p.split(/\s+/).length >= 1);
+  return ok.length === parts.length ? ok : [];
+}
+
+/** The names a field shown as "Placed On" may have in the code. */
+export function fieldNameGuesses(label: string): string[] {
+  const words = label.split(/\s+/).map((w) => w.toLowerCase());
+  const camel = words[0] + words.slice(1).map((w) => w[0].toUpperCase() + w.slice(1)).join('');
+  return [...new Set([camel, words.join('_'), camel[0].toUpperCase() + camel.slice(1)])];
+}
+
+/** Single words that end a sentence after "returns" without naming a field: literals and adverbs. */
+const BARE_NOT_FIELD = new Set(['null', 'nothing', 'none', 'true', 'false', 'empty', 'success', 'failure', 'first', 'last', 'once', 'twice', 'again', 'later', 'early', 'late', 'fast', 'soon', 'sooner', 'instead', 'too', 'html', 'xml', 'csv', 'pdf', 'text', 'everything', 'anything', 'something', 'here', 'there', 'back', 'unchanged', 'undefined', 'zero', 'one', 'found']);
+/** A word that looks like a name in code (`trackingCode`, `due_date`): the only bare words a body check may assert. */
+const CODE_NAME = /^[a-z]+(?:[A-Z][a-z0-9]+)+$|^[a-z]+(?:_[a-z0-9]+)+$/;
+/** What follows these describes the request: "with `{ "author": "x" }`", "sending `{...}`", "with a new `slotId`". */
+const REQUEST_LEAD = /\b(?:with|without|sending|sends?|posting|posts?|given|body|payload|passing|missing)\s*:?\s*(?:(?:a|an|the|its|new|no|empty|invalid|valid|unknown)\s+){0,3}[`"'“]?$/i;
+const ANSWER_VERB = /\b(?:returns?|returning|responds?|answers?|gives?|gets?|includes?|contains?|carr(?:y|ies)|has|have)\b|(?<![\w.])[1-5]\d\d\b/i;
 
 function findBodyFacts(text: string, quoted: string[]): string[] {
   const out = new Set<string>();
   // A quoted route (`GET /x`, `/x`), query (`?a=1`) or parameter (`a=1`) names the request, not the response body.
   const requestish = new RegExp(`^(?:(?:${METHODS})\\s+)?\\/|^\\?|^[\\w.-]+=\\S*$|^(?:${METHODS})$`, 'i');
-  for (const q of quoted) if (!requestish.test(q)) out.add(q);
+  const answerAt = ANSWER_VERB.exec(text)?.index ?? -1;
+  let from = 0;
+  for (const q of quoted) {
+    const at = text.indexOf(q, from);
+    if (at >= 0) from = at + q.length;
+    if (requestish.test(q)) continue;
+    // what the request carries is not in the answer: JSON after "with"/"sending", and any quoted name that follows
+    // such a word before the sentence reaches its verb of answering ("PATCH /x with a new `slotId` returns 200")
+    if (at >= 0 && REQUEST_LEAD.test(text.slice(Math.max(0, at - 60), at)) && (/^[{[]/.test(q) || (answerAt > at))) continue;
+    out.add(q);
+  }
+  // A bare word after a verb of answering is asserted only when it looks like a name in code (`trackingCode`,
+  // `due_date`); a plain word ("returns the free slots", "returns not found") describes the answer, it is not in it.
   const re = /\b(?:returns?|responds? with|response (?:contains|includes|has)|body (?:contains|includes|has)|includes?|contains?|with (?:a|the)? ?(?:field|property|key))\s+((?:the\s+|a\s+|an\s+)?[A-Za-z_][\w.]*(?:\s*(?:,|and)\s*(?:the\s+)?[A-Za-z_][\w.]*){0,4})/gi;
   let m: RegExpExecArray | null;
   while ((m = re.exec(text))) {
     for (const w of m[1].split(/\s*(?:,|\band\b)\s*/)) {
       const word = w.replace(/^(the|a|an)\s+/i, '').trim();
-      if (!word || BODY_STOP.has(word.toLowerCase()) || /^\d+$/.test(word) || /^[A-Z]{3,}$/.test(word)) continue;
-      if (/^(GET|POST|PUT|PATCH|DELETE)$/i.test(word)) continue;
-      out.add(word);
+      if (CODE_NAME.test(word)) out.add(word);
     }
+    // the terse form "GET /orders/:id returns total": one singular word with no article that ends the sentence names a field
+    const whole = m[1].trim();
+    const rest = text.slice(m.index + m[0].length);
+    if (/^[a-z][a-z0-9]{2,}$/.test(whole) && /^\s*[.;]?\s*$/.test(rest) && !/(?:s|ly|ed|ing)$/.test(whole) && !BODY_STOP.has(whole) && !BARE_NOT_FIELD.has(whole)) out.add(whole);
   }
   return [...out];
 }
@@ -357,7 +461,7 @@ export function extractFacts(text: string): CriterionFacts {
     // "never appears", "is excluded": the quoted words must be absent, which a body check cannot express; keep none.
     bodyFacts: NEGATED_BODY.test(text) ? [] : findBodyFacts(text, quoted),
     quoted,
-    paths: findPaths(text).filter((p) => !routes.some((r) => r.path === p || `/${p}` === r.path)),
+    paths: [...findPaths(text).filter((p) => !routes.some((r) => r.path === p || `/${p}` === r.path)), ...pagePaths(text).filter((p) => p.length > 3)],
     vague,
     trigger: findTrigger(text),
     gwt: /^(?:[^:]{0,80}:\s*)?given\b/i.test(text.trim()) && /\bthen\b/i.test(text),
@@ -379,22 +483,28 @@ export interface KindResult {
 
 const RX = {
   // `json` and `rest` only as words, never as a flag or an extension (`--json`, `.json`, `--rest`): a flag names a command-line option, not an API
-  apiWords: /\b(endpoint|api|http|request|response|payload|header|query (param|parameter|string)|(?<![-.])json|(?<![-.])rest|graphql|webhook)\b/i,
-  apiVerbs: /\b(returns?|responds?|status|request(s|ed)?|response|calls?|accepts?|rejects?)\b/i,
+  // `header` is also a part of a page ("the header search box"): an API word only beside request/response/http
+  apiWords: /\b(endpoint|api|http|request|response|payload|(?:request|response|http)\s+headers?|headers?\s+of\s+the\s+(?:request|response)|query (param|parameter|string)|(?<![-.])json|(?<![-.])rest|graphql|webhook|route)\b/i,
+  apiVerbs: /\b(returns?|returned|responds?|status|request(s|ed)?|response|calls?|accepts?|rejects?|rejected|answers?|sorted|ordered|listed)\b/i,
   dbStrong: /\b(stored|persist(ed|s)?|saved|written|inserted|recorded|kept)\b[^.]*\b(database|db|table|column|row|rows)\b|\b(database|db)\b[^.]*\b(stores?|holds?|has|contains?|keeps?)\b/i,
   dbWords: /\b(migration|schema|index(es)?|foreign key|constraint|stored procedure|primary key|nullable|unique constraint|sqlcmd)\b/i,
   dbSql: /\b(select\s+.+\s+from|insert\s+into|update\s+\w+\s+set|delete\s+from)\b/i,
   dbWeak: /\b(stored|persist(ed|s)?|saved to|rows?|records?)\b/i,
-  uiNouns: /\b(page|screen|button|modal|dialog|tooltip|form|tab|menu|banner|toast|icon|ui|layout|view|dashboard|pdf|chart|placeholder|dropdown|checkbox|link|sidebar|header bar|navbar|popup|spinner|table view|grid)\b/i,
+  uiNouns: /\b(page|screen|button|modal|dialog|tooltip|form|tab|menu|banner|toast|icon|ui|layout|view|dashboard|pdf|chart|placeholder|dropdown|checkbox|link|sidebar|header bar|navbar|popup|spinner|table view|grid|badge|illustration)\b/i,
   uiVerbs: /\b(shows?|shown|displays?|displayed|visible|hidden|renders?|rendered|appears?|sees?|click(s|ed)?|tap(s|ped)?|highlight(ed|s)?|disabled|enabled|greyed|scroll(s|ed)?)\b/i,
   uiUserSees: /\buser (sees|can see|is shown)\b/i,
+  uiStrong: /\b(page|screen|button|modal|dialog|tooltip|form|tab|menu|banner|toast|dashboard|dropdown|checkbox|sidebar|navbar|popup|spinner|badge)\b/i,
+  uiSeen: /\b(?:(?:is|are|stays?|remains?|becomes?)\s+(?:not\s+|never\s+|no\s+longer\s+)?(?:shown|hidden|visible|displayed|invisible|greyed\s+out|highlighted)|shows?\s+(?:a|an|the)\s+(?:\w+\s+){0,2}(?:badge|icon|label|message|banner|image|illustration|card|hint|warning|count))\b/i,
   nfMetric: /\b(latency|response time|performance|throughput|p50|p75|p90|p95|p99|load time|page load|memory|cpu|uptime|availability|concurrent|scal(e|ability)|under load|load test|benchmark)\b/i,
   nfSecurity: /\b(encrypt(ed|ion)?|tls|https only|xss|csrf|sql injection|owasp|rate[- ]limit(ed|ing)?|pci|gdpr|wcag|a11y|accessib(le|ility)|screen reader)\b/i,
-  unitWords: /\b(function|method|class|module|helper|util(ity)?|calculat(e|es|ed|ion)|comput(e|es|ed)|validat(e|es|ed|ion)|pars(e|es|ed|ing)|format(s|ted)?|convert(s|ed)?|round(s|ed|ing)?|sum(s|med)?|throws?|exception|regex|sort(s|ed)?|dedupe|normali[sz]e)\b/i,
+  unitWords: /\b(function|helper|util(ity)?|calculat(e|es|ed|ion)|comput(e|es|ed)|validat(e|es|ed|ion)|pars(e|es|ed|ing)|format(s|ted)?|convert(s|ed)?|round(s|ed|ing)?|sum(s|med)?|throws?|exception|regex|sort(s|ed)?|dedupe|normali[sz]e)\b/i,
+  // "method", "class", "function" and "module" are also plain words ("the payment method", "a yoga class", "the billing
+  // module"): code words only beside a name in code or a word that says code
+  codeNouns: /\b(?:helper|utility|pure|static|private|public|abstract|exported?|shared|internal)\s+(?:function|method|class|module)s?\b|\b(?:function|method)s?\s+(?:that|which|named|called|returns?|throws?|takes?|accepts?)\b|\b(?:function|method|class|module)s?\s+`|`\s+(?:function|method|class|module)s?\b|\b(?:[a-z]+(?:[A-Z][a-z0-9]+)+|[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+)+|[a-z]+(?:_[a-z0-9]+)+)\s+(?:function|method|class|module)s?\b|\b(?:function|method|class|module)s?\s+(?:[a-z]+(?:[A-Z][a-z0-9]+)+|[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+)+|[a-z]+(?:_[a-z0-9]+)+)\b|\b(?:function|class|module)s?\b[^.]*\b(?:exports?|imports?|unit tests?|refactor\w*|extract\w*)\b|\b(?:exports?|imports?|unit tests?|refactor\w*|extract\w*)\b[^.]*\b(?:function|class|module|method)s?\b/,
   outcome: /\b(returns?|equals?|is set|are set|becomes?|rejects?|accepts?|includes?|contains?|creates?|updates?|deletes?|removes?|sends?|emits?|logs?|records?|fails?|succeeds?|stays?|remains?|unchanged|idempotent|once|unique|defaults? to|is (?:\d|true|false|null|empty))\b/i,
   verbish: /\b(is|are|be|has|have|can|must|should|shall|will|does|do|gets?|moves?|maps?|keeps?|links?|names?|goes|go|loads?|runs?)\b/i,
   // a document the change must make true ("the README table lists X, Y"): a test or script reads the file
-  docs: /\b(readme|changelog|contributing|docs?|documentation)\b|\b[\w-]+\.md\b/i,
+  docs: /\b(readme|changelog|contributing|docs?|documentation)\b|\b[\w-]{1,80}\.md\b/i,
   docVerbs: /\b(lists?|documents?|describes?|mentions?|explains?|names?|section|table|match(es|ing)?)\b/i,
   suitePasses: /\b(all|existing|the)\s+(unit\s+|existing\s+)?tests\s+(still\s+)?pass\b/i,
 };
@@ -518,7 +628,7 @@ function earlyKind(text: string, facts: CriterionFacts, ticket?: TicketText): Ki
     const gab = greenAtBaseByWording(text);
     if (gab) return hit('unit', 0.9, `green-at-base: ${gab.split(':')[0]}`);
   }
-  if (!http && !(data && NEW_BEHAVIOUR.test(text)) && CODE_STRUCTURE.test(text)) return hit('unit', 0.9, 'code structure');
+  if (!http && !(data && NEW_BEHAVIOUR.test(text)) && (CODE_STRUCTURE.test(text) || CODE_ORDER.test(text))) return hit('unit', 0.9, 'code structure');
   if (!http && isDocCriterion(text)) return hit('unit', 0.9, 'document check');
   const cli = cliSignals(text);
   if (!facts.routes.length && (cli.flags.length || cli.exit || cli.output)) return hit('unit', 0.88, `command line: ${cli.flags.length ? 'flag' : cli.exit ? 'exit code' : 'printed output'}`);
@@ -538,7 +648,10 @@ export function classifyKind(text: string, facts: CriterionFacts = extractFacts(
   // the words around the routes: `/api/orders` holds the word "api" without the sentence being about an API
   const prose = facts.routes.reduce((t, r) => t.split(r.path).join(' '), text);
   const apiWords = RX.apiWords.test(prose);
+  // "the form calls /api/x once, not on every keystroke": the sentence is about the code that calls, on a screen
+  const caller = !methodRoute && !facts.statuses.length && CALLS_ROUTE.test(text) && USER_ACTION.test(text);
   if (methodRoute) bump('api', 0.95, 'method+route');
+  else if (caller) bump('ui-artifact', 0.9, 'a screen calling a route');
   else if (facts.routes.length && (RX.apiVerbs.test(text) || apiWords)) bump('api', 0.85, 'route+response');
   else if (facts.routes.length) bump('api', 0.6, 'route');
   if (findHeaders(text).length) bump('api', 0.8, 'response header');
@@ -549,7 +662,8 @@ export function classifyKind(text: string, facts: CriterionFacts = extractFacts(
   if (RX.dbStrong.test(text)) bump('db', 0.85, 'stored-in-db');
   if (RX.dbSql.test(text)) bump('db', 0.85, 'sql');
   if (RX.dbWords.test(text)) bump('db', 0.8, 'db-words');
-  else if (RX.dbWeak.test(text)) bump('db', 0.5, 'db-weak');
+  // "rows" and "records" of a file or a screen are not the database's
+  else if (RX.dbWeak.test(text) && !/\b(?:file|csv|export|spreadsheet|sheet|report|pdf|page|screen|list|grid)\b/i.test(text)) bump('db', 0.5, 'db-weak');
 
   const timed = facts.measures.some((m) => ['ms', 's', 'min', '%', 'rps', 'rpm', 'users'].includes(m.unit) || m.metric);
   if (timed && (RX.nfMetric.test(text) || facts.measures.some((m) => m.metric))) bump('nonfunctional', 0.96, 'measure+metric');
@@ -558,13 +672,21 @@ export function classifyKind(text: string, facts: CriterionFacts = extractFacts(
   if (RX.nfSecurity.test(text)) bump('nonfunctional', 0.7, 'security/accessibility');
 
   if (RX.uiUserSees.test(text)) bump('ui-artifact', 0.85, 'user-sees');
+  const code = /`[^`]+`\s+(?:helper|function|method|flag|field|event|column)\b|\b(?:helper|function|validator|migration|event|job|cron|endpoint)\b/i.test(prose);
   if (RX.uiNouns.test(text) && RX.uiVerbs.test(text)) bump('ui-artifact', 0.85, 'ui-noun+verb');
-  else if (RX.uiNouns.test(text)) bump('ui-artifact', 0.55, 'ui-noun');
+  // a noun alone decides only when it can be nothing but a part of a screen; "the reset link expires", "the email
+  // contains the tracking link" are about behaviour
+  else if (RX.uiStrong.test(text)) bump('ui-artifact', 0.55, 'ui-noun');
+  else if (RX.uiNouns.test(text)) bump('ui-artifact', 0.45, 'ui-noun (weak)');
+  // something shown or hidden, with no route and nothing in code named: a screen ("the illustration is hidden")
+  // something a person does on a screen, or a thing said to be on one
+  if (!facts.routes.length && !code && (USER_ACTION.test(prose) || ON_SCREEN.test(prose))) bump('ui-artifact', 0.6, 'on a screen');
+  if ((RX.uiSeen.test(prose) || SHOWS_TEXT.test(text)) && !facts.routes.length && !code) bump('ui-artifact', 0.6, 'shown-or-hidden');
 
   // a quoted command line (`pantry list --json`): a test runs the command and checks its output; beats API words
   // that only describe the output shape, never a real method+route
   if (facts.commands.length) bump('unit', 0.85, 'cli-command');
-  if (RX.unitWords.test(text)) bump('unit', 0.75, 'unit-words');
+  if (RX.unitWords.test(text) || RX.codeNouns.test(text)) bump('unit', 0.75, 'unit-words');
   if (RX.outcome.test(text)) bump('unit', 0.55, 'outcome-verb');
   if (facts.gwt) bump('unit', 0.6, 'given-when-then');
   if (RX.docs.test(text) && RX.docVerbs.test(text)) bump('unit', 0.7, 'document check');
@@ -584,7 +706,11 @@ export function classifyKind(text: string, facts: CriterionFacts = extractFacts(
     return { kind: 'untestable', confidence: 0.7, reasons: [`vague: ${facts.vague.join(', ')}`], needsRewrite: true };
   }
   if (bestScore < 0.5) {
-    if (RX.verbish.test(text) && text.split(/\s+/).length >= 3) return { kind: 'unit', confidence: 0.45, reasons: ['default: behaviour sentence'], needsRewrite: false };
+    // A plain sentence about behaviour ("Gift wrap adds 2.50 to the total", "Points expire after 12 months") is a unit
+    // criterion. Not testable needs evidence: a vague word (above), a fragment, or a placeholder for text to come.
+    const words = text.trim().split(/\s+/).filter((w) => /[A-Za-z0-9]/.test(w));
+    const placeholder = /^\W*(?:tbd|tba|todo|n\/?a|none|to be (?:defined|decided|determined|discussed|confirmed)|see (?:above|below)|same as above|\?+)\W*$/i.test(text.trim());
+    if (words.length >= 3 && !placeholder) return { kind: 'unit', confidence: 0.45, reasons: ['default: behaviour sentence'], needsRewrite: false };
     return { kind: 'untestable', confidence: 0.5, reasons: ['no observable outcome'], needsRewrite: true };
   }
   const needsRewrite = (best === 'nonfunctional' && !facts.measures.length && !RX.nfSecurity.test(text)) || (facts.vague.length > 0 && !concrete && !facts.gwt && bestScore < 0.85);
@@ -633,13 +759,30 @@ export function ticketEndpoint(title: string, description: string): TicketEndpoi
 
 /** The first HTTP status code written as a bare number ("up: 200", "503 `{...}`"); counts, units and negated codes ("no 500") are not statuses. */
 function httpStatusIn(text: string, accept: (n: number) => boolean = () => true): number | undefined {
-  const re = /(?<![\w.$/=-])(?<!\b(?:no|not|never|without|instead of)\s+)([1-5]\d\d)(?![\w.%/-])(?!\s*(?:ms|s|sec|seconds?|min|minutes?|hours?|days?|items?|rows?|products?|orders?|users?|requests?|px|kb|mb|cents?|%)\b)/gi;
+  // a quantity is not a status: a number after a word of comparison ("under 400 grams", "at most 500"), or before a
+  // unit or a plural noun ("200 books"; "404 status", "400 errors" and "200 responses" stay statuses)
+  const re = /(?<![\w.$/=-])(?<!\b(?:no|not|never|without|instead of|under|over|above|below|than|at least|at most|up to|exactly|first|last|every)\s+)([1-5]\d\d)(?![\w.%/-])(?!\s*(?:ms|s|sec|seconds?|min|minutes?|hours?|days?|items?|rows?|products?|orders?|users?|requests?|px|kb|mb|cents?|%)\b)(?!\s+(?!(?:status|responses?|errors?|unless|plus|always|this|as|is|has|does|was|pass|success|across)\b)[a-z]{3,}s\b)/gi;
   let m: RegExpExecArray | null;
   while ((m = re.exec(text))) if (HTTP_CODES.has(Number(m[1])) && accept(Number(m[1]))) return Number(m[1]);
   return undefined;
 }
 
 const CALL_WORDS = /\b(call|calls|called|request(s|ed)?|returns?|responds?|answers?|response)\b/i;
+/** The answer told in the passive or as an outcome: "is rejected", "are never returned", "are not listed", "succeeds". */
+/** "Each loan has an `overdue` boolean": a field of what a read answers. */
+const HAS_FIELD = /\b(?:has|have|carr(?:y|ies)|gets?|gains?)\s+(?:an?|the|its)\s+(?:\w+\s+)?`[^`]+`\s+(?:field|flag|boolean|property|attribute|key|value|count|timestamp|date)\b/i;
+/** "The fines list only contains open fines": what a list holds is what the ticket's read answers. */
+const LIST_HOLDS = /\b(?:list|listing|results?|collection)\s+(?:only\s+|never\s+|no\s+longer\s+|always\s+)?(?:contains?|includes?|has|holds?|omits?|excludes?)\b/i;
+const OUTCOME_WORDS = /\b(?:returned|listed|included|excluded|omitted|rejected|refused|denied|accepted|allowed|succeeds?|fails?|sorted|ordered|answered)\b/i;
+/** A refusal with no status named: 400 is assumed, and the brief says so. */
+const REFUSAL = /\b(?:rejected|refused|not\s+accepted|validation\s+fails)\b/i;
+/** A sentence about a function or a module, not about a request: it starts from a name in code, or names a helper. */
+const CODE_SUBJECT = /^\s*(?:[Tt]he\s+)?(?:(?:shared|new|existing)\s+)?(?:`[A-Za-z_$][\w$.]*`|[a-z]+(?:[A-Z][a-z0-9]+)+|[a-z]+(?:_[a-z0-9]+)+)(?:\s+(?:helper|validator|function|util\w*|method))?(?:\s+(?:in|of|from)\s+the\s+[\w-]+(?:\s+[\w-]+)?)?\s+(?:returns?|accepts?|rejects?|throws?|is|adds?|formats?|parses?|converts?|rounds?|computes?|calculates?|strips?|trims?|keeps?|removes?)\b|\b(?:[Hh]elper|[Vv]alidator|[Uu]til(?:ity)?|[Ff]ormatter|[Pp]arser)\b/;
+
+/** The status a refusal in words stands for when the ticket names none ("is rejected"): 400, an assumption. */
+export function refusalStatus(text: string): number | undefined {
+  return REFUSAL.test(text) ? 400 : undefined;
+}
 
 /**
  * A criterion that names no endpoint of its own but describes the response
@@ -659,11 +802,19 @@ export function pickTicketEndpoint(text: string, facts: Pick<CriterionFacts, 'tr
   const byName = named ? eps.find((e) => e.method === named) : undefined;
   if (byName) return { ep: byName, by: 'named' };
   if (new Set(eps.map((e) => `${e.method} ${e.path}`)).size === 1) return { ep: eps[0], by: 'only' };
-  const w = methodFor(text, facts.trigger);
+  const w = methodForProse(text, { routes: [], trigger: facts.trigger });
   if (w.from !== 'default') {
     const match = eps.filter((e) => e.method === w.method);
     if (match.length && new Set(match.map((e) => e.path)).size === 1) return { ep: match[0], by: 'wording' };
   }
+  // a refusal or a validation is about what was sent: the ticket's one write. What is "returned", "listed" or
+  // "sorted" is read: its one read.
+  const distinct = eps.filter((e, i) => eps.findIndex((x) => x.method === e.method && x.path === e.path) === i);
+  const writes = distinct.filter((e) => e.method !== 'GET' && e.method !== 'HEAD');
+  const reads = distinct.filter((e) => e.method === 'GET');
+  // (so is an answer that only a write gets: a conflict, a payload too large, a type not supported, a body not valid)
+  if (writes.length === 1 && (/\b(?:rejected|refused|not\s+accepted|invalid|validation|outside|missing|too\s+(?:long|short|large|big)|duplicate)\b/i.test(text) || /(?<![\w.])(?:409|413|415|422)\b/.test(text))) return { ep: writes[0], by: 'wording' };
+  if (reads.length === 1 && (/\b(?:returned|listed|sorted|ordered|included|excluded|omitted|shown)\b/i.test(text) || LIST_HOLDS.test(text) || HAS_FIELD.test(text))) return { ep: reads[0], by: 'wording' };
   return { ep: eps[0], by: 'first' };
 }
 
@@ -682,9 +833,16 @@ export function applyTicketEndpoint(text: string, facts: CriterionFacts, endpoin
     .map((m, i) => (m ? `${ep.params[i]}=${m[1]}` : ''))
     .filter(Boolean);
   const query = explicitQuery ?? (paramValues.length ? paramValues.join('&') : '');
-  const signal = status !== undefined || facts.statusWords.length > 0 || query !== '' || CALL_WORDS.test(text) || facts.routes.length > 0 || classifyKind(text, facts).kind === 'api';
+  // a sentence about a function ("`isValidCode` returns false for ...") is a unit test, whatever the ticket's endpoint
+  if (status === undefined && CODE_SUBJECT.test(text)) return undefined;
+  const own = classifyKind(text, facts);
+  const strong = status !== undefined || facts.statusWords.length > 0 || query !== '' || CALL_WORDS.test(text) || facts.routes.length > 0 || own.kind === 'api';
+  // the passive forms count unless the sentence is about a screen ("the row is sorted on the page")
+  // a field said to be on each item ("each loan has an `overdue` boolean") is a field of the answer
+  const field = HAS_FIELD.test(text);
+  const signal = strong || ((OUTCOME_WORDS.test(text) || field || LIST_HOLDS.test(text)) && !(own.kind === 'ui-artifact' && own.confidence >= 0.6) && !greenAtBaseByWording(text));
   if (!signal) return undefined;
-  if (status === undefined && (RX.unitWords.test(text) || facts.paths.length)) return undefined;
+  if (status === undefined && !facts.statusWords.length && !REFUSAL.test(text) && (RX.unitWords.test(text) || RX.codeNouns.test(text) || facts.paths.length)) return undefined;
   const segments = new Set(ep.path.split('/').filter(Boolean).map((s) => s.toLowerCase()));
   return {
     ...facts,
@@ -882,7 +1040,11 @@ function singular(s: string): string {
 
 export interface RepoMatch {
   repos: string[];
-  how: 'mention' | 'path' | 'resource' | 'ticket' | 'default' | 'only-repo' | 'given' | 'code' | 'none';
+  /**
+   * `learned`: an earlier answer or correction of the user, used in place of a question or a guess (src/learn/answers.ts).
+   * `role`: the only repository of the right kind (a server, a client); `inherited`: where the ticket's other criteria are.
+   */
+  how: 'mention' | 'path' | 'resource' | 'ticket' | 'default' | 'only-repo' | 'given' | 'code' | 'learned' | 'role' | 'inherited' | 'none';
 }
 
 /** Repos for one criterion; `ticketRepos` are the repos the ticket as a whole mentions. */
@@ -948,6 +1110,8 @@ export interface CheckOrigin {
   method?: string;
   /** Where that method came from (`your answer to Q3`, `corrected: <reason>`). */
   methodFrom?: string;
+  /** For a criterion with no path: the command that finds the route it names in words. */
+  routeSearch?: string;
 }
 
 function q(s: string): string {
@@ -967,6 +1131,15 @@ const READ_VERB = /\b(?:lists?|listing|fetch(?:es|ing)?|retriev(?:e|es|ing)|gets
 /** Verbs of the answer: what follows them describes the response, not the request ("returns the orders added by the user"). */
 const RESPONSE_VERB = /\b(?:returns?|returning|responds?|answers?|includes?|contains?)\b/i;
 
+/** Whether a write verb's plural or bare form stands as a noun: after a determiner or an adjective, or before "are", "is", "of", "that". */
+function nounUse(text: string, index: number, word: string): boolean {
+  if (!/^(?:posts?|places?|updates?|changes?|uploads?|edits?|registers?|adds?)$/i.test(word)) return false;
+  const before = /([A-Za-z0-9]+)\s+$/.exec(text.slice(0, index))?.[1]?.toLowerCase() ?? '';
+  const after = /^\s+([A-Za-z]+)/.exec(text.slice(index + word.length))?.[1]?.toLowerCase() ?? '';
+  if (/^(?:the|a|an|all|no|new|draft|old|these|those|each|every|its|their|our|any|some|other|such|blog|recent|latest|\d+)$/.test(before)) return true;
+  return /s$/i.test(word) && /^(?:are|is|were|was|have|has|had|can|cannot|must|should|will|that|which|of|from|by|older|newer|without|with|added|created|made|written|marked)$/.test(after);
+}
+
 /** The first write verb of a text and where it stands: an active form, a passive one ("is created"), or "newly created". */
 function firstWriteVerb(text: string): { method: string; index: number } | undefined {
   let best: { method: string; index: number } | undefined;
@@ -977,7 +1150,13 @@ function firstWriteVerb(text: string): { method: string; index: number } | undef
       `\\b(?:${active})\\b|\\b(?:is|are|be|been|being|was|were|gets?|got)\\s+(?:${participle})\\b|\\b(?:newly|just)\\s+(?:${participle})\\b|\\b(?:${participle})\\s+(?:through|via|to|at|with|using|without)\\b`,
       'i',
     );
-    const m = re.exec(text);
+    let m = re.exec(text);
+    // a word that is also a noun ("Posts are listed", "the draft posts", "no changes") is not the request's verb
+    for (let guard = 0; m && nounUse(text, m.index, m[0]) && guard < 8; guard++) {
+      const next = new RegExp(re.source, 'gi');
+      next.lastIndex = m.index + m[0].length;
+      m = next.exec(text);
+    }
     if (m && (!best || m.index < best.index)) best = { method, index: m.index };
   }
   return best;
@@ -988,16 +1167,37 @@ function firstWriteVerb(text: string): { method: string; index: number } | undef
  * starts from or what its "when ..." clause says; words after a verb of answering ("returns the orders
  * added by the user") describe the response. `from` says which part decided; `default` means nothing did.
  */
+/** An answer that is a collection ("returns at most 100 products", "returns only open orders"): the request reads. */
+const LIST_ANSWER = /\b(?:returns?|responds?\s+with|answers?\s+with|lists?)\s+(?:at\s+most|at\s+least|up\s+to|no\s+more\s+than|only|all|every|an?\s+(?:empty\s+)?list|the\s+(?:list|first|last|latest|newest|oldest|matching))\b/i;
+
+/**
+ * A sentence without the things in it that are names, not words: its routes, URLs and code-marked text.
+ * `/api/books/search returns ...` does not say "search"; `/api/appointments/:id/cancel` does not say "cancel".
+ */
+export function proseOf(text: string, facts?: Pick<CriterionFacts, 'routes'>): string {
+  let t = text.replace(/https?:\/\/\S+/g, ' ').replace(/`[^`]*`/g, ' ');
+  for (const r of facts?.routes ?? []) if (!r.named) t = t.split(r.path).join(' ');
+  return t.replace(/(^|[\s(`'"])\/[A-Za-z0-9_{}:.\-/?=&<>]+/g, '$1 ');
+}
+
 export function methodFor(text: string, trigger?: CriterionFacts['trigger']): { method: string; from: 'trigger' | 'wording' | 'default' } {
   if (trigger) {
     const t = firstWriteVerb(trigger.text);
     if (t) return { method: t.method, from: 'trigger' };
     if (READ_VERB.test(trigger.text)) return { method: 'GET', from: 'trigger' };
   }
+  // "add a `due` field to the list response" changes what a read answers; it is not a write request
+  if (ADDS_TO_ANSWER.test(text)) return { method: 'GET', from: 'wording' };
   const w = firstWriteVerb(text);
   const answer = [RESPONSE_VERB.exec(text), READ_VERB.exec(text)].filter((m): m is RegExpExecArray => !!m).sort((x, y) => x.index - y.index)[0];
   if (w && (!answer || w.index < answer.index)) return { method: w.method, from: 'wording' };
-  return { method: 'GET', from: READ_VERB.test(text) ? 'wording' : 'default' };
+  return { method: 'GET', from: READ_VERB.test(text) || LIST_ANSWER.test(text) ? 'wording' : 'default' };
+}
+
+/** methodFor over the sentence's own words: routes, URLs and code-marked text are names, never verbs. */
+export function methodForProse(text: string, facts: Pick<CriterionFacts, 'routes' | 'trigger'>): { method: string; from: 'trigger' | 'wording' | 'default' } {
+  const t = facts.trigger;
+  return methodFor(proseOf(text, facts), t ? { ...t, text: proseOf(t.text, facts), rest: proseOf(t.rest, facts) } : undefined);
 }
 
 /** The upper-case HTTP methods a ticket's text names, in the order they first appear (`GET` in the title, `POST` in a criterion). */
@@ -1026,7 +1226,19 @@ export function ticketMethods(ticket: TicketText | undefined): string[] {
   return out;
 }
 
-function defaultStatus(method: string, text: string): number {
+/** Words shown to a person: `shows the price with the note "Daily maximum reached"`. */
+const SHOWS_TEXT = /\b(?:shows?|displays?)\b[^."]{0,60}"[^"]+"/i;
+const CALLS_ROUTE = /\b(?:calls?|fetch(?:es)?|requests?|hits?|quer(?:y|ies)|loads?\s+from)\s+(?:the\s+)?[`'"]?(?:[A-Z]+\s+)?\//;
+const USER_ACTION = /\b(?:press(?:es|ing)?\s+(?:enter|escape|esc|tab|the\b)|click(?:s|ing)?|tap(?:s|ping)?|hover(?:s|ing)?|scroll(?:s|ing)?|keystrokes?|typing|drag(?:s|ging)?|swip(?:es?|ing)|on\s+submit|submit\s+(?:button|search))\b/i;
+const ON_SCREEN = /\b(?:in|from)\s+the\s+(?:URL|address\s+bar)\b|\b(?:browser(?:'s)?\s+back\s+button|page\s+reload|after\s+a\s+reload)\b|\b(?:table|list|row|column|card|field|box|panel|section)\b[^.]{0,30}\b(?:in|on|of)\s+the\s+(?:web\s+app|app|ui|front\s?end|screen|page|website|site|portal|browser)\b[^.]{0,20}\b(?:shows?|displays?|renders?|has|is|are)\b/i;
+
+/** A POST that reads or checks: its path ends in an action that creates nothing. */
+const NOT_CREATING_PATH = /\/(?:search|query|filter|lookup|find|login|logout|validate|verify|check|calculate|preview|export|estimate|quote|simulate)$/i;
+/** "adds a `total` count to its response": the write verb is about the answer, not about the request. */
+const ADDS_TO_ANSWER = /\b(?:adds?|includes?)\b[^.]{0,60}\b(?:to|in)\s+(?:its|the)\s+(?:response|answer|body|payload|result|output|list)\b|\b(?:adds?|includes?)\s+(?:a|an|the)\s+(?:`[^`]+`\s+)?(?:field|column|count|flag|property|header|key)\b/i;
+
+function defaultStatus(method: string, text: string, routePath = ''): number {
+  if (method === 'POST' && (NOT_CREATING_PATH.test(routePath.split('?')[0]) || ADDS_TO_ANSWER.test(text))) return 200;
   if (method === 'POST' && firstWriteVerb(text)?.method === 'POST' && /\b(?:creat|add|register|plac)/i.test(text)) return 201;
   if (method === 'DELETE') return 204;
   return 200;
@@ -1116,8 +1328,9 @@ function buildCheck(id: string, text: string, kind: CriterionKind, facts: Criter
     case 'unit': {
       const proved = gateSpec(text, facts, ticket);
       if (proved) return { check: proved, unclear };
-      const name = `${id}: ${short(text, 50)}`;
-      const command = testCommand(repo, `${id}:`);
+      // the test keeps a descriptive name of its own; the gate learns which test it is from `harness gate link`
+      const name = short(text, 50);
+      const command = testCommand(repo, '<test name>');
       const sig = cliSignals(text);
       let cli = '';
       if (isDocCriterion(text)) {
@@ -1131,10 +1344,10 @@ function buildCheck(id: string, text: string, kind: CriterionKind, facts: Criter
       const noScript = command ? '' : repo ? ' (no test script in package.json: use the repo\'s test runner)' : '';
       const gab = greenAtBaseFor(text, facts, repo);
       if (gab) {
-        const desc = `Unit test named "${name}"${where}${cli}; green at the base commit and must stay green after the change (green-at-base: ${gab})${noScript}`;
+        const desc = `Unit test for "${name}"${where}${cli}; green at the base commit and must stay green after the change (green-at-base: ${gab})${noScript}; link it: harness gate link ${id} --file <test file> --name "<test name>"`;
         return { check: { kind: 'unit', description: desc, ...(command ? { command } : {}), redFirst: false, greenAtBase: true, greenAtBaseReason: gab }, unclear };
       }
-      const desc = `Unit test named "${name}"${where}${cli}; red at the base commit, green after the change${noScript}`;
+      const desc = `Unit test for "${name}"${where}${cli}; red at the base commit, green after the change${noScript}; link it: harness gate link ${id} --file <test file> --name "<test name>"`;
       return { check: { kind: 'unit', description: desc, ...(command ? { command } : {}), redFirst: true }, unclear };
     }
     case 'api': {
@@ -1149,7 +1362,7 @@ function buildCheck(id: string, text: string, kind: CriterionKind, facts: Criter
       } else {
         // the ticket's own word beats a guess: when it names exactly one method anywhere, that is the method
         const named = ticketMethods(ticket);
-        const m = methodFor(text, facts.trigger);
+        const m = methodForProse(text, facts);
         // (a criterion that names a route of its own and whose wording clearly says another kind of request is about
         // another endpoint: "Removing an item through /api/cart/items/:id" in a ticket that names GET /api/cart)
         if (named.length === 1 && !(route && m.from !== 'default' && m.method !== named[0])) {
@@ -1189,28 +1402,50 @@ function buildCheck(id: string, text: string, kind: CriterionKind, facts: Criter
         }
       }
       if (status === undefined) {
-        status = facts.statusWords[0] ?? defaultStatus(method, text);
-        why.push(`status ${status}: ${facts.statusWords.length ? 'read from the wording' : `assumed for ${method}`}`);
-        unclear.push({ criterionId: id, topic: 'status', detail: `${id} names no status code`, assume: `${id}: expected status ${status} for ${method}${facts.statusWords.length ? ' (read from the wording)' : ''}` });
+        const refused = facts.statusWords.length ? undefined : refusalStatus(text);
+        status = facts.statusWords[0] ?? refused ?? defaultStatus(method, text, route?.path);
+        why.push(`status ${status}: ${facts.statusWords.length ? 'read from the wording' : refused ? 'assumed from the wording (a refusal with no status named; 422 or 409 if the service answers so)' : `assumed for ${method}`}`);
+        unclear.push({ criterionId: id, topic: 'status', detail: `${id} names no status code`, assume: `${id}: expected status ${status} for ${method}${facts.statusWords.length ? ' (read from the wording)' : refused ? ' (assumed: the criterion says the request is refused and names no status)' : ''}` });
       }
       if (route) why.push(`route ${route.path.split('?')[0]}: ${origin?.endpoint ?? 'named in the criterion'}`);
       const routePath = route?.path ?? '<route>';
       if (!route) {
-        const kw = (facts.bodyFacts[0] ?? text.split(/\s+/).find((w) => w.length > 4) ?? '').replace(/[^\w-]/g, '');
+        // the thing the endpoint is about: the word before "endpoint"/"route"/"API", else a name in code marks, else the
+        // first telling word of the sentence
+        const about = /\b([A-Za-z][\w-]{2,})\s+(?:endpoints?|routes?|API)\b/.exec(text)?.[1];
+        const kw = ((about && !/^(?:the|this|that|new|existing|same)$/i.test(about) ? about : undefined) ?? facts.bodyFacts[0] ?? text.split(/\s+/).find((w) => w.length > 4) ?? '').replace(/[^\w-]/g, '');
         unclear.push({
           criterionId: id,
           topic: 'route',
           detail: `${id} names no route; find it in the code before writing the check`,
-          command: repo ? `git -C ${q(repo.path)} grep -n -i -e ${q(kw || 'router')} -- "*.ts" "*.js"` : `git grep -n -i -e ${q(kw || 'router')}`,
+          command: origin?.routeSearch ?? (repo ? `git -C ${q(repo.path)} grep -n -i -e ${q(kw || 'router')} -- "*.ts" "*.js"` : `git grep -n -i -e ${q(kw || 'router')}`),
         });
       }
       const parts = ['harness verify drive', `--method ${method}`, `--path ${q(routePath)}`, `--expect-status ${status}`];
       const headers = findHeaders(text);
-      const bodyFacts = facts.bodyFacts.filter((b) => !headers.some((h) => b.toLowerCase().includes(h.name.toLowerCase()) || h.name.toLowerCase().startsWith(b.toLowerCase()) || b === h.value));
+      // fields named the way a screen shows them: their names in the response are found in the code first
+      const shown = displayFields(text);
+      if (shown.length) {
+        const guesses = shown.flatMap(fieldNameGuesses);
+        unclear.push({
+          criterionId: id,
+          topic: 'meaning',
+          detail: `${id} names the fields as a screen shows them (${shown.map((f) => `"${f}"`).join(', ')}); find each one's name in the response before writing the check, then add one --expect-body per field to the run line`,
+          command: repo ? `git -C ${q(repo.path)} grep -n -i ${guesses.slice(0, 12).map((g) => `-e ${q(g)}`).join(' ')}` : `git grep -n -i ${guesses.slice(0, 12).map((g) => `-e ${q(g)}`).join(' ')}`,
+        });
+        why.push(`fields ${shown.map((f) => `"${f}"`).join(', ')}: named as a screen shows them; their names in the response come from the code`);
+      }
+      const bodyFacts = facts.bodyFacts.filter((b) => !shown.some((f) => f.toLowerCase().includes(b.toLowerCase()))).filter((b) => !headers.some((h) => b.toLowerCase().includes(h.name.toLowerCase()) || h.name.toLowerCase().startsWith(b.toLowerCase()) || b === h.value));
       for (const b of bodyFacts.slice(0, 5)) parts.push(`--expect-body ${q(b)}`);
       for (const h of headers) parts.push(expectHeaderArg(h));
-      const body = (bodyFacts.length ? `; body has ${bodyFacts.map((b) => `"${b}"`).join(', ')}` : '') + (headers.length ? `; header ${headers.map((h) => (h.value ? `${h.name} contains "${h.value}"` : `${h.name} present`)).join(', ')}` : '');
-      const nf = facts.measures.find((m) => m.unit === 'ms' || m.unit === 's');
+      const body =
+        (bodyFacts.length ? `; body has ${bodyFacts.map((b) => `"${b}"`).join(', ')}` : '') +
+        (shown.length ? `; body has the fields shown as ${shown.map((f) => `"${f}"`).join(', ')} (their names in the response: see the observation)` : '') +
+        (headers.length ? `; header ${headers.map((h) => (h.value ? `${h.name} contains "${h.value}"` : `${h.name} present`)).join(', ')}` : '');
+      // a time is a limit on the answer only when the sentence is about speed ("responds within 300 ms"); "cached for
+      // 60 seconds", "expires after 30 s" are behaviour
+      const speed = /\b(?:responds?|response\s+time|latency|within|under|in\s+less\s+than|faster|slower|takes?|p\d\d|timeout|times?\s+out)\b/i.test(text);
+      const nf = facts.measures.find((m) => (m.unit === 'ms' || m.unit === 's') && (m.metric || speed));
       if (nf) parts.push(`--repeat 20 --expect-${nf.metric && /^p\d+$/.test(nf.metric) ? nf.metric : 'p95'}-ms ${nf.unit === 's' ? nf.value * 1000 : nf.value}`);
       // the artefact is linked to this criterion by name (two criteria may share a route)
       parts.push(`--criterion ${id}`);
@@ -1222,12 +1457,12 @@ function buildCheck(id: string, text: string, kind: CriterionKind, facts: Criter
         };
       }
       // a status-only expectation on a known route: a live drive, or a unit test that names the route, proves it
-      const statusOnly = !!route && !bodyFacts.length && !headers.length && !nf && !facts.tables.length && !facts.columns.length;
+      const statusOnly = !!route && !bodyFacts.length && !shown.length && !headers.length && !nf && !facts.tables.length && !facts.columns.length;
       if (statusOnly) {
         return {
           check: {
             kind: 'e2e-http',
-            description: `${method} ${routePath} -> ${status}${where}; live drive, or a unit test named "${id}:" that names the route "${method} ${routePath}"`,
+            description: `${method} ${routePath} -> ${status}${where}; live drive, or a unit test that names the route "${method} ${routePath}", linked with harness gate link ${id} --file <test file> --name "<test name>"`,
             command: parts.join(' '),
             redFirst: true,
             liveOptional: true,
@@ -1352,7 +1587,7 @@ export function forksFor(id: string, text: string, kind: CriterionKind, facts: C
     });
   }
   const access = /\b(only (?:admins?|managers?|owners?|authori[sz]ed|logged[- ]in|signed[- ]in|staff|the owner)|permissions?|roles?|authori[sz](?:ed|ation)|access control|restricted|not (?:be )?(?:visible|accessible) to)\b/i.exec(text);
-  if (access && !facts.statuses.some((s) => s === 401 || s === 403 || s === 404)) {
+  if (access && ![...facts.statuses, ...facts.statusWords].some((s) => s === 401 || s === 403 || s === 404)) {
     out.push({
       criterionId: id,
       topic: 'security',
@@ -1378,7 +1613,8 @@ export function forksFor(id: string, text: string, kind: CriterionKind, facts: C
       uncertainty: 2,
     });
   }
-  if (kind === 'ui-artifact' && /\b(message|text|wording|label|copy|title|tooltip|placeholder|error message|notification)\b/i.test(text) && !facts.quoted.length) {
+  // (a text to show with no wording given; "has a visible label" asks for the label to exist, not for its words)
+  if (kind === 'ui-artifact' && /\b(message|text|wording|label|copy|title|tooltip|placeholder|error message|notification)\b/i.test(text) && !facts.quoted.length && /\b(?:shows?|displays?|says|reads|with\s+the\s+(?:text|message|wording))\b/i.test(text) && !/\bhas\s+an?\s+(?:\w+\s+)?(?:label|title|tooltip|placeholder)\b/i.test(text)) {
     out.push({
       criterionId: id,
       topic: 'ux',

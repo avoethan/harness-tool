@@ -106,7 +106,7 @@ test('acceptance: intake -> brief -> phase tests -> writeup with every criterion
     assert.ok(brief.criteria.every((c: { check?: { redFirst?: boolean } }) => c.check?.redFirst === true), 'every criterion has a red-first check');
     assert.equal(brief.baseShas[repoId], base);
     assert.equal(fs.readFileSync(path.join(home, 'runs', repoId, 'current-task'), 'utf8').trim(), id);
-    assert.match(intake.stdout, /npm test -- --test-name-pattern "AC4:"/);
+    assert.match(intake.stdout, /npm test -- --test-name-pattern "<test name>"/);
 
     // 2. tests phase, a test file and code change, implement phase
     const ph = cli(root, ['phase', 'tests'], repo);

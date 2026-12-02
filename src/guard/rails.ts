@@ -70,7 +70,8 @@ export const HARNESS_ADMIN_SECOND: Record<string, Set<string>> = {
   db: new Set(['mark', 'unmark']),
   // record, probe-mode and probe-hook write self-check evidence the user reads; only the user produces it
   selfcheck: new Set(['probe-files', 'record', 'probe-mode', 'probe-hook']),
-  learn: new Set(['review']),
+  // forget removes what intake learned from the user's own answers (src/learn/answers.ts); `learn show` only reads and stays allowed
+  learn: new Set(['review', 'forget']),
   // re-recording the start snapshot after the agent's own edits would hide them from the gate
   task: new Set(['snapshot']),
   // the agent-files record is the starting point `harness changes` compares against; re-recording would hide edits
@@ -160,6 +161,10 @@ export function githubReviewVerdictIsNotComment(args: string[]): boolean {
     const value = a.startsWith('-') && a.includes('=') ? a.slice(a.indexOf('=') + 1) : a;
     return OTHER_VERDICT_RE.test(value.trim());
   });
+}
+/** The forms of `harness correct` that say a criterion is already done: the user's to approve under every setting but `user`. */
+export function correctNeedsApproval(args: string[]): boolean {
+  return args.some((a) => /^--(?:existing-test|test-name|keeps-passing)(?:=|$)/i.test(a));
 }
 export const HARNESS_ASK: HarnessAskRule[] = [
   {

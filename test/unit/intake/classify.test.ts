@@ -130,8 +130,8 @@ test('unit check commands follow the repo test runner and package manager', () =
   const r = checkFor('AC1', 'The function rounds half up', 'unit', extractFacts('The function rounds half up'), byName('orders-api'));
   assert.equal(r.check!.kind, 'unit');
   assert.equal(r.check!.redFirst, true);
-  assert.equal(r.check!.command, 'npm test -- -t "AC1:"');
-  assert.match(r.check!.description, /Unit test named "AC1: The function rounds half up" in orders-api/);
+  assert.equal(r.check!.command, 'npm test -- -t "<test name>"');
+  assert.match(r.check!.description, /Unit test for "The function rounds half up" in orders-api.*link it: harness gate link AC1 --file <test file> --name "<test name>"/);
 });
 
 test('api checks: verify drive with method, status and body; defaults are logged as assumptions; missing route is observable', () => {
@@ -160,7 +160,7 @@ test('api checks: a status-only expectation is liveOptional; body, header, datab
   assert.equal(only.check!.liveOptional, true);
   assert.equal(only.check!.liveOptionalRoute, 'GET /health');
   assert.equal(only.check!.redFirst, true);
-  assert.match(only.check!.description, /live drive, or a unit test named "AC1:" that names the route "GET \/health"/);
+  assert.match(only.check!.description, /live drive, or a unit test that names the route "GET \/health", linked with harness gate link AC1/);
   assert.equal(only.check!.command, 'harness verify drive --method GET --path /health --expect-status 200 --criterion AC1', 'the run line is unchanged');
   for (const t of [
     'GET /orders/:id returns total',

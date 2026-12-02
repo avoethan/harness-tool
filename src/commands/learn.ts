@@ -28,9 +28,15 @@
  *   harness learn gc [--json]        rot control (lists; never deletes)
  *   harness learn stats [--json]     repeat corrections per class, before and after the enforcer landed
  *   harness learn list [--json] | show <lesson>
+ *   harness learn show [--json]
+ *       What intake learned from the user's answers and corrections (src/learn/answers.ts): each
+ *       remembered default with its count and when it was last used. Read-only.
+ *   harness learn forget <id> | forget --all
+ *       Remove one of those remembered defaults, or all of them (the user's; the guard blocks it from agents).
  *
  * Exit codes: 0 ok; 1 failure (not proven, a refusal, a rejected import); 2 usage; 4 refused by a rail (team repository, or the applier's rail).
  */
+import { agentShell } from '../lib/person';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { CommandMeta } from '../cli';
@@ -45,17 +51,19 @@ import { computeStats, formatStats } from '../learn/stats';
 import { formatGc, gcReport, applyGcMarks } from '../learn/gc';
 import { cycleSettings, formatCycle, importJudgment, runCycle } from '../learn/cycle';
 import { RETRO_WINDOW_DAYS, writeRetroBundle } from '../learn/retro';
+import { describeIntakeLesson, forgetIntakeLessons, intakeLessonsPath, isIntakeLessonId, learnSettings, listIntakeLessons, DEFAULT_LEARN_AFTER } from '../learn/answers';
+import { loadConfig, repoIdFor } from '../lib/config';
 import { buildLearnDigest, formatLearnDigest, loadDigestState, writeLearnDigest } from '../learn/digest';
 
 export const meta: CommandMeta = {
   name: 'learn',
   summary: 'Learning loop: scan captured corrections, prove enforcers, review',
   usage:
-    'harness learn --scan [--since <date>] [--token-cap <n>] [--json] | --import-judgment <id> | cycle [--task <id>] [--repo <path>] [--since <date>] [--json] | retro [--since <date|Nd>] [--json] | prove <lesson> [--fixture <file>] [--repo <path>] | review [--approve <id>]... [--reject <id>]... [--expire <id>]... [--renew <id>]... [--revert <id>]... [--json] | digest [--since <7d|date>] [--mark-read] [--json] | gc | stats | list | show <lesson>',
-  examples: ['harness learn cycle', 'harness learn --scan', 'harness learn prove l-rule-logging-no-console-3fa2c1', 'harness learn review', 'harness learn digest', 'harness learn stats'],
+    'harness learn --scan [--since <date>] [--token-cap <n>] [--json] | --import-judgment <id> | cycle [--task <id>] [--repo <path>] [--since <date>] [--json] | retro [--since <date|Nd>] [--json] | prove <lesson> [--fixture <file>] [--repo <path>] | review [--approve <id>]... [--reject <id>]... [--expire <id>]... [--renew <id>]... [--revert <id>]... [--json] | digest [--since <7d|date>] [--mark-read] [--json] | gc | stats | list | show [<lesson>] [--json] | forget (<id> | --all)',
+  examples: ['harness learn cycle', 'harness learn --scan', 'harness learn prove l-rule-logging-no-console-3fa2c1', 'harness learn review', 'harness learn digest', 'harness learn stats', 'harness learn show', 'harness learn forget in-3fa2c1b0', 'harness learn forget --all'],
 };
 
-const BOOLEANS = new Set(['json', 'scan', 'help', 'h', 'yes', 'mark-read']);
+const BOOLEANS = new Set(['json', 'scan', 'help', 'h', 'yes', 'mark-read', 'all']);
 
 function usage(msg: string): number {
   process.stderr.write(`learn: ${msg}\nUsage: ${meta.usage}\n`);
@@ -111,7 +119,9 @@ export async function main(argv: string[]): Promise<number> {
     case 'list':
       return listMode(json);
     case 'show':
-      return showMode(a.positional[1]);
+      return a.positional[1] && !isIntakeLessonId(a.positional[1]) ? showMode(a.positional[1]) : intakeShowMode(a.positional[1], json);
+    case 'forget':
+      return forgetMode(a.positional[1], flagBool(a, 'all'), json);
     case undefined:
       process.stdout.write(`${meta.usage}\n\n`);
       return listMode(false);
@@ -218,11 +228,6 @@ async function digestMode(a: ReturnType<typeof parseArgv>, json: boolean): Promi
   return 0;
 }
 
-/** Variables an agent's shell carries (Claude Code, the harness's own agent runs, Codex's sandbox): the first one set, or null. */
-const AGENT_SHELL_VARS = ['CLAUDECODE', 'HARNESS_AGENT', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED'];
-function agentShell(): string | null {
-  return AGENT_SHELL_VARS.find((v) => !!process.env[v]) ?? null;
-}
 
 function proveMode(id: string | undefined, fixture: string | undefined, repo: string | undefined, json: boolean): number {
   if (!id) return usage('prove needs a lesson id (harness learn list)');
@@ -329,5 +334,55 @@ function showMode(id: string | undefined): number {
     return 1;
   }
   process.stdout.write(JSON.stringify(l, null, 2) + '\n');
+  return 0;
+}
+
+/** `harness learn show [in-<id>]`: what intake learned from the user's answers and corrections. */
+function intakeShowMode(id: string | undefined, json: boolean): number {
+  const config = loadConfig();
+  const settings = learnSettings(config);
+  const all = listIntakeLessons();
+  const lessons = id ? all.filter((l) => l.id === id) : all;
+  if (id && !lessons.length) {
+    process.stderr.write(`learn: no remembered answer ${id} (harness learn show lists them)\n`);
+    return 1;
+  }
+  if (json) {
+    out(true, { learn: settings ? 'on' : 'off', learnAfter: settings?.after ?? config?.intake?.learnAfter ?? DEFAULT_LEARN_AFTER, file: intakeLessonsPath(), lessons }, '');
+    return 0;
+  }
+  const after = settings?.after ?? DEFAULT_LEARN_AFTER;
+  const names = new Map((config?.repos ?? []).map((r) => [repoIdFor(r.path), r.name ?? path.basename(r.path)] as const));
+  const nameOf = (rid: string) => names.get(rid) ?? rid;
+  const L: string[] = [];
+  L.push(settings ? `Intake remembers your answers and corrections, and uses one in place of the question once it was given ${after} time(s) (intake.learnAfter). Every use is listed in the brief; harness correct overturns it.` : 'Intake learning is off (intake.learn off): nothing below is used, and nothing new is recorded.');
+  if (!lessons.length) L.push('Nothing remembered yet: answer an intake question or run harness correct, and it appears here.');
+  else {
+    const here = new Set(names.keys());
+    const mine = (l: (typeof lessons)[number]) => l.scope.length === here.size && l.scope.every((x) => here.has(x));
+    const local = lessons.filter(mine);
+    const other = lessons.filter((l) => !mine(l));
+    for (const l of local) L.push(describeIntakeLesson(l, after, nameOf, all));
+    if (other.length) {
+      L.push('', `From other sets of repositories (not used with the repositories configured now): ${other.length}`);
+      for (const l of other) L.push(describeIntakeLesson(l, after, nameOf, all));
+    }
+    L.push('', 'Remove one: harness learn forget <id>   all of them: harness learn forget --all   (in your own terminal)');
+  }
+  process.stdout.write(L.join('\n') + '\n');
+  return 0;
+}
+
+/** `harness learn forget <id> | --all`: the user takes a remembered answer back. */
+function forgetMode(id: string | undefined, all: boolean, json: boolean): number {
+  if (all === !!id) return usage('forget takes one id from harness learn show, or --all (not both)');
+  if (id && !isIntakeLessonId(id)) return usage(`forget takes an id from harness learn show (in-<8 characters>), not ${JSON.stringify(id.slice(0, 40))}; lessons of the learning loop are decided with harness learn review`);
+  const removed = forgetIntakeLessons(all ? 'all' : (id as string));
+  if (!removed && !all) {
+    process.stderr.write(`learn: no remembered answer ${id} (harness learn show lists them)\n`);
+    return 1;
+  }
+  instrument({ event: 'learn.forget', counts: { removed, all: all ? 1 : 0 } });
+  out(json, { removed }, removed ? `Forgot ${removed} remembered answer(s). Intake asks again where it used ${removed === 1 ? 'it' : 'them'}.\n` : 'Nothing was remembered; nothing to forget.\n');
   return 0;
 }

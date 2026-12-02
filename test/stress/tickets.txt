@@ -1,0 +1,769 @@
+Invented tickets for the intake stress run (test/stress/run-stress.ts). Every name is made up.
+A ticket starts at a line "=== <id> ===" and runs to the next such line. Leading/trailing blank lines are trimmed.
+
+=== T01 ===
+Title: Order summary for the account page
+
+Description:
+Shoppers want to see how much they spent this year.
+
+Acceptance Criteria:
+1. GET /api/orders/summary returns 200 with `totalSpent` and `orderCount`.
+2. GET /api/orders/summary returns 401 when the shopper is not signed in.
+3. The account page shows the total spent next to the order count.
+
+=== T02 ===
+# Reserve a book from the catalogue
+
+Readers can reserve a book that is on loan.
+
+## Acceptance
+- POST /api/reservations creates a reservation and returns 201
+- A second reservation of the same book by the same reader returns 409
+- The reservation is stored in the reservations table with status `waiting`
+
+## Notes
+- The reservations table already exists
+- Do not touch the loans module
+
+=== T03 ===
+Title: Cancel an appointment
+
+Acceptance Criteria
+
+Scenario: patient cancels in time
+Given an appointment more than 24 hours away
+When the patient sends DELETE /api/appointments/:id
+Then the response is 204
+And the slot is free again
+
+Scenario: too late
+Given an appointment less than 24 hours away
+When the patient sends DELETE /api/appointments/:id
+Then the response is 409 with the message "Too late to cancel"
+
+=== T04 ===
+# Loan renewals
+
+Readers renew a loan themselves.
+
+## Acceptance criteria
+
+| ID | Criterion | Notes |
+|----|-----------|-------|
+| AC1 | GET /api/loans/:id/renewals returns `remaining` | new field |
+| AC2 | POST /api/loans/:id/renew answers 409 when no renewals remain | |
+| AC3 | A renewed loan's due date moves 14 days later | |
+
+=== T05 ===
+Summary: Low stock warning
+
+Description:
+Shop staff need to know when a product is nearly sold out.
+
+Acceptance criteria:
+The stock endpoint GET /api/stock/:isbn returns a `low` flag when fewer than 5 copies are left. The flag is false for products that are not tracked. The web badge shows "Low stock" in red when the flag is set.
+
+=== T06 ===
+Title: Show delivery details on the order
+
+Acceptance Criteria:
+- GET /api/orders/:id additionally returns:
+  - carrier
+  - trackingCode
+  - estimatedDelivery
+- Orders that have not shipped return null for all three
+
+=== T07 ===
+LIB-482 Unknown book id
+
+The book page crashes for an id that does not exist.
+
+AC: GET /api/books/:id returns 404 for an unknown id
+
+=== T08 ===
+## Booking confirmation email
+
+- [ ] A confirmation email is sent when a booking is created
+- [ ] The email contains the clinic address and the appointment time
+- [x] The email template exists
+- [ ] POST /api/bookings still returns 201
+
+Not in scope: SMS reminders.
+
+=== T09 ===
+h2. Background
+The export button on the loans screen does nothing for big libraries.
+
+h2. Acceptance Criteria
+# {{GET /api/loans/export}} returns a CSV with header {{Content-Type: text/csv}}
+# The export contains one line per loan:
+{code}
+loanId,bookTitle,dueDate
+17,Dune,2030-01-05
+{code}
+# Exports with more than 10000 loans answer 413
+* Only librarians may export
+
+h2. Technical notes
+* Stream the file, do not build it in memory
+* See [the streaming guide|https://wiki.example.test/streaming]
+
+=== T10 ===
+h1. Doctor availability API
+
+h3. Acceptance criteria
+||Case||Expected||
+|GET /api/doctors with no filter|200 and every active doctor|
+|GET /api/doctors?speciality=cardio|only cardiologists|
+|GET /api/doctors?speciality=unknown|400|
+
+h3. Out of scope
+* Pagination
+
+=== T11 ===
+# Faster catalogue search
+
+Search is slow because we scan every title.
+
+## Done when
+- POST /api/books/search returns results in under 500 ms for a 3-letter query
+- The books table has an index on title
+- Existing search tests still pass
+
+=== T12 ===
+Title: Gift wrap option
+
+Requirements:
+* The checkout page has a "Gift wrap" checkbox
+* POST /api/orders accepts `giftWrap: true` and stores it in orders.gift_wrap
+* Gift wrap adds 2.50 to the order total
+
+Open questions:
+* Do we wrap digital products?
+
+=== T13 ===
+Ticket: SHOP-77
+Summary: Remove the legacy coupon endpoint
+
+Definition of Done
+1. DELETE the route /api/coupons/legacy from the server
+2. Calling /api/coupons/legacy answers 410
+3. The README no longer mentions legacy coupons
+
+=== T14 ===
+Reader notes on a loan
+
+Librarians want to leave a note on a loan. The loan detail endpoint GET /api/loans/:id should include the note text. A note must not be longer than 500 characters; longer notes should be rejected with 400. Notes are only visible to librarians.
+
+=== T15 ===
+Add a CSV export to the loans page
+
+Librarians keep asking for a way to get all current loans into a spreadsheet. Put an "Export CSV" button next to the filter. The file has one row per loan with the reader name, the book title and the due date.
+
+=== T16 ===
+Title: Postcode validation at checkout
+
+Acceptance Criteria:
+1. POST /api/orders answers 400 when the postcode
+   is not valid for the chosen country, and the body
+   names the field `postcode`.
+2. The shared validator `isValidPostcode` accepts
+   Dutch postcodes with or without a space
+   (1234AB and 1234 AB).
+3. The checkout form shows the error under the
+   postcode field.
+
+=== T17 ===
+**Summary:** Waiting list for full clinics
+
+**Acceptance Criteria**
+- POST /api/waiting-list returns 201 and the position in the queue
+- A patient already on the list gets 409
+
+**Tech approach**
+- Reuse the bookings table with status `waiting`
+- Add a partial index
+
+**Out of scope**
+- Notifications when a slot frees up
+
+=== T18 ===
+# Price history endpoint
+
+## Description
+Marketing wants the last prices of a product.
+
+| Field | Type | Meaning |
+|-------|------|---------|
+| price | number | price in cents |
+| from  | date | first day of that price |
+
+## Links
+- https://design.example.test/price-history
+- Related: SHOP-12, SHOP-19
+
+## Acceptance Criteria
+- GET /api/products/:id/prices returns the last 10 prices, newest first
+- An unknown product returns 404
+
+=== T19 ===
+## 🎯 Goal
+Patients can reschedule without calling.
+
+## ✅ Acceptance criteria (must have)
+1. PATCH /api/appointments/:id with a new `slotId` returns 200
+2. Rescheduling to a taken slot returns 409
+
+## 🧪 How to test
+1. Log in as a patient
+2. Open an appointment
+3. Pick another slot
+
+=== T20 ===
+Title: Cart total wrong after removing an item
+
+Steps to reproduce:
+1. Add two books to the cart
+2. Remove one via DELETE /api/cart/items/:id
+3. Call GET /api/cart
+
+Expected result:
+The total equals the price of the remaining book.
+
+Actual result:
+The total still includes the removed book.
+
+=== T21 ===
+Bug: wrong status for a double booking
+
+Environment: staging
+Steps:
+1. Book slot 12 as patient A
+2. Book slot 12 as patient B
+
+Expected: the second POST /api/bookings answers 409
+Actual: it answers 500
+
+=== T22 ===
+h2. Scope
+* New endpoint GET /api/readers/:id/fines returning the open fines
+* Fines older than 5 years are not returned
+
+h2. Out of scope
+* Paying fines online
+
+=== T23 ===
+*Story*
+As a shopper I want to save my basket for later.
+
+*Acceptance Criteria*
+* Saved baskets
+** POST /api/cart/save returns 201 with a {{savedId}}
+** GET /api/cart/saved lists the saved baskets
+* Limits
+** A shopper can keep at most 5 saved baskets; the sixth answers 409
+
+=== T24 ===
+Title: Filter appointments by doctor
+
+Acceptance criteria
+
+Must have:
+- GET /api/appointments?doctorId=7 returns only that doctor's appointments
+- An unknown doctorId returns an empty list, not an error
+
+Nice to have:
+- The filter is remembered in the URL of the portal
+
+=== T25 ===
+h2. Story
+As a librarian I want to block a reader with unpaid fines.
+
+{panel:title=Acceptance Criteria}
+* PUT /api/readers/:id/block answers 204
+* A blocked reader gets 403 from POST /api/loans
+{panel}
+
+=== T26 ===
+## Free slots per day
+
+## Acceptance Criteria
+
+1. `GET /api/slots?date=2030-01-05` returns the free slots of that day:
+
+   ```json
+   [{ "slotId": 12, "start": "09:00" }]
+   ```
+
+2. A date in the past returns 400.
+3. The response is cached for 60 seconds (`Cache-Control: max-age=60`).
+
+=== T27 ===
+Title: Hide prices for logged-out visitors
+
+Acceptance Criteria:
+- GET /api/products returns no `price` field without a session
+- GET /api/products returns `price` for a signed-in shopper
+
+FYI the mobile app already hides prices, so nothing changes there.
+
+Thanks!
+
+=== T28 ===
+SHOP-301: Loyalty points
+
+As a shopper I earn points for every order.
+
+AC-1: An order of 20.00 earns 20 points
+AC-2: GET /api/loyalty returns the balance as `points`
+AC 3 - Points expire after 12 months
+
+=== T29 ===
+Title: Show overdue loans to the reader
+
+Acceptance Criteria:
+1. The loans list endpoint returns only the signed-in reader's loans
+2. Each loan in the list has an `overdue` boolean
+3. Posts to the renew endpoint for an overdue loan are refused with 409
+
+=== T30 ===
+Title: Search books by author
+
+Acceptance Criteria:
+- POST /api/books/search with `{ "author": "Le Guin" }` returns the matching books
+- The search endpoint /api/books/search adds a `total` count to its response
+- An empty body is answered with 400
+
+=== T31 ===
+Title: Limit search results
+
+Acceptance Criteria:
+- /api/books/search returns at most 50 books
+- /api/books/search answers 400 when `limit` is above 50
+
+=== T32 ===
+Title: Monthly sales report
+
+Acceptance Criteria:
+1. The dashboard creates a monthly report view with one bar per week
+2. GET /api/reports/monthly creates no new rows and returns the totals per week
+3. Managers can add the report to their favourites
+
+=== T33 ===
+Title: Blog posts on the shop home page
+
+Acceptance Criteria:
+- Posts are listed newest first at /api/posts
+- Posts added today carry a `isNew` flag
+- Draft posts are never returned
+
+=== T34 ===
+Title: Cart quantity
+
+Description:
+The cart API is PATCH /api/cart/items/:id for a quantity change and GET /api/cart for the content.
+
+Acceptance Criteria:
+- After the quantity is updated, /api/cart returns the updated list with the new line totals
+- A quantity of 0 removes the line
+- A negative quantity is rejected
+
+=== T35 ===
+Title: Due date in the loans list
+
+Acceptance Criteria:
+- Add a column `due_date` to the loans list response
+- The loans table in the web app shows it as "Due"
+
+=== T36 ===
+Title: Shipped orders cannot be deleted
+
+Acceptance Criteria:
+1. The delete button is hidden for orders that have shipped
+2. DELETE /api/orders/:id answers 409 for a shipped order
+3. Users can still delete draft orders
+
+=== T37 ===
+Title: Search from the header
+
+Acceptance Criteria:
+- Pressing Enter in the header search box submits the search and opens /search?q=<term>
+- Submit search calls /api/books/search once, not on every keystroke
+- With no results the page shows "No books found"
+
+=== T38 ===
+Title: POST /api/bookings validation
+
+Acceptance Criteria:
+1. Creating a booking with a date in the past is rejected
+2. Creating a booking without a patient is rejected with a validation error
+3. A valid booking succeeds
+
+=== T39 ===
+Title: Loan detail errors
+
+Description:
+GET /api/loans/:id is the loan detail endpoint.
+
+Acceptance Criteria:
+- Requesting a loan that does not exist returns not found
+- Requesting another reader's loan is forbidden
+- Requesting a loan without signing in is unauthorised
+
+=== T40 ===
+Title: Only librarians delete books
+
+Acceptance Criteria:
+- A reader without the librarian role is forbidden from calling DELETE /api/books/:id
+- A librarian gets 204
+
+=== T41 ===
+Update contact details
+
+AC:
+1. PUT /api/profile replaces the phone number and responds with no content
+2. PUT /api/profile with an invalid phone number is a bad request
+3. Reading the profile afterwards shows the new number
+
+=== T42 ===
+Title: Book cover upload
+
+Acceptance criteria:
+* Uploading a cover: POST /api/books/:id/cover accepts multipart/form-data and returns 201 with the `url`
+* Files over 2 MB get 413
+* Only JPEG and PNG are accepted; anything else gets 415
+
+=== T44 ===
+Title: Add GET /api/doctors/:id/slots
+
+Acceptance Criteria:
+- Returns the free slots of the next 7 days
+- Unknown doctor: 404
+- Slots in the past are never returned
+- Sorted by start time
+
+=== T45 ===
+Title: Reviews API
+
+Description:
+Two new endpoints: POST /api/books/:id/reviews and GET /api/books/:id/reviews.
+
+Acceptance Criteria:
+1. Creating a review returns 201 and the review id
+2. Listing reviews returns them newest first
+3. A rating outside 1-5 is rejected with 422
+4. Reviews of a hidden book are not listed
+
+=== T46 ===
+Title: Export respects the date filter
+
+Acceptance Criteria:
+- The exportOrders endpoint only includes orders between `from` and `to`
+- The exportOrders endpoint answers 400 when `from` is after `to`
+
+=== T47 ===
+Title: Order filters
+
+AC
+- GET https://shop.example.test/api/orders?status=open returns only open orders
+- GET https://shop.example.test/api/orders?status=bogus returns 400
+- https://shop.example.test/api/orders/{id} returns the order with its lines
+
+=== T48 ===
+Title: Copies of a book
+
+Acceptance Criteria:
+1. A copy that belongs to another book gives 404 (GET /api/books/{bookId}/copies/:copyId).
+2. The copies list, '/api/books/{bookId}/copies', is sorted by shelf mark.
+3. Call "/api/books/{bookId}/copies?available=true": only copies on the shelf are returned.
+
+=== T49 ===
+Title: Doctors admin
+
+Acceptance Criteria:
+- `get /api/doctors` lists doctors alphabetically
+- POST:/api/doctors needs the admin key, else 401
+- DELETE/api/doctors/:id → 204
+
+=== T50 ===
+Title: More fields on reading lists
+
+Acceptance Criteria:
+- The existing reading-list route also returns `sharedWith`
+- The `readingList` endpoint returns 404 for a list of another reader
+- the reading_list API accepts a `sort` parameter
+
+=== T51 ===
+Title: Tracking code for shipped orders
+
+Acceptance Criteria:
+- The orders endpoint returns `trackingCode` for shipped orders
+- The order detail endpoint returns `carrier` as well
+- Neither field is present for orders that have not shipped
+
+=== T52 ===
+Title: Filter books by genre (GraphQL)
+
+Acceptance Criteria:
+- The `books` query accepts a `genre` argument and returns only books of that genre
+- The `borrowBook` mutation returns an error with code `LOAN_LIMIT` when the reader has 5 loans
+- Introspection still lists the `Book.genre` field
+
+=== T53 ===
+Title: Empty basket redirect
+
+Acceptance Criteria:
+- The /checkout page returns the shopper to /cart when the basket is empty
+- /cart shows "Your basket is empty" with a link to /products
+- The header basket icon shows a count of 0
+
+=== T54 ===
+Title: Chat commands for the clinic bot
+
+Acceptance Criteria:
+- Typing /cancel in the chat cancels the next appointment after a confirmation
+- The bot answers "Unknown command" for anything else starting with a /
+- Prices are shown per visit, e.g. 30 EUR/visit, and the on/off switch for reminders keeps its state
+- Logs go to /var/log/clinic-bot/ and never contain the patient name
+
+=== T55 ===
+Title: Move the rate limiter
+
+Acceptance Criteria:
+- src/middleware/rateLimit.js is moved to src/lib/rateLimit.js and app.js imports it from there
+- /api/orders still answers 429 after 100 requests per minute
+- No behaviour change for the other routes
+
+=== T56 ===
+Title: ISBN-13 check digit
+
+Acceptance Criteria:
+1. `isValidIsbn` returns false for an ISBN-13 with a wrong check digit
+2. POST /api/stock answers 400 for an invalid ISBN
+3. The stock form shows "Invalid ISBN" before submitting
+
+=== T57 ===
+Title: Shipping email
+
+Acceptance Criteria:
+- When an order is marked shipped, the `order.shipped` event is published
+- The mailer consumes `order.shipped` and sends the "Your order is on its way" email
+- The email contains the tracking link
+
+=== T58 ===
+Title: Renewal limits
+
+Acceptance Criteria:
+- /loans/:id/renewals returns `remaining`
+- /loans/:id/renew answers 409 when the limit is reached
+- The loans screen disables the Renew button when `remaining` is 0
+
+=== T59 ===
+Title: Booking needs a slot
+
+Acceptance Criteria:
+- /api/appointments answers 400 when `slotId` is missing from the body
+- /api/appointments/:id returns the `doctorName`
+
+=== T60 ===
+Title: Double booking
+
+Acceptance Criteria:
+- /api/slots returns the free slots for `date`
+- The bookings API route rejects a booking for a slot that is already taken with 409
+- The booking page shows "This slot was just taken"
+
+=== T61 ===
+Title: Late cancellation
+
+Acceptance Criteria:
+- /api/appointments/:id/cancel returns 409 when the appointment has already started
+- /api/doctors returns `nextFreeSlot` for every doctor
+
+=== T63 ===
+Title: Stock badge
+
+Acceptance Criteria:
+- GET /api/stock/:isbn returns `copies`
+- The web package shows a green badge when `copies` is above 0
+- The shared `formatIsbn` helper adds the hyphens
+
+=== T64 ===
+Title: Order history empty state
+
+Acceptance Criteria:
+- With no orders, the order history page shows "No orders yet" and a button "Start shopping"
+- The button links to the catalogue
+- On mobile the illustration is hidden
+
+=== T65 ===
+Title: Track cancellations
+
+Acceptance Criteria:
+- A migration adds a nullable `cancelled_at` column to the appointments table
+- Existing rows keep NULL
+- The down migration drops the column again
+
+=== T66 ===
+Title: Shorter sessions
+
+Acceptance Criteria:
+- `SESSION_TTL_MINUTES` defaults to 30 in config/default.json
+- The value can be overridden with the environment variable of the same name
+- No other file changes
+
+=== T67 ===
+Title: Extract price rounding
+
+Description:
+Rounding is copy-pasted in three places.
+
+Acceptance Criteria:
+- Price rounding is extracted into a helper function in src/money.js
+- No behaviour change: GET /api/cart returns the same totals as before
+- All existing tests pass
+
+=== T68 ===
+Title: Catalogue speed
+
+Acceptance Criteria:
+- GET /api/books responds in under 300 ms at p95 with 10000 books
+- The catalogue page feels fast on a slow connection
+
+=== T69 ===
+Title: Booking page accessibility
+
+Acceptance Criteria:
+- Every form field on the booking page has a visible label
+- The page can be used with the keyboard only
+- Colour contrast meets WCAG AA
+
+=== T70 ===
+Title: Payment webhook signature
+
+Acceptance Criteria:
+- The payment provider posts to /webhooks/payments; a request with an invalid signature is rejected with 401
+- A valid event marks the order as paid
+- The same event delivered twice changes nothing the second time
+
+=== T71 ===
+Title: Review moderation
+
+Acceptance Criteria:
+- Users can delete their own reviews; the DELETE button is hidden on reviews of others
+- Moderators get an OPTIONS menu with "Hide" and "Remove"
+- Hidden reviews are not shown in the list
+
+=== T72 ===
+Title: Clean up abandoned carts
+
+Acceptance Criteria:
+- A nightly job deletes carts that were not updated for 30 days
+- Carts with a saved-for-later item are kept
+- The job logs how many carts it removed
+
+=== T73 ===
+# Reader fines
+
+## Description
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| GET | /api/readers/:id/fines | open fines |
+| POST | /api/readers/:id/fines/:fineId/pay | pay one |
+
+## Acceptance Criteria
+- Paying a fine that is already paid returns 409
+- The fines list only contains open fines
+
+=== T74 ===
+h2. Acceptance Criteria
+The existing appointment-history endpoint additionally returns these fields for each tab:
+* Upcoming and Past tabs: Booked On, Doctor
+* Past tab: Visit Summary
+* Cancelled tab: Cancelled By, Cancelled On
+
+h2. Description
+As a patient I want to see more details in my history.
+
+=== T75 ===
+Title: More order history data
+
+Acceptance Criteria:
+The order history API should also return the following for every order:
+- the invoice number
+- the payment method
+- the delivery address
+
+=== T76 ===
+Title: Order search by date
+
+Acceptance Criteria:
+- /api/orders/search returns the orders placed between `from` and `to`
+- /api/orders/search returns an empty list when nothing matches
+
+=== T77 ===
+Title: Invoice download
+
+Acceptance Criteria:
+- GET /api/orders/:id/invoice returns a PDF once the invoice is created
+- Before the invoice is created the endpoint answers 404
+- The invoice number is shown on the order page
+
+=== T78 ===
+Title: Password reset
+
+Description:
+POST /api/password-reset starts a reset.
+
+Acceptance Criteria:
+- The request succeeds even when the email is unknown, so that accounts cannot be probed
+- More than 5 requests per hour from one address are rate limited
+- The reset link expires after 30 minutes
+
+=== T79 ===
+Title: Wishlist
+
+Description:
+Shoppers add products with POST /api/wishlist.
+
+Acceptance Criteria:
+- Adding a product twice keeps one entry
+- The wishlist page lists the products newest first
+- /api/wishlist returns at most 100 products
+
+=== T80 ===
+# Newsletter opt-in
+
+Marketing wants an explicit opt-in.
+
+## Checklist
+- The sign-up form has an unchecked "Send me the newsletter" checkbox
+- POST /api/shoppers stores the choice in shoppers.newsletter_opt_in
+- Shoppers who did not opt in are excluded from GET /api/newsletter/recipients
+
+=== T82 ===
+Title: Gift cards
+
+Description:
+- Shoppers can pay with a gift card code at checkout
+- POST /api/gift-cards/redeem answers 404 for an unknown code
+- A card cannot be redeemed twice
+
+Acceptance Criteria:
+TBD
+
+=== T83 ===
+Title: Opening hours
+
+Acceptance criteria: GET /api/clinics/:id returns `openingHours`; closed days have an empty list; unknown clinic gives 404.
+
+=== T84 ===
+Title: Loan limits
+
+Acceptance Criteria:
+1. Loan limits
+   a. A reader with 5 loans gets 409 from POST /api/loans
+   b. A librarian can override the limit with `force: true`
+2. The limit is configurable through `MAX_LOANS`

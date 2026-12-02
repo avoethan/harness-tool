@@ -153,14 +153,14 @@ test('the always-on file names the investigation mode in one line of at most 120
 });
 
 test('the always-on file names review mode in one line of at most 120 bytes, in both settings and for every agent; it adds exactly what the budgets were raised by', () => {
-  assert.equal(REVIEW_POINTER, '- Peer review of a pull request: `harness investigate start --pr <url>` (it prints the steps; never approve or merge).');
+  assert.equal(REVIEW_POINTER, '- Reviews: pull request `harness investigate start --pr <url>`; your own branch `--branch .` (never approve or merge).');
   assert.ok(Buffer.byteLength(REVIEW_POINTER) <= 120, `${Buffer.byteLength(REVIEW_POINTER)} bytes (the rule: one line of at most 120)`);
   assert.equal(Buffer.byteLength(`${REVIEW_POINTER}\n`), 119, 'what the budgets above were raised by');
   for (const setting of SETTINGS) {
     for (const agent of ['claude', 'codex', 'devin'] as const) {
       const text = renderAlwaysOnFile(context(setting, [agent]), [agent], null).text;
       assert.equal(text.split('\n').filter((l) => l === REVIEW_POINTER).length, 1, `${setting} ${agent}: the line, once`);
-      assert.equal(text.split('\n').filter((l) => /peer review|pull request:/i.test(l)).length, 1, `${setting} ${agent}: nothing else about review mode is always on`);
+      assert.equal(text.split('\n').filter((l) => /peer review|pull request:|^- Reviews:/i.test(l)).length, 1, `${setting} ${agent}: nothing else about review mode is always on`);
       assert.doesNotMatch(text, /github review|review send/, `${setting} ${agent}: the send is not always on (the finish prints it)`);
     }
     // the team line "never push or open a pull request" stands as it was

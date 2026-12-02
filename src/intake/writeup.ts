@@ -24,7 +24,7 @@ import { currentBranch, isGitRepo, rawGit, writeTree } from '../lib/git';
 import { redactText } from '../lib/redact';
 import { toPosix } from '../lib/paths';
 import type { BriefFile } from './brief';
-import { runDir } from './brief';
+import { runDir, taskRepoPath } from './brief';
 import { readPhaseRecord, type PhaseRecord } from './phase';
 import { UNMAPPED } from './units';
 import { gateWhat } from './gatecheck';
@@ -194,7 +194,7 @@ export function renderWriteup(input: WriteupInput, work: RepoWork): string {
     if (oc.length) L.push(`- In the ${o.name} change: ${oc.join(', ')}`);
   }
   for (const a of brief.addedRepos ?? []) {
-    const name = repos.find((r) => r.repoId === repoIdFor(a.path))?.name ?? a.path.split(/[\\/]/).pop();
+    const name = repos.find((r) => r.repoId === repoIdFor(taskRepoPath(brief.workingCopies, a.path)))?.name ?? a.path.split(/[\\/]/).pop();
     L.push(`- Added during the ticket: ${name}${a.criteria.length ? ` (for ${a.criteria.join(', ')})` : ' (a supporting change, no criterion of its own)'}: ${short(a.reason, 160)}`);
   }
   if (brief.dropped.length) L.push(`- Left out by your answers: ${brief.dropped.map((d) => `${d.id} (${short(d.text, 60)})`).join('; ')}`);

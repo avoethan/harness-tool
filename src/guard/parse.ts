@@ -125,6 +125,13 @@ export interface ParseOptions {
   parentProg?: string;
   /** Case-insensitive program names (always on; kept for clarity). */
   windows?: boolean;
+  /**
+   * The posix reading of a command on Windows, where the shell is PowerShell: `$data = <command>` and
+   * `$data.items` are PowerShell (an assignment, a member access), not "run the program named in $data". Read
+   * so only for a variable name with a lower-case letter in it (inherited environment variables are upper case:
+   * `$SHELL`, `$EDITOR`) and only when no word of the line sets a shell variable (`name=value`).
+   */
+  psShapes?: boolean;
 }
 
 const MAX_DEPTH = 6;
@@ -687,6 +694,7 @@ interface SegCtx {
   depth: number;
   via: ViaEntry[];
   parentProg?: string;
+  psShapes?: boolean;
 }
 
 function tokenToPublic(t: RawTok): Token {
@@ -790,7 +798,9 @@ export function parseCommand(cmd: string, opts: ParseOptions = {}): ParsedComman
     parsed.opaque = true;
     return parsed;
   }
-  const ctx: SegCtx = { dialect, depth, via, parentProg: opts.parentProg };
+  // a word that sets a shell variable anywhere in the line turns the PowerShell reading off (see ParseOptions.psShapes)
+  const psShapes = !!opts.psShapes && dialect === 'posix' && !toks.some((t) => !t.quoted && /^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(t.text ?? ''));
+  const ctx: SegCtx = { dialect, depth, via, parentProg: opts.parentProg, ...(psShapes ? { psShapes } : {}) };
   parsed.segments = segmentsFromTokens(toks, ctx);
   parsed.opaque = parsed.segments.some((s) => segmentOpaque(s));
   return parsed;
@@ -888,7 +898,7 @@ function buildSegment(toks: RawTok[], ctx: SegCtx, stdinFromPipe = false): Segme
     // Already parsed as (part of) the inner command: script blocks, bash -c "x $(y)".
     if (seg.inner && (seg.inner.raw === b || seg.inner.raw.includes('$(' + b + ')') || seg.inner.raw.includes('`' + b + '`'))) continue;
     const parentProg = seg.envLoadBodies?.includes(b) ? 'env' : seg.prog || seg.wrappers[0] || '';
-    seg.subshells.push(parseCommand(b, { dialect: ctx.dialect, depth: ctx.depth + 1, via: ctx.via, parentProg }));
+    seg.subshells.push(parseCommand(b, { dialect: ctx.dialect, depth: ctx.depth + 1, via: ctx.via, parentProg, ...(ctx.psShapes ? { psShapes: true } : {}) }));
   }
   return seg;
 }
@@ -973,6 +983,29 @@ function applyWords(seg: Segment, wordsIn: RawTok[], ctx: SegCtx): void {
           seg.dynamicProg = true;
         }
         return;
+      }
+    }
+    if (ctx.psShapes) {
+      // PowerShell on Windows (see ParseOptions.psShapes): the PowerShell reading of the same line checks what runs
+      const raw = first.raw ?? first.text;
+      const name = /^\$([A-Za-z_][A-Za-z0-9_]*)/.exec(raw)?.[1] ?? '';
+      if (name && /[a-z]/.test(name)) {
+        if (raw === `$${name}` && words[1] && /^(=|\+=|-=|\*=|\/=|%=|\?\?=)$/.test(words[1].text) && !words[1].quoted) {
+          seg.wrappers.push('assignment');
+          words = words.slice(2);
+          if (!words.length) {
+            seg.prog = '';
+            return;
+          }
+          continue;
+        }
+        if (/^\$[A-Za-z_][A-Za-z0-9_]*[.[]/.test(raw)) {
+          seg.prog = '';
+          seg.progRaw = first.raw;
+          seg.args = words.slice(1).map((w) => w.text);
+          seg.argTokens = words.slice(1).map(tokenToPublic);
+          return;
+        }
       }
     }
     if (first.dynamic && (first.subshells.length || /^[$%!`]/.test(first.text) || /\$\(|`|\$\{|\$[A-Za-z_]/.test(first.text))) {

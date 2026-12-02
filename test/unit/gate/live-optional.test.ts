@@ -52,7 +52,7 @@ test('the gate still fails with neither artefact nor test, with a test that does
   let out = e2eOutcome(ctxFor(r), LIVE, 'http');
   assert.equal(out.status, 'fail');
   assert.match(out.reasons.join('\n'), /no HTTP artefact/);
-  assert.match(out.reasons.join('\n'), /unit test named "AC1:" that names the route "GET \/health"/);
+  assert.match(out.reasons.join('\n'), /a passing unit test in a test file that names the route "GET \/health", linked with harness gate link AC1/);
 
   put(r, 'test/health.test.js', ROUTE_TEST('AC1', '/other'));
   out = e2eOutcome(ctxFor(r), LIVE, 'http');

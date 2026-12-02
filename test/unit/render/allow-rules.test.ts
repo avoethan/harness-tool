@@ -84,6 +84,7 @@ const PINNED_TASK_TIME = [
   'harness judgment submit',
   'harness verify',
   'harness db candidates',
+  'harness worktree',
   // Jira
   'harness jira draft',
   'harness jira fetch',

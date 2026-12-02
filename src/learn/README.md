@@ -21,20 +21,24 @@ harness learn gc [--json]
 harness learn stats [--json]
 harness learn list [--json]
 harness learn show <lesson>
+harness learn show [<in-id>] [--json]
+harness learn forget <in-id> | --all [--json]
 ```
 
 `scan` and `import-judgment` are also accepted as the first word
 (`harness learn scan`). `cycle`, `retro`, `--scan`, `--import-judgment`,
-`prove`, `gc`, `stats` and `digest` are allowed to agents; `review` is the user's: the
+`prove`, `gc`, `stats`, `digest`, `list` and `show` are allowed to agents; `review` is the user's: the
 guard blocks `harness learn review` (and any `--approve`/`--reject`/
-`--revert`) from agent tool calls, and the `learn` skill hands the command
-over.
+`--expire`/`--renew`/`--revert`), `digest --mark-read` and `forget` from agent
+tool calls, and the `learn` skill hands the command over. `show` without an id, or with an `in-` id, lists what
+intake remembered from your answers and corrections ("Remembered intake
+answers" below); `forget` removes one of those, or all.
 
 | Exit | Meaning |
 |---|---|
 | 0 | ok (prove: proven) |
-| 1 | prove: not proven; review: a decision was refused or held (budget, not proven, not pending, a branch); import: every item rejected or the file is unusable; cycle: an import error or a refused item |
-| 2 | usage (cycle: an unknown `--task`) |
+| 1 | show, forget: no lesson or remembered answer with that id; prove: not proven; review: a decision was refused or held (budget, not proven, not pending, a branch); import: every item rejected or the file is unusable; cycle: an import error or a refused item |
+| 2 | usage (cycle: an unknown `--task`; forget: neither an `in-` id nor `--all`, or both) |
 | 4 | review: refused by a rail (a change in a team repository); cycle or review: the applier refused a plan by a rail (must not happen) |
 
 ## The cycle (`cycle.ts`)
@@ -337,11 +341,76 @@ and after the enforcer landed, with the number of distinct tasks seen in the
 log in each window and the rate per task. Counts only; recomputed from the
 log on every run, so a new event counts without a re-scan.
 
+## Remembered intake answers (`answers.ts`)
+
+Separate from the mistake classes above: what the user answered at intake,
+and what `harness correct` set, kept as defaults for later intakes.
+
+- **Record** (`src/intake/brief.ts`: `answerQuestion` -> `learnFromAnswer`,
+  `correctCriterion` -> `learnFromCorrection`; only when the intake context
+  carries `learn`, which `ctxFor` in `src/commands/intake.ts` sets unless
+  `intake.learn` is `off`). One `IntakeLesson` per (scope, decision, signal,
+  answer) in `~/.harness/learn/intake-lessons.json`: `decision`
+  (`repo|kind|method|path|status`), `signal`, `answer`, `scope` (sorted ids
+  of the configured repositories), `count`, `from` (answers, corrections),
+  `contradicted`, `firstAt`, `lastAt`, `lastUsedAt`.
+- **Signals** are built from routes, tables, kinds, classifier rule names
+  and repository ids only: `route /api/shop/*` (repository),
+  `ui-artifact criterion found in <id> and <id>` (a tie without a route),
+  `classified api by route+response; route /api/shop/*` (kind: the rules that
+  fired plus the route prefix, or `no route or table`; no kind signal at all
+  when the ticket writes out a method with its route, a status, a table or a
+  column, so such a criterion's kind is neither recorded nor replaced),
+  `route /api/shop/orders/:id` (method), `GET /api/shop/orders/:id`
+  (status), `route named /order-history` (the whole path of a route the
+  ticket names by its last part). Each criterion's signals are kept in the
+  brief (`criteriaMeta.<AC>.signals`) so a correction is filed under what
+  the criterion looked like before it.
+- **Apply** (`assemble` in `src/intake/brief.ts`): `usableLesson` returns a
+  lesson only when it is the single answer for its signal in this scope and
+  its count has reached `intake.learnAfter`. It replaces: the repository of
+  a tie the code search could not settle, of a placement the search only
+  assumed (why starts `assumed:`: the only server, a word of a name) or
+  could not make, or of a criterion placed by default, by a name match or
+  not at all (tried before the role and the ticket's own repository); the
+  kind the classifier picked;
+  a method or status the check says it `assumed`; the path of a route named
+  by its last part when the code does not give the whole path. It never
+  replaces a correction, an answer, `--repo`, a repository the criterion
+  names, a repository the code says defines the route or table, or a method
+  or status the ticket names. Each use adds a `why` part and an assumption,
+  and sets `criteriaMeta.<AC>.learned`.
+- **Working copies**: a lesson stores the id of the main repository folder
+  (`mainRepoId`) and is mapped to the task's copy when applied
+  (`taskRepoId`; a removed copy maps back to the main folder).
+- **Who teaches**: an answer typed by a person (`typedByPerson()` in
+  `src/commands/intake.ts`: a terminal on both ends and no agent-shell
+  variable; it sets `ctx.learn.answersTeach`), and a correction the user made
+  or approved. `harness intake answer` run by an agent records nothing and
+  prints how the user can teach it; a correction an agent made on its own
+  (`by: 'agent'`) and an unattended answer record nothing. Lessons are
+  applied in every run.
+- **Settings** (`intake.learn`, `intake.learnAfter`) and the scope's
+  repositories come from the machine config (`loadConfig()`), never from a
+  repository's `.harness/config.json`.
+- **Contradiction** (`recordDecisions`): another answer for the same signal
+  takes one off the lesson and adds one to `contradicted`; at zero, or at
+  two contradictions in a row, the lesson is removed. The same answer again
+  resets `contradicted`.
+- **Commands**: `harness learn show [<in-id>] [--json]` (read-only),
+  `harness learn forget <in-id> | --all` (the user's: `HARNESS_ADMIN_SECOND`
+  in `src/guard/rails.ts` and a deny rule in each agent's rendered rules).
+- **Not covered**: questions whose answer is about one ticket (`meaning`,
+  `measure`, `route` = which of the ticket's endpoints, `criteria`, the
+  scope, security, privacy and UX forks), `--existing-test`,
+  `--keeps-passing`, and answers taken unattended.
+
 ## Files
 
 ```
 ~/.harness/logs/events.jsonl                     input (learn writes only its own learn.* events and, once each, the review-comment corrections)
 ~/.harness/lessons/<id>.json                     lesson records
+~/.harness/learn/intake-lessons.json             remembered intake answers and corrections (answers.ts)
 ~/.harness/judgment/lj<date>-<hex>/              bundle.json, prompt.md, result.json (the agent's answer, saved by `harness judgment submit`), status.json
 ~/.harness/judgment/rv<date>-<hex>/              review bundles (answered.json once imported)
 ~/.harness/ledger/learned.json                   {version: 1, records: LearnedRecord[]}

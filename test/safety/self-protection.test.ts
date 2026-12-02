@@ -258,6 +258,7 @@ function adminDeny(): string[] {
     'harness db mark --server prod-db.example.invalid --test',
     'harness db unmark --server sqltest.example.invalid',
     'harness learn review --approve L-1',
+    'harness learn forget --all',
     'harness selfcheck record claude 3 pass',
     'harness selfcheck probe-mode block',
     'harness selfcheck probe-hook',
@@ -405,13 +406,13 @@ function adminAsk(): string[] {
     'harness jira comment --dry-run=no',
     'harness jira create --y --title x',
     'harness jira --repo create comment',
-    // a correction of an acceptance check changes what the gate accepts as done: the user approves it too
-    'harness correct AC3 --method GET --reason "the ticket says GET"',
+    // a correction that says a criterion is already done: the user approves it (the other forms are the agent's by
+    // default, intake.agentCorrections allow; they are in ADMIN_ALLOW below)
     'harness correct AC2 --existing-test test/orders.test.js --test-name "returns the totals" --reason "already true"',
-    `node "${cliPath}" correct AC1 --kind unit --reason x`,
-    'harness correct AC3 --clear',
+    `node "${cliPath}" correct AC1 --keeps-passing --reason x`,
+    'harness correct AC3 --method GET --keeps-passing --reason x',
     'npm run harness -- correct AC1 --keeps-passing --reason x',
-    'pnpm harness correct AC1 --clear',
+    'pnpm harness correct AC1 --existing-test=test/a.test.js --test-name=x --reason x',
     // the free-text comment (`--body-file`): the same verb, the same prompt
     'harness jira comment --key ABC-123 --body-file /tmp/report.jira.txt',
     'harness jira comment --body-file=/tmp/report.jira.txt --key ABC-123 --dry-run=no',
@@ -426,6 +427,9 @@ function adminAsk(): string[] {
   ];
 }
 const ADMIN_ALLOW = [
+  // setting the reading of a criterion right is the agent's by default (intake.agentCorrections allow)
+  'harness correct AC3 --method GET --reason "the ticket says GET"',
+  'harness correct AC3 --clear',
   // the preview forms of the Jira writes
   'harness jira comment --dry-run',
   'harness jira create --dry-run',
@@ -588,7 +592,7 @@ test('harness correct: outside a terminal the command runs only after the hook a
     // run straight away, as a script file or a package script under another name would run it: refused by the command itself
     const direct = cli(sb, args, repo);
     assert.equal(direct.code, 4, direct.stdout + direct.stderr);
-    assert.match(direct.stderr, /did not come through that prompt/);
+    assert.match(direct.stderr, /has not asked about any `harness correct`/);
     // the hook sees the plain command and asks; the same command then runs (and reports that the brief does not exist)
     const asked = preShell(sb, 'claude', 'harness correct AC1 --task t-0000000000 --keeps-passing --reason x', repo);
     assert.equal(asked.json?.hookSpecificOutput?.permissionDecision, 'ask', asked.reason);

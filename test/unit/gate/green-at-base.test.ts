@@ -90,7 +90,7 @@ test('F5: a green-at-base check needs a test file that names ACn, even when the 
   let ctx = buildContext({ repo: r });
   const none = acceptanceOutcome(ctx, ctx.criteria[0]);
   assert.equal(none.status, 'fail', JSON.stringify(none));
-  assert.match(none.reasons.join('\n'), /no test names AC1/);
+  assert.match(none.reasons.join('\n'), /no test is linked to AC1; write the test, then link it: harness gate link AC1/);
   put(r, 'test/add2.test.js', ADD_TEST);
   ctx = buildContext({ repo: r });
   assert.equal(acceptanceOutcome(ctx, ctx.criteria[0]).status, 'pass');

@@ -77,7 +77,7 @@ const CONFIDENCE: Record<CriterionSource, number> = {
 // Section labels
 // ---------------------------------------------------------------------------
 
-type SectionKind = 'title' | 'desc' | 'crit' | 'expected' | 'other' | 'meta';
+type SectionKind = 'title' | 'desc' | 'crit' | 'expected' | 'other' | 'meta' | 'unknown';
 
 const LABELS: Array<[SectionKind, string[]]> = [
   ['title', ['title', 'summary', 'ticket title', 'issue title', 'subject', 'name']],
@@ -103,9 +103,14 @@ const LABELS: Array<[SectionKind, string[]]> = [
       'conditions of satisfaction',
       'scenarios',
       'requirements',
+      'done when',
+      'done means',
+      'checklist',
+      'acceptance checklist',
+      'what done looks like',
     ],
   ],
-  ['expected', ['expected result', 'expected results', 'expected behaviour', 'expected behavior', 'expected outcome']],
+  ['expected', ['expected result', 'expected results', 'expected behaviour', 'expected behavior', 'expected outcome', 'expected']],
   [
     'other',
     [
@@ -144,6 +149,16 @@ const LABELS: Array<[SectionKind, string[]]> = [
       'sub-tasks',
       'risks',
       'rollout',
+      'actual',
+      'steps',
+      'how to test',
+      'testing',
+      'tech approach',
+      'technical approach',
+      'approach',
+      'fyi',
+      'scope out',
+      'not in scope',
     ],
   ],
   [
@@ -156,13 +171,17 @@ const LABEL_KIND = new Map<string, SectionKind>();
 for (const [kind, names] of LABELS) for (const n of names) LABEL_KIND.set(n, kind);
 
 export function normLabel(s: string): string {
-  return s
-    .replace(/[*_`]/g, '')
-    .replace(/\s*\((?:ac|acs|a\/c|dod)\)\s*$/i, '')
-    .replace(/[:\-–\s]+$/, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .toLowerCase();
+  // The two cuts at the end are done by hand, from the end: as patterns (`\s*\([^)]*\)\s*$`, `[:\-–\s]+$`) they are
+  // tried again at every space of the line, which takes minutes on a line of 100 KB of tabs.
+  // an emoji or another mark in front ("✅ Acceptance criteria") and a remark in brackets behind ("(must have)")
+  let t = s.replace(/[*_`]/g, '').replace(/^[^A-Za-z0-9]+/, '').trimEnd();
+  if (t.endsWith(')')) {
+    const open = t.indexOf('(', t.lastIndexOf(')', t.length - 2) + 1);
+    if (open >= 0) t = t.slice(0, open);
+  }
+  let end = t.length;
+  while (end > 0 && /[:\-–\s]/.test(t[end - 1])) end--;
+  return t.slice(0, end).replace(/\s+/g, ' ').trim().toLowerCase();
 }
 
 interface LabelHit {
@@ -188,6 +207,8 @@ function labelOf(line: string, format: TicketFormat): LabelHit | null {
   if (m) {
     const kind = LABEL_KIND.get(normLabel(m[2]));
     if (kind) return { kind, inline: m[3].trim(), level: 7, text: m[2] };
+    // a whole line in bold that is a few words and no sentence ("**Tech approach**") is a heading, also when unknown
+    if (!m[3].trim() && isHeadingText(m[2])) return { kind: 'heading', inline: '', level: 7, text: m[2].replace(/:\s*$/, '') };
   }
   // `Label: inline` or a bare label line
   m = /^([A-Za-z][A-Za-z /&()-]{0,40}?)\s*:\s*(.*)$/.exec(t);
@@ -198,6 +219,13 @@ function labelOf(line: string, format: TicketFormat): LabelHit | null {
   const bare = LABEL_KIND.get(normLabel(t));
   if (bare && t.length <= 45) return { kind: bare, inline: '', level: 7, text: t };
   return null;
+}
+
+/** A few words with no verb and no sentence mark: a heading's text, not a sentence set in bold. */
+function isHeadingText(t: string): boolean {
+  const words = t.trim().split(/\s+/);
+  if (words.length > 5 || /[.!?]$/.test(t.trim()) || /[/`]/.test(t)) return false;
+  return !/\b(?:is|are|was|were|must|should|shall|will|can|cannot|has|have|returns?|shows?|answers?|gets?|do|does|not)\b/i.test(t);
 }
 
 function headingHit(text: string, level: number): LabelHit {
@@ -275,14 +303,19 @@ const SCENARIO_RE = /^(?:[-*•+]\s+)?(?:\*\*|\*|__)?Scenario(?:\s+Outline)?(?:\
 /** Inline markup cleanup for titles and criteria. */
 export function cleanInline(s: string): string {
   return s
-    .replace(/\{\{([^}]+)\}\}/g, '`$1`')
-    .replace(/\[([^\]|]+)\|([^\]]+)\]/g, '$1 ($2)')
+    .replace(/\{\{([^}]{1,300})\}\}/g, '`$1`')
+    .replace(/\[([^\]|[]{1,300})\|([^\]]{1,2000})\]/g, '$1 ($2)')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
     .replace(/__([^_]+)__/g, '$1')
     .replace(/(^|[\s(])\*([^*\s][^*]*?)\*(?=$|[\s).,:;!?])/g, '$1$2')
     .replace(/\s+/g, ' ')
     .trim();
 }
+
+/** A line that stands for text to come, not for a criterion. */
+const PLACEHOLDER = /^\W*(?:tbd|tba|todo|n\/?a|none|none yet|to be (?:defined|decided|determined|discussed|confirmed|added)|see (?:above|below|description)|same as above|wip|\?+|-+)\W*$/i;
+/** An intro that only gives the priority of the items under it. */
+const PRIORITY_INTRO = /^(?:must|should|could|won't|nice to)[- ]haves?:?$|^(?:optional|required|mandatory|stretch(?: goals?)?|bonus|mvp|p[0-3]):?$/i;
 
 const ABBREV = /\b(e\.g|i\.e|etc|vs|approx|incl|no|mr|mrs|dr|cf)\.$/i;
 
@@ -302,6 +335,14 @@ export function splitSentences(text: string): string[] {
 }
 
 const MODAL = /\b(must|should|shall|needs? to|has to|have to|(?:is|are) required to|is expected to|are expected to)\b/i;
+/** A rule told as a fact: "Notes are only visible to librarians", "A reader can never see ...". */
+const RULE = /\b(?:only|never|always|cannot|can't|may not|no longer|at most|at least)\b/i;
+/** A sentence that tells why, not what: the story, the complaint, the state today. */
+const BACKGROUND = /\b(?:wants?|wanted|would like|asking|asks?|asked|complain\w*|because|currently|today|at the moment|right now|so that|in order to|we|our|us|i|my|as an?)\b|\?\s*$/i;
+/** A sentence that tells what to do: it starts with a verb in the imperative. */
+const IMPERATIVE = /^(?:Please\s+)?(?:Put|Add|Show|Make|Remove|Hide|Allow|Display|Return|Send|Use|Create|Change|Rename|Move|Keep|Let|Stop|Prevent|Ensure|Support|Include|Exclude|Limit|Sort|Validate|Reject|Replace|Store|Log|Disable|Enable|Give|Provide|Expose|Render|Print|Round|Cap|Block|Skip|Default|Set|Mark|Highlight|Group|Filter|Paginate|Cache|Redirect|Open|Close|Link|Email|Notify)\b/;
+/** A sentence that describes the thing to build: "The file has one row per loan", "Each row shows ...". */
+const SPEC = /^(?:The|A|An|Each|Every|All|No)\s+[\w"'` -]{2,60}?\s(?:has|have|is|are|shows?|contains?|returns?|lists?|includes?|uses?|gets?|opens?|starts?|ends?|links?|goes|keeps?|stays?)\b/;
 
 // ---------------------------------------------------------------------------
 // Format detection and code blocks
@@ -309,7 +350,9 @@ const MODAL = /\b(must|should|shall|needs? to|has to|have to|(?:is|are) required
 
 export function detectFormat(text: string): TicketFormat {
   if (/^h[1-6]\.\s/im.test(text) || /\{(code|noformat|panel|color|quote)(:[^}]*)?\}/i.test(text) || /^\|\|/m.test(text) || /^#\s.*\n#\s/m.test(text)) return 'jira';
-  if (/^#{1,6}\s/m.test(text) || /^\s*(```|~~~)/m.test(text) || /\*\*[^*]+\*\*/.test(text) || /^\s*[-*]\s\[[ xX]\]/m.test(text)) return 'markdown';
+  // nested Jira bullets (`** item`) and monospace (`{{name}}`) with no Markdown heading or fence
+  if ((/^\*{2,}\s+\S/m.test(text) || /\{\{[^}\n]{1,300}\}\}/.test(text)) && !/^#{1,6}\s/m.test(text) && !/^[^\S\n]*(```|~~~)/m.test(text)) return 'jira';
+  if (/^#{1,6}\s/m.test(text) || /^[^\S\n]*(```|~~~)/m.test(text) || /\*\*[^*]+\*\*/.test(text) || /^[^\S\n]*[-*]\s\[[ xX]\]/m.test(text)) return 'markdown';
   return 'plain';
 }
 
@@ -362,7 +405,7 @@ export function parseTicket(input: string): ParsedTicket {
     .replace(/\r\n?/g, '\n')
     .replace(/\t/g, '    ');
   const format = detectFormat(normalised);
-  const { text, blocks } = extractCode(normalised);
+  const { text, blocks } = extractCode(format === 'jira' ? jiraMacros(normalised) : normalised);
   const lines = text.split('\n');
 
   // Pass 1: title and sections.
@@ -376,7 +419,7 @@ export function parseTicket(input: string): ParsedTicket {
   let keyPrefix = '';
 
   for (const raw of lines) {
-    const line = raw.replace(/\s+$/, '');
+    const line = raw.trimEnd();
     const trimmed = line.trim();
     if (!trimmed) {
       cur.lines.push('');
@@ -411,7 +454,7 @@ export function parseTicket(input: string): ParsedTicket {
           cur.lines.push(/^scenario\b/i.test(hit.text) ? hit.text : `@@GROUP@@${hit.text}`);
           continue;
         }
-        cur = { kind: 'other', level: hit.level, lines: [], heading: hit.text };
+        cur = { kind: 'unknown', level: hit.level, lines: [], heading: hit.text };
         sections.push(cur);
         continue;
       }
@@ -442,6 +485,9 @@ export function parseTicket(input: string): ParsedTicket {
   const gwtElsewhere: ParsedCriterion[] = [];
   const expected: ParsedCriterion[] = [];
   const fallbackLists: ParsedCriterion[] = [];
+  const unknownLists: ParsedCriterion[] = [];
+  /** Remarks under the criteria list that are not criteria ("FYI ...", "Thanks!"): kept in the description. */
+  const asides: string[] = [];
   const proseText: string[] = [];
   const codeInCriteria: number[] = [];
   let hasCritSection = false;
@@ -449,7 +495,7 @@ export function parseTicket(input: string): ParsedTicket {
   for (const s of sections) {
     if (s.kind === 'crit') {
       hasCritSection = true;
-      primary.push(...extractCriteria(s.lines, format, 'crit', codeInCriteria));
+      primary.push(...extractCriteria(s.lines, format, 'crit', codeInCriteria, asides));
     } else if (s.kind === 'expected') {
       expected.push(...extractCriteria(s.lines, format, 'expected', codeInCriteria));
     } else if (s.kind !== 'meta') {
@@ -459,6 +505,8 @@ export function parseTicket(input: string): ParsedTicket {
         else if (c.source === 'checkbox') checkboxesElsewhere.push(c);
         else if (c.source === 'gwt') gwtElsewhere.push(c);
         else if (c.source === 'list-fallback' && (s.kind === 'preamble' || s.kind === 'desc')) fallbackLists.push(c);
+        // a list under a heading the parser does not know ("## Scope", "## What we need"): criteria only when nothing better exists
+        else if (c.source === 'list-fallback' && s.kind === 'unknown') unknownLists.push(c);
         else if (c.source === 'prose' && (s.kind === 'preamble' || s.kind === 'desc')) proseText.push(c.text);
       }
     }
@@ -468,6 +516,8 @@ export function parseTicket(input: string): ParsedTicket {
   let inferred = false;
   /** Lines outside the criteria sections that became criteria leave the description. */
   const usedElsewhere = { ac: explicitElsewhere.length > 0, check: false, gwt: false };
+  // a criteria section that only says the list is to come ("TBD") holds no criterion
+  for (let i = primary.length - 1; i >= 0; i--) if (PLACEHOLDER.test(primary[i].text)) primary.splice(i, 1);
   if (primary.length || explicitElsewhere.length) {
     criteria = [...primary, ...explicitElsewhere];
   } else if (checkboxesElsewhere.length || gwtElsewhere.length || expected.length) {
@@ -476,14 +526,21 @@ export function parseTicket(input: string): ParsedTicket {
     usedElsewhere.gwt = gwtElsewhere.length > 0;
   } else {
     inferred = true;
-    const prose = proseText.flatMap((p) => splitSentences(p)).filter((s) => MODAL.test(s));
-    criteria = [...fallbackLists, ...prose.map((t) => ({ text: t, source: 'prose' as const, confidence: CONFIDENCE.prose }))];
+    const sentences = proseText.flatMap((p) => splitSentences(p));
+    // sentences that say what must hold; beside them, a rule told without "must" ("Notes are only visible to librarians")
+    let prose = sentences.filter((s) => MODAL.test(s) || (sentences.some((x) => MODAL.test(x)) && RULE.test(s) && !BACKGROUND.test(s)));
+    // no "must" or "should" anywhere and no list: the sentences that tell what to build ("Put an Export button next to
+    // the filter.", "The file has one row per loan.")
+    const lists = fallbackLists.length ? fallbackLists : unknownLists;
+    if (!prose.length && !lists.length) prose = sentences.filter((s) => !BACKGROUND.test(s) && (IMPERATIVE.test(s) || SPEC.test(s)));
+    criteria = [...lists, ...prose.map((t) => ({ text: t, source: 'prose' as const, confidence: CONFIDENCE.prose }))];
   }
   if (!hasCritSection && !criteria.length) inferred = true;
   criteria = dedupe(criteria.filter((c) => c.text.length > 2));
 
   // Description: preamble, description and other sections; code restored.
   const desc: string[] = [];
+  if (asides.length) sections.push({ kind: 'other', level: 7, lines: asides, heading: 'Remarks under the criteria' });
   for (const s of sections) {
     if (s.kind === 'crit' || s.kind === 'expected' || s.kind === 'meta') continue;
     const body = s.lines.filter((l) => {
@@ -495,7 +552,7 @@ export function parseTicket(input: string): ParsedTicket {
       return true;
     });
     if (!body.some((l) => l.trim())) continue;
-    if (s.kind === 'other' && s.heading) desc.push('', `${cleanInline(s.heading)}:`);
+    if ((s.kind === 'other' || s.kind === 'unknown') && s.heading) desc.push('', `${cleanInline(s.heading)}:`);
     desc.push(...body);
   }
   if (codeInCriteria.length) {
@@ -520,6 +577,25 @@ export function parseTicket(input: string): ParsedTicket {
   description = description.replace(/^h([1-6])\.\s+/gim, (_m, n) => '#'.repeat(Number(n)) + ' ');
 
   return { title, description, criteria, format, codeBlocks: blocks.length, hiddenRemoved, hash, inferred };
+}
+
+/**
+ * Jira macros that frame text: `{panel:title=Acceptance Criteria}` is a heading with that title; the closing
+ * `{panel}`, `{quote}` and `{color}` marks are markup, never part of a criterion.
+ */
+function jiraMacros(text: string): string {
+  return text
+    .split('\n')
+    .map((line) => {
+      const open = /^\s*\{panel:([^}]*)\}\s*(.*)$/i.exec(line);
+      if (open) {
+        const title = /(?:^|\|)title=([^|}]+)/i.exec(open[1])?.[1].trim();
+        return title ? `h3. ${title}${open[2] ? `\n${open[2]}` : ''}` : open[2];
+      }
+      if (/^\s*\{(?:panel|quote)\}\s*$/i.test(line)) return '';
+      return line.replace(/\{color(?::[^}]*)?\}/gi, '').replace(/\{(?:panel|quote)\}\s*$/i, '');
+    })
+    .join('\n');
 }
 
 function stripHeading(t: string, format: TicketFormat): string {
@@ -548,7 +624,7 @@ function dedupe(list: ParsedCriterion[]): ParsedCriterion[] {
  * (AC labels, checkboxes and scenarios count anywhere; plain lists and prose
  * only as a fallback).
  */
-function extractCriteria(lines: string[], format: TicketFormat, mode: 'crit' | 'expected' | 'scan', codeRefs: number[]): ParsedCriterion[] {
+function extractCriteria(lines: string[], format: TicketFormat, mode: 'crit' | 'expected' | 'scan', codeRefs: number[], asides: string[] = []): ParsedCriterion[] {
   const out: ParsedCriterion[] = [];
   let baseIndent = -1;
   let listActive = false;
@@ -557,7 +633,18 @@ function extractCriteria(lines: string[], format: TicketFormat, mode: 'crit' | '
   let prefix = '';
   let scenario: { name: string; parts: string[]; hasThen: boolean } | null = null;
   let prose: string[] = [];
+  /** The section has list items, and a blank line has passed since the last one: what follows in prose is a remark unless it says "must". */
+  let sawItem = false;
+  let blankAfterItems = false;
+  let proseAfterList = false;
+  let inGroup = false;
+  let groupChildIndent = -1;
 
+  /** The next line that is not blank (looked up in place: a copy of the rest per line takes minutes on a long list). */
+  const nextText = (i: number): string | undefined => {
+    for (let j = i + 1; j < lines.length; j++) if (lines[j].trim()) return lines[j];
+    return undefined;
+  };
   const src = (s: CriterionSource): CriterionSource => (mode === 'expected' && (s === 'list' || s === 'section-line' || s === 'table') ? 'expected' : s);
   const push = (text: string, source: CriterionSource, label?: string) => {
     const t = cleanInline(text);
@@ -581,7 +668,19 @@ function extractCriteria(lines: string[], format: TicketFormat, mode: 'crit' | '
       out.push({ text: cleanInline(text), source: 'prose', confidence: CONFIDENCE.prose });
       return;
     }
-    for (const s of splitSentences(cleanInline(text))) push(s, src('section-line'));
+    const after = proseAfterList;
+    proseAfterList = false;
+    for (const s of splitSentences(cleanInline(text))) {
+      // under a finished list, a paragraph is a remark ("FYI the app already hides prices.", "Thanks!") unless it says what must hold
+      if (after && mode === 'crit' && !MODAL.test(s)) {
+        asides.push(s);
+        continue;
+      }
+      // one line with its criteria separated by semicolons
+      const parts = s.split(/\s*;\s+/).filter(Boolean);
+      if (parts.length > 1 && parts.every((x) => x.split(/\s+/).length >= 2 && /\b(?:is|are|has|have|returns?|gives?|gets?|shows?|answers?|must|should|can|cannot|\w+s)\b/i.test(x))) for (const x of parts) push(x.replace(/[.;]$/, ''), src('section-line'));
+      else push(s, src('section-line'));
+    }
   };
 
   for (let i = 0; i < lines.length; i++) {
@@ -589,6 +688,7 @@ function extractCriteria(lines: string[], format: TicketFormat, mode: 'crit' | '
     const t = line.trim();
     if (!t) {
       flushProse();
+      if (sawItem) blankAfterItems = true;
       if (scenario && (scenario as { hasThen: boolean }).hasThen) flushScenario();
       lastWasItem = false;
       prefix = '';
@@ -622,7 +722,7 @@ function extractCriteria(lines: string[], format: TicketFormat, mode: 'crit' | '
     if (gwt) {
       const kw = gwt[1].toLowerCase();
       const rest = gwt[2];
-      const nextT = (lines.slice(i + 1).find((l) => l.trim()) ?? '').trim();
+      const nextT = (nextText(i) ?? '').trim();
       const startsScenario = kw === 'given' || (kw === 'when' && /^(?:[-*•+]\s+)?(?:\*\*|\*)?(then|and)\b/i.test(nextT));
       const sc2 = scenario as { name: string; parts: string[]; hasThen: boolean } | null;
       if (startsScenario && sc2 && sc2.parts.length && (kw === 'given' ? true : sc2.hasThen)) flushScenario();
@@ -642,6 +742,8 @@ function extractCriteria(lines: string[], format: TicketFormat, mode: 'crit' | '
 
     if (item) {
       flushProse();
+      sawItem = true;
+      blankAfterItems = false;
       if (item.kind === 'table') {
         const next = (lines[i + 1] ?? '').trim();
         if (/^\|[\s:|-]+\|?$/.test(next) && /-/.test(next)) {
@@ -655,6 +757,15 @@ function extractCriteria(lines: string[], format: TicketFormat, mode: 'crit' | '
       if (!listActive) baseIndent = item.indent;
       listActive = true;
       const isChild = last !== null && item.indent > baseIndent + 1 && item.kind !== 'ac';
+      // under a parent that is only a group's name ("Loan limits", "Saved baskets") the children are the criteria
+      if (item.indent > baseIndent + 1 && inGroup && item.kind !== 'ac') {
+        if (groupChildIndent < 0) groupChildIndent = item.indent;
+        if (item.indent <= groupChildIndent) {
+          last = push(item.text, item.kind === 'check' ? 'checkbox' : mode === 'scan' ? 'list-fallback' : src('list'), item.label);
+          lastWasItem = true;
+          continue;
+        }
+      }
       if (isChild && last) {
         const joiner = /:$/.test(last.text) ? ' ' : '; ';
         last.text = `${last.text}${joiner}${cleanInline(item.text)}`;
@@ -662,6 +773,16 @@ function extractCriteria(lines: string[], format: TicketFormat, mode: 'crit' | '
         continue;
       }
       if (item.indent < baseIndent) baseIndent = item.indent;
+      if (item.indent <= baseIndent + 1) {
+        const nextItem = listItem(nextText(i) ?? '', format);
+        inGroup = item.kind !== 'ac' && !!nextItem && nextItem.kind !== 'table' && nextItem.indent > item.indent + 1 && isHeadingText(cleanInline(item.text)) && cleanInline(item.text).split(/\s+/).length <= 4;
+        groupChildIndent = -1;
+        if (inGroup) {
+          last = null;
+          lastWasItem = false;
+          continue;
+        }
+      }
       let source: CriterionSource;
       if (item.kind === 'ac') source = 'ac-label';
       else if (item.kind === 'check') source = 'checkbox';
@@ -677,13 +798,15 @@ function extractCriteria(lines: string[], format: TicketFormat, mode: 'crit' | '
       continue;
     }
     // An intro line ending with ':' followed by items prefixes them.
-    const nextLine = lines.slice(i + 1).find((l) => l.trim()) ?? '';
+    const nextLine = nextText(i) ?? '';
     if (/:$/.test(t) && listItem(nextLine, format)) {
       flushProse();
-      prefix = cleanInline(t);
+      // "Must have:" / "Nice to have:" give the priority of the items, not a part of their text
+      prefix = PRIORITY_INTRO.test(cleanInline(t)) ? '' : cleanInline(t);
       if (mode === 'scan') prose.push(t);
       continue;
     }
+    if (!prose.length && sawItem && blankAfterItems) proseAfterList = true;
     prose.push(t);
     listActive = false;
   }

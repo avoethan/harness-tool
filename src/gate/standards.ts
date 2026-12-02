@@ -16,7 +16,7 @@ import type { Ledger, LedgerRecord } from '../types';
 import type { GateContext } from './context';
 import { EMPTY_TREE } from './context';
 import { entriesDigest } from './cache';
-import { checkCommitSubjects, checksDir, runLedgerChecksDetailed, type Violation } from '../discover/checks';
+import { checkCommitSubjects, checksDir, runLedgerChecksDetailed, scopeRepoId, type Violation } from '../discover/checks';
 import { readJsonOr } from '../lib/fsx';
 import { ledgerPath } from '../lib/paths';
 import { rawGit } from '../lib/git';
@@ -136,7 +136,7 @@ export function runStandards(ctx: GateContext, ledgerArg?: Ledger | null, opts: 
     violations: rawRes.violations.filter((v) => !baseKeys.has(`${path.relative(ctx.root, v.file).split(path.sep).join('/')}|${vKey(v)}`)),
   };
   const subjects = subjectsSince(ctx.root, ctx.base);
-  const subj = subjects.length ? checkCommitSubjects(ledger, subjects, { checksDir: opts.checksDir, repoId: ctx.repoId }) : [];
+  const subj = subjects.length ? checkCommitSubjects(ledger, subjects, { checksDir: opts.checksDir, repoId: scopeRepoId(ctx.root) }) : [];
   const all = [...res.violations, ...subj];
   const blocking = all.filter((v) => {
     const r = byId.get(v.recordId);

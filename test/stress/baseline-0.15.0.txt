@@ -1,0 +1,928 @@
+DIFF T01  numbered list; client test names the server route
+     ! unplaced: AC3 repo: expected shop-web, got none
+     AC1 [api/e2e-http] GET /api/orders/summary -> 200 repo=shop-api(code) "GET /api/orders/summary returns 200 with `totalSpent` and `orderCount`."
+         why: method GET: named in the criterion; status 200: named in the criterion; route /api/orders/summary: named in the criterion; repository shop-api: it defines route /orders/summary in src/routes/orders.js | rules: method+route
+     AC2 [api/e2e-http] GET /api/orders/summary -> 401 repo=shop-api(code) "GET /api/orders/summary returns 401 when the shopper is not signed in."
+         why: method GET: named in the criterion; status 401: named in the criterion; route /api/orders/summary: named in the criterion; repository shop-api: it defines route /orders/summary in src/routes/orders.js; test runner mocha: the test script "mocha" | rules: method+route
+     AC3 [ui/manual] repo=none(none) "The account page shows the total spent next to the order count."
+         why:  | rules: ui-noun+verb
+     obs AC3: AC3 names no repo; find the one that owns this behaviour $ git grep -n -F -e "The account" (in each repo: shop-web, shop-api)
+
+DIFF T02  markdown bullets under "## Acceptance"; Notes bullets after
+     ! unplaced: AC1 repo: expected library-api, got none
+     ! unplaced: AC2 repo: expected library-api, got none
+     AC1 [api/e2e-http] POST /api/reservations -> 201 repo=none(none) "POST /api/reservations creates a reservation and returns 201"
+         why: method POST: named in the criterion; status 201: named in the criterion; route /api/reservations: named in the criterion | rules: method+route
+     AC2 [api/e2e-http] POST /api/reservations -> 409 repo=none(none) "A second reservation of the same book by the same reader returns 409"
+         why: method POST: from another criterion of the ticket; status 409: named in the criterion; route /api/reservations: from another criterion of the ticket | rules: method+route, endpoint POST /api/reservations from the ticket
+     AC3 [db/e2e-db] repo=library-api(code) "The reservation is stored in the reservations table with status `waiting`"
+         why: repository library-api: it defines table reservations in migrations/001_init.sql | rules: table/column, stored-in-db, db-weak
+     obs AC1: AC1 names no repo; find the one that owns "/api/reservations" $ git grep -n -F -e "/api/reservations" (in each repo: library-web, library-api)
+     obs AC2: AC2 names no repo; find the one that owns "/api/reservations" $ git grep -n -F -e "/api/reservations" (in each repo: library-web, library-api)
+
+DIFF T04  markdown table of criteria
+     ! unplaced: AC3 repo: expected library-api, got none
+     AC1 [api/e2e-http] GET /api/loans/:id/renewals -> 200 repo=library-api(code) "GET /api/loans/:id/renewals returns `remaining` — new field"
+         why: method GET: named in the criterion; status 200: assumed for GET; route /api/loans/:id/renewals: named in the criterion; repository library-api: it defines route /loans in src/books/books.controller.ts | rules: method+route
+     AC2 [api/e2e-http] POST /api/loans/:id/renew -> 409 repo=library-api(code) "POST /api/loans/:id/renew answers 409 when no renewals remain"
+         why: method POST: named in the criterion; status 409: named in the criterion; route /api/loans/:id/renew: named in the criterion; repository library-api: it defines route /loans in src/books/books.controller.ts; test runner jest: the test script "jest" | rules: method+route
+     AC3 [unit/unit] repo=none(none) "A renewed loan's due date moves 14 days later"
+         why:  | rules: default: behaviour sentence
+     obs AC3: AC3 names no repo; find the one that owns this behaviour $ git grep -n -F -e "A renewed" (in each repo: library-web, library-api)
+
+DIFF T05  prose paragraph under the heading; monorepo
+     ! unplaced: AC2 repo: expected bookshop, got none
+     ! wrong: AC3 kind: expected ui, got unit
+     ! unplaced: AC3 repo: expected bookshop, got none
+     AC1 [api/e2e-http] GET /api/stock/:isbn -> 200 repo=bookshop(code) "The stock endpoint GET /api/stock/:isbn returns a `low` flag when fewer than 5 copies are left."
+         why: method GET: named in the criterion; status 200: assumed for GET; route /api/stock/:isbn: named in the criterion; repository bookshop: it defines route /stock in packages/api/src/routes/stock.js | rules: method+route, api-words
+     AC2 [unit/unit] repo=none(none) "The flag is false for products that are not tracked."
+         why:  | rules: outcome-verb
+     AC3 [unit/unit] repo=none(none) "The web badge shows "Low stock" in red when the flag is set."
+         why:  | rules: outcome-verb
+     obs AC2: AC2 names no repo; find the one that owns this behaviour $ git grep -n -F -e "The flag" (in each repo: bookshop-docs, bookshop)
+     obs AC3: AC3 names no repo; find the one that owns "Low stock" $ git grep -n -F -e "Low stock" (in each repo: bookshop-docs, bookshop)
+
+DIFF T06  criterion with sub-bullets of fields
+     ! wrong: AC2 asserts the body contains "null", a plain word of the sentence
+     AC1 [api/e2e-http] GET /api/orders/:id -> 200 repo=shop-api(code) "GET /api/orders/:id additionally returns: carrier; trackingCode; estimatedDelivery"
+         why: method GET: named in the criterion; status 200: assumed for GET; route /api/orders/:id: named in the criterion; repository shop-api: it defines route /orders in src/routes/orders.js; test runner mocha: the test script "mocha" | rules: method+route
+     AC2 [api/e2e-http] GET /api/orders/:id -> 200 repo=shop-api(code) "Orders that have not shipped return null for all three"
+         why: method GET: from another criterion of the ticket; status 200: assumed for GET; route /api/orders/:id: from another criterion of the ticket; repository shop-api: it defines route /orders in src/routes/orders.js | rules: method+route, endpoint GET /api/orders/:id from the ticket
+
+DIFF T08  checkboxes, no heading
+     ! ask: AC3 has no check (it waits for an answer); expected unit
+     ! ask: 1 question(s) (meaning AC3 BLOCKING), at most 0 expected
+     AC1 [unit/unit] repo=none(none) "A confirmation email is sent when a booking is created"
+         why:  | rules: default: behaviour sentence
+     AC2 [unit/unit] repo=none(none) "The email contains the clinic address and the appointment time"
+         why:  | rules: outcome-verb
+     AC3 [untestable] repo=none(none) "The email template exists"
+         why:  | rules: no observable outcome
+     AC4 [api/e2e-http] POST /api/bookings -> 201 repo=clinic-portal(code) "POST /api/bookings still returns 201"
+         why: method POST: named in the criterion; status 201: named in the criterion; route /api/bookings: named in the criterion; repository clinic-portal: it defines route /bookings in app/api/bookings/route.ts; test runner jest: the test script "jest" | rules: method+route
+     Q1 [meaning AC3 BLOCKING] AC3 ("The email template exists") is not testable as written. I would check: "The system shall ensure that the email template exists [observable result: what a test would check].". What should replace the bracketed part?
+     obs AC1: AC1 names no repo; find the one that owns this behaviour $ git grep -n -F -e "A confirmation" (in each repo: clinic-portal, clinic-api)
+     obs AC2: AC2 names no repo; find the one that owns "clinic" $ git grep -n -F -e "clinic" (in each repo: clinic-portal, clinic-api)
+     obs AC3: AC3 names no repo; find the one that owns this behaviour $ git grep -n -F -e "The email" (in each repo: clinic-portal, clinic-api)
+
+DIFF T09  Jira wiki: h2., # list, {code} inside the list, {{mono}}
+     ! unplaced: AC2 repo: expected library-api, got none
+     ! ask: AC4 has no check (it waits for an answer); expected api|unit
+     ! unplaced: AC4 repo: expected library-api, got none
+     ! ask: 1 question(s) (meaning AC4 BLOCKING), at most 0 expected
+     AC1 [api/e2e-http] GET /api/loans/export -> 200 repo=library-api(code) "`GET /api/loans/export` returns a CSV with header `Content-Type: text/csv`"
+         why: method GET: named in the criterion; status 200: assumed for GET; route /api/loans/export: named in the criterion; repository library-api: it defines route /loans/export in src/loans/loans.controller.ts | rules: method+route, response header, api-words
+     AC2 [unit/unit] repo=none(none) "The export contains one line per loan:"
+         why:  | rules: outcome-verb
+     AC3 [api/e2e-http] GET /api/loans/export -> 413 repo=library-api(code) "Exports with more than 10000 loans answer 413"
+         why: method GET: from the ticket's title or description; status 413: named in the criterion; route /api/loans/export: from the ticket's title or description; repository library-api: it defines route /loans/export in src/loans/loans.controller.ts; test runner jest: the test script "jest" | rules: method+route, endpoint GET /api/loans/export from the ticket
+     AC4 [untestable] repo=none(none) "Only librarians may export"
+         why:  | rules: no observable outcome
+     Q1 [meaning AC4 BLOCKING] AC4 ("Only librarians may export") is not testable as written. I would check: "The system shall ensure that only librarians may export [observable result: what a test would check].". What should replace the bracketed part?
+     obs AC2: AC2 names no repo; find the one that owns "one" $ git grep -n -F -e "one" (in each repo: library-web, library-api)
+     obs AC4: AC4 names no repo; find the one that owns this behaviour $ git grep -n -F -e "Only librarians" (in each repo: library-web, library-api)
+
+DIFF T11  heading "Done when"
+     ! count: expected 3 criteria, got 0
+     ! ask: 1 question(s) (criteria BLOCKING), at most 0 expected
+     Q1 [criteria BLOCKING] I found no acceptance criteria in the ticket. What must be true when this is done?
+
+DIFF T12  heading "Requirements:"; Open questions after
+     ! unplaced: AC1 repo: expected shop-web, got none
+     ! ask: AC3 has no check (it waits for an answer); expected unit
+     ! ask: 1 question(s) (meaning AC3 BLOCKING), at most 0 expected
+     AC1 [ui/manual] repo=none(none) "The checkout page has a "Gift wrap" checkbox"
+         why:  | rules: ui-noun
+     AC2 [api/e2e-http] POST /api/orders -> 200 repo=shop-api(code) "POST /api/orders accepts `giftWrap: true` and stores it in orders.gift_wrap"
+         why: method POST: named in the criterion; status 200: assumed for POST; route /api/orders: named in the criterion; repository shop-api: it defines route /orders in src/app.js | rules: method+route
+     AC3 [untestable] repo=none(none) "Gift wrap adds 2.50 to the order total"
+         why:  | rules: no observable outcome
+     Q1 [meaning AC3 BLOCKING] AC3 ("Gift wrap adds 2.50 to the order total") is not testable as written. I would check: "The system shall ensure that gift wrap adds 2.50 to the order total [observable result: what a test would check].". What should replace the bracketed part?
+     obs AC1: AC1 names no repo; find the one that owns "Gift wrap" $ git grep -n -F -e "Gift wrap" (in each repo: shop-web, shop-api)
+     obs AC3: AC3 names no repo; find the one that owns this behaviour $ git grep -n -F -e "Gift wrap" (in each repo: shop-web, shop-api)
+
+DIFF T13  "Definition of Done"; DELETE used as an English verb
+     ! wrong: AC1 method: expected GET, got DELETE
+     ! wrong: AC1 status: expected 410, got 204
+     ! wrong: AC2 method: expected GET, got DELETE
+     ! unplaced: AC3 repo: expected shop-api, got none
+     AC1 [api/e2e-http] DELETE /api/coupons/legacy -> 204 repo=shop-api(code) "DELETE the route /api/coupons/legacy from the server"
+         why: method DELETE: named in the criterion; status 204: assumed for DELETE; route /api/coupons/legacy: named in the criterion; repository shop-api: the only repository whose code holds its details; test runner mocha: the test script "mocha" | rules: method+route, api-words
+     AC2 [api/e2e-http] DELETE /api/coupons/legacy -> 410 repo=shop-api(code) "Calling /api/coupons/legacy answers 410"
+         why: method DELETE: the route is named in the criterion; the method is the one the ticket gives for that route; status 410: named in the criterion; route /api/coupons/legacy: the route is named in the criterion; the method is the one the ticket gives for that route; repository shop-api: the only repository whose code holds its details; test runner mocha: the test script "mocha" | rules: method+route
+     AC3 [unit/unit] repo=none(none) "The README no longer mentions legacy coupons"
+         why:  | rules: document check
+     obs AC3: AC3 names no repo; find the one that owns this behaviour $ git grep -n -F -e "The README" (in each repo: shop-web, shop-api)
+
+DIFF T14  no criteria section: prose with should/must
+     ! count: expected 3 criteria, got 2
+     AC1 [api/e2e-http] GET /api/loans/:id -> 200 repo=library-api(code) "The loan detail endpoint GET /api/loans/:id should include the note text."
+         why: method GET: named in the criterion; status 200: assumed for GET; route /api/loans/:id: named in the criterion; repository library-api: it defines route /loans in src/loans/loans.controller.ts | rules: method+route, api-words
+     AC2 [api/e2e-http] GET /api/loans/:id -> 400 repo=library-api(code) "A note must not be longer than 500 characters; longer notes should be rejected with 400."
+         why: method GET: from the ticket's title or description; status 400: named in the criterion; route /api/loans/:id: from the ticket's title or description; repository library-api: it defines route /loans in src/loans/loans.controller.ts; test runner jest: the test script "jest" | rules: method+route, endpoint GET /api/loans/:id from the ticket
+     Q1 [criteria] The ticket has no acceptance-criteria list; I read 2 sentence(s) as criteria (AC1, AC2). Is that the full list?
+
+DIFF T15  no criteria section, no must/should
+     ! count: expected 2 criteria, got 0
+     ! ask: 1 question(s) (criteria BLOCKING), at most 0 expected
+     Q1 [criteria BLOCKING] I found no acceptance criteria in the ticket. What must be true when this is done?
+
+DIFF T16  criteria wrapped over several lines; three repositories
+     ! unplaced: AC3 repo: expected shop-web, got none
+     AC1 [api/e2e-http] POST /api/orders -> 400 repo=shop-api(code) "POST /api/orders answers 400 when the postcode is not valid for the chosen country, and the body names the fi…"
+         why: method POST: named in the criterion; status 400: named in the criterion; route /api/orders: named in the criterion; repository shop-api: it defines route /orders in src/app.js | rules: method+route
+     AC2 [unit/unit] repo=shop-shared(code) "The shared validator `isValidPostcode` accepts Dutch postcodes with or without a space (1234AB and 1234 AB)."
+         why: repository shop-shared: the only repository whose code holds its details; test runner vitest: the test script "vitest run" | rules: outcome-verb
+     AC3 [ui/manual] repo=none(none) "The checkout form shows the error under the postcode field."
+         why:  | rules: ui-noun+verb
+     obs AC3: AC3 names no repo; find the one that owns this behaviour $ git grep -n -F -e "The checkout" (in each repo: shop-web, shop-api, shop-shared)
+
+DIFF T17  bold labels; an unknown bold heading with bullets after the criteria
+     ! count: expected 2 criteria, got 5
+     ! ask: 1 question(s) (meaning AC3 BLOCKING), at most 0 expected
+     AC1 [api/e2e-http] POST /api/waiting-list -> 201 repo=none(none) "POST /api/waiting-list returns 201 and the position in the queue"
+         why: method POST: named in the criterion; status 201: named in the criterion; route /api/waiting-list: named in the criterion | rules: method+route
+     AC2 [api/e2e-http] POST /api/waiting-list -> 409 repo=none(none) "A patient already on the list gets 409"
+         why: method POST: from another criterion of the ticket; status 409: named in the criterion; route /api/waiting-list: from another criterion of the ticket | rules: method+route, endpoint POST /api/waiting-list from the ticket
+     AC3 [untestable] repo=none(none) "Tech approach"
+         why:  | rules: no observable outcome
+     AC4 [db/e2e-db] repo=none(none) "Reuse the bookings table with status `waiting`"
+         why:  | rules: table/column
+     AC5 [db/e2e-db] repo=none(none) "Add a partial index"
+         why:  | rules: db-words
+     Q1 [meaning AC3 BLOCKING] AC3 ("Tech approach") is not testable as written. I would check: "The system shall ensure that tech approach [observable result: what a test would check].". What should replace the bracketed part?
+     obs AC1: AC1 names no repo; find the one that owns "/api/waiting-list" $ git grep -n -F -e "/api/waiting-list" (in each repo: clinic-portal, clinic-api)
+     obs AC2: AC2 names no repo; find the one that owns "/api/waiting-list" $ git grep -n -F -e "/api/waiting-list" (in each repo: clinic-portal, clinic-api)
+     obs AC3: AC3 names no repo; find the one that owns this behaviour $ git grep -n -F -e "Tech approach" (in each repo: clinic-portal, clinic-api)
+     obs AC4: AC4 names no repo; find the one that owns "bookings" $ git grep -n -F -e "bookings" (in each repo: clinic-portal, clinic-api)
+     obs AC5: AC5 names no table; find it in the schema or migrations $ git grep -n -i -e "create table"
+     obs AC5: AC5 names no repo; find the one that owns this behaviour $ git grep -n -F -e "Add a" (in each repo: clinic-portal, clinic-api)
+
+DIFF T18  a table and a Links list in the description
+     ! wrong: AC1 asserts the body contains "last", a plain word of the sentence
+     ! wrong: AC1 repo: expected shop-api, got shop-web (code)
+     ! wrong: AC2 repo: expected shop-api, got shop-web (code)
+     ! ask: 1 question(s) (repo AC1), at most 0 expected
+     AC1 [api/e2e-http] GET /api/products/:id/prices -> 200 repo=shop-web(code) "GET /api/products/:id/prices returns the last 10 prices, newest first"
+         why: method GET: named in the criterion; status 200: assumed for GET; route /api/products/:id/prices: named in the criterion; repository shop-web: assumed: the best match of several | rules: method+route
+     AC2 [api/e2e-http] GET /api/products/:id/prices -> 404 repo=shop-web(code) "An unknown product returns 404"
+         why: method GET: from another criterion of the ticket; status 404: named in the criterion; route /api/products/:id/prices: from another criterion of the ticket; repository shop-web: assumed: the best match of several; test runner jest: the test script "jest" | rules: method+route, endpoint GET /api/products/:id/prices from the ticket
+     Q1 [repo AC1] The code search found the details of AC1, AC2 in shop-web and shop-api, and nothing says which one the change goes in. Which repository?
+
+DIFF T19  headings with an emoji and "(must have)"; "How to test" steps after
+     ! count: expected 2 criteria, got 0
+     ! ask: 1 question(s) (criteria BLOCKING), at most 0 expected
+     Q1 [criteria BLOCKING] I found no acceptance criteria in the ticket. What must be true when this is done?
+
+DIFF T20  bug: steps to reproduce / expected result / actual result
+     ! unplaced: AC1 repo: expected shop-api, got none
+     AC1 [unit/unit] repo=none(none) "The total equals the price of the remaining book."
+         why:  | rules: outcome-verb
+     obs AC1: AC1 names no repo; find the one that owns this behaviour $ git grep -n -F -e "The total" (in each repo: shop-web, shop-api)
+
+DIFF T21  bug: "Steps:", "Expected:", "Actual:" as short labels
+     ! count: expected 1 criteria, got 0
+     ! ask: 1 question(s) (criteria BLOCKING), at most 0 expected
+     Q1 [criteria BLOCKING] I found no acceptance criteria in the ticket. What must be true when this is done?
+
+DIFF T22  Jira "h2. Scope" bullets and "Out of scope"
+     ! wrong: AC2 kind: expected api, got unit
+     ! unplaced: AC2 repo: expected library-api, got none
+     ! ask: 1 question(s) (criteria), at most 0 expected
+     AC1 [api/e2e-http] GET /api/readers/:id/fines -> 200 repo=library-api(code) "New endpoint GET /api/readers/:id/fines returning the open fines"
+         why: method GET: named in the criterion; status 200: assumed for GET; route /api/readers/:id/fines: named in the criterion; repository library-api: it defines route /readers in src/books/books.controller.ts; test runner jest: the test script "jest" | rules: method+route, api-words
+     AC2 [unit/unit] repo=none(none) "Fines older than 5 years are not returned"
+         why:  | rules: default: behaviour sentence
+     Q1 [criteria] The ticket has no acceptance-criteria list; I read 2 sentence(s) as criteria (AC1, AC2). Is that the full list?
+     obs AC2: AC2 names no repo; find the one that owns this behaviour $ git grep -n -F -e "Fines older" (in each repo: library-web, library-api)
+
+DIFF T23  Jira bold heading, ** nested bullets under group names
+     ! count: expected 3 criteria, got 2
+     ! ask: 1 question(s) (route AC2), at most 0 expected
+     AC1 [api/e2e-http] POST /api/cart/save -> 201 repo=none(none) "Saved baskets POST /api/cart/save returns 201 with a `savedId` GET /api/cart/saved lists the saved baskets"
+         why: method POST: named in the criterion; status 201: named in the criterion; route /api/cart/save: named in the criterion | rules: method+route
+     AC2 [api/e2e-http] POST /api/cart/save -> 409 repo=none(none) "Limits ** A shopper can keep at most 5 saved baskets; the sixth answers 409"
+         why: method POST: from the ticket's title or description (assumed: the ticket has several endpoints); status 409: named in the criterion; route /api/cart/save: from the ticket's title or description (assumed: the ticket has several endpoints) | rules: method+route, endpoint POST /api/cart/save from the ticket
+     Q1 [route AC2] AC2 ("Limits ** A shopper can keep at most 5 saved baskets; the si") names no endpoint, and the ticket has POST /api/cart/save, GET /api/cart, GET /api/cart/saved. Which one does AC2 check?
+     obs AC1: AC1 names no repo; find the one that owns "/api/cart/save" $ git grep -n -F -e "/api/cart/save" (in each repo: shop-web, shop-api)
+     obs AC2: AC2 names no repo; find the one that owns "/api/cart/save" $ git grep -n -F -e "/api/cart/save" (in each repo: shop-web, shop-api)
+
+DIFF T24  "Must have:" / "Nice to have:" groups
+     ! wrong: AC2 asserts the body contains "empty", a plain word of the sentence
+     ! ask: AC3 has no check (it waits for an answer); expected ui
+     ! unplaced: AC3 repo: expected clinic-portal, got none
+     ! ask: 2 question(s) (meaning AC3 BLOCKING, scope AC3), at most 0 expected
+     AC1 [api/e2e-http] GET /api/appointments?doctorId=7 -> 200 repo=clinic-api(code) "Must have: GET /api/appointments?doctorId=7 returns only that doctor's appointments"
+         why: method GET: named in the criterion; status 200: assumed for GET; route /api/appointments: named in the criterion; repository clinic-api: it defines route /appointments in src/server.js; test runner node: the test script "node --test" | rules: method+route
+     AC2 [api/e2e-http] GET /api/appointments -> 200 repo=clinic-api(code) "Must have: An unknown doctorId returns an empty list, not an error"
+         why: method GET: from another criterion of the ticket; status 200: assumed for GET; route /api/appointments: from another criterion of the ticket; repository clinic-api: it defines route /appointments in src/server.js | rules: method+route, endpoint GET /api/appointments from the ticket
+     AC3 [untestable] repo=none(none) "Nice to have: The filter is remembered in the URL of the portal"
+         why:  | rules: vague: nice
+     Q1 [meaning AC3 BLOCKING] AC3 ("Nice to have: The filter is remembered in the URL of the po…") is not testable as written. I would check: "The system shall ensure that nice [measurable: an observable UI fact, e.g. done in 3 clicks, or matching an existing screen] to have: The filter is remembered in the URL of the portal.". What should replace the bracketed part?
+     Q2 [scope AC3] AC3 says "Nice to have". What is in scope?
+     obs AC3: AC3 names no repo; find the one that owns this behaviour $ git grep -n -F -e "Nice to" (in each repo: clinic-portal, clinic-api)
+
+DIFF T25  criteria inside a Jira {panel:title=Acceptance Criteria}
+     ! unplaced: AC1 repo: expected library-api, got none
+     ! ask: 1 question(s) (criteria), at most 0 expected
+     AC1 [api/e2e-http] PUT /api/readers/:id/block -> 204 repo=none(none) "PUT /api/readers/:id/block answers 204"
+         why: method PUT: named in the criterion; status 204: named in the criterion; route /api/readers/:id/block: named in the criterion | rules: method+route
+     AC2 [api/e2e-http] POST /api/loans -> 403 repo=library-api(code) "A blocked reader gets 403 from POST /api/loans {panel}"
+         why: method POST: named in the criterion; status 403: named in the criterion; route /api/loans: named in the criterion; repository library-api: it defines route /loans in src/loans/loans.controller.ts; test runner jest: the test script "jest" | rules: method+route
+     Q1 [criteria] The ticket has no acceptance-criteria list; I read 2 sentence(s) as criteria (AC1, AC2). Is that the full list?
+     obs AC1: AC1 names no repo; find the one that owns "/api/readers/:id/block" $ git grep -n -F -e "/api/readers/:id/block" (in each repo: library-web, library-api)
+
+DIFF T26  code fence inside a numbered item; Next.js pages/api
+     ! wrong: AC1 asserts the body contains "free", a plain word of the sentence
+     ! wrong: AC3 asserts a response time (--expect-p95-ms 60000) the criterion does not ask for
+     AC1 [api/e2e-http] GET /api/slots?date=2030-01-05 -> 200 repo=clinic-portal(code) "`GET /api/slots?date=2030-01-05` returns the free slots of that day:"
+         why: method GET: named in the criterion; status 200: assumed for GET; route /api/slots: named in the criterion; repository clinic-portal: it defines route /slots in pages/api/slots.ts | rules: method+route
+     AC2 [api/e2e-http] GET /api/slots -> 400 repo=clinic-portal(code) "A date in the past returns 400."
+         why: method GET: from another criterion of the ticket; status 400: named in the criterion; route /api/slots: from another criterion of the ticket; repository clinic-portal: it defines route /slots in pages/api/slots.ts; test runner jest: the test script "jest" | rules: method+route, endpoint GET /api/slots from the ticket
+     AC3 [api/e2e-http] GET /api/slots -> 200 repo=clinic-portal(code) "The response is cached for 60 seconds (`Cache-Control: max-age=60`)."
+         why: method GET: from another criterion of the ticket; status 200: assumed for GET; route /api/slots: from another criterion of the ticket; repository clinic-portal: it defines route /slots in pages/api/slots.ts | rules: method+route, response header, api-words, endpoint GET /api/slots from the ticket
+
+DIFF T27  a remark ("FYI ...") and "Thanks!" after the list
+     ! count: expected 2 criteria, got 4
+     ! ask: 2 question(s) (meaning AC3 BLOCKING, meaning AC4 BLOCKING), at most 0 expected
+     AC1 [api/e2e-http] GET /api/products -> 200 repo=shop-api(code) "GET /api/products returns no `price` field without a session"
+         why: method GET: named in the criterion; status 200: assumed for GET; route /api/products: named in the criterion; repository shop-api: it defines route /products in src/app.js | rules: method+route
+     AC2 [api/e2e-http] GET /api/products -> 200 repo=shop-api(code) "GET /api/products returns `price` for a signed-in shopper"
+         why: method GET: named in the criterion; status 200: assumed for GET; route /api/products: named in the criterion; repository shop-api: it defines route /products in src/app.js | rules: method+route
+     AC3 [untestable] repo=none(none) "FYI the mobile app already hides prices, so nothing changes there."
+         why:  | rules: no observable outcome
+     AC4 [untestable] repo=none(none) "Thanks!"
+         why:  | rules: no observable outcome
+     Q1 [meaning AC3 BLOCKING] AC3 ("FYI the mobile app already hides prices, so nothing changes…") is not testable as written. I would check: "The system shall ensure that FYI the mobile app already hides prices, so nothing changes there [observable result: what a test would check].". What should replace the bracketed part?
+     Q2 [meaning AC4 BLOCKING] AC4 ("Thanks!") is not testable as written. I would check: "The system shall ensure that thanks! [observable result: what a test would check].". What should replace the bracketed part?
+     obs AC3: AC3 names no repo; find the one that owns this behaviour $ git grep -n -F -e "FYI the" (in each repo: shop-web, shop-api)
+     obs AC4: AC4 names no repo; find the one that owns this behaviour $ git grep -n -F -e "Thanks!" (in each repo: shop-web, shop-api)
+
+DIFF T28  "AC-1:" / "AC 3 -" labels in the body, no heading
+     ! ask: AC1 has no check (it waits for an answer); expected unit
+     ! wrong: AC2 asserts the body contains "balance", a plain word of the sentence
+     ! ask: AC3 has no check (it waits for an answer); expected unit
+     ! ask: 2 question(s) (meaning AC1 BLOCKING, meaning AC3 BLOCKING), at most 0 expected
+     AC1 [untestable] repo=shop-api(only-repo) "An order of 20.00 earns 20 points"
+         why: repository shop-api: the only repository configured | rules: no observable outcome
+     AC2 [api/e2e-http] GET /api/loyalty -> 200 repo=shop-api(only-repo) "GET /api/loyalty returns the balance as `points`"
+         why: method GET: named in the criterion; status 200: assumed for GET; route /api/loyalty: named in the criterion; repository shop-api: the only repository configured | rules: method+route
+     AC3 [untestable] repo=shop-api(only-repo) "Points expire after 12 months"
+         why: repository shop-api: the only repository configured | rules: no observable outcome
+     Q1 [meaning AC1 BLOCKING] AC1 ("An order of 20.00 earns 20 points") is not testable as written. I would check: "The shop-api shall ensure that an order of 20.00 earns 20 points [observable result: what a test would check].". What should replace the bracketed part?
+     Q2 [meaning AC3 BLOCKING] AC3 ("Points expire after 12 months") is not testable as written. I would check: "When 12 months, the shop-api shall ensure that points expire [observable result: what a test would check].". What should replace the bracketed part?
+
+DIFF T29  "the list endpoint", "Posts to the renew endpoint": no path written; NestJS
+     ! noroute: AC1 has no path (expected /api/loans)
+     ! unplaced: AC1 repo: expected library-api, got none
+     ! wrong: AC2 kind: expected api, got unit
+     ! unplaced: AC2 repo: expected library-api, got none
+     ! noroute: AC3 has no path (expected /api/loans/:id/renew)
+     ! unplaced: AC3 repo: expected library-api, got none
+     AC1 [api/e2e-http] GET <route> -> 200 repo=none(none) "The loans list endpoint returns only the signed-in reader's loans"
+         why: method GET: read from the wording; status 200: assumed for GET | rules: api-words
+     AC2 [unit/unit] repo=none(none) "Each loan in the list has an `overdue` boolean"
+         why:  | rules: default: behaviour sentence
+     AC3 [api/e2e-http] POST <route> -> 409 repo=none(none) "Posts to the renew endpoint for an overdue loan are refused with 409"
+         why: method POST: read from the wording; status 409: named in the criterion | rules: status+api
+     obs AC1: AC1 names no route; find it in the code before writing the check $ git grep -n -i -e loans
+     obs AC1: AC1 names no repo; find the one that owns this behaviour $ git grep -n -F -e "The loans" (in each repo: library-web, library-api)
+     obs AC2: AC2 names no repo; find the one that owns "overdue" $ git grep -n -F -e "overdue" (in each repo: library-web, library-api)
+     obs AC3: AC3 names no route; find it in the code before writing the check $ git grep -n -i -e Posts
+     obs AC3: AC3 names no repo; find the one that owns this behaviour $ git grep -n -F -e "Posts to" (in each repo: library-web, library-api)
+
+DIFF T30  a POST search that returns 200; "adds a total to its response"
+     ! wrong: AC1 asserts the body contains "{ \", a plain word of the sentence
+     ! wrong: AC1 asserts the body contains "matching", a plain word of the sentence
+     ! wrong: AC2 status: expected 200, got 201
+     AC1 [api/e2e-http] POST /api/books/search -> 200 repo=library-java(code) "POST /api/books/search with `{ "author": "Le Guin" }` returns the matching books"
+         why: method POST: named in the criterion; status 200: assumed for POST; route /api/books/search: named in the criterion; repository library-java: it defines route /books/search in src/main/java/lib/BookController.java | rules: method+route
+     AC2 [api/e2e-http] POST /api/books/search -> 201 repo=library-java(code) "The search endpoint /api/books/search adds a `total` count to its response"
+         why: method POST: the route is named in the criterion; the method is the one the ticket gives for that route; status 201: assumed for POST; route /api/books/search: the route is named in the criterion; the method is the one the ticket gives for that route; repository library-java: it defines route /books/search in src/main/java/lib/BookController.java | rules: method+route, api-words
+     AC3 [api/e2e-http] POST /api/books/search -> 400 repo=library-java(code) "An empty body is answered with 400"
+         why: method POST: from another criterion of the ticket; status 400: named in the criterion; route /api/books/search: from another criterion of the ticket; repository library-java: it defines route /books/search in src/main/java/lib/BookController.java | rules: method+route, endpoint POST /api/books/search from the ticket
+
+DIFF T31  path without a method; the code registers it as POST (Spring)
+     ! wrong: AC1 method: expected POST, got GET
+     ! wrong: AC1 asserts the body contains "at", a plain word of the sentence
+     ! wrong: AC2 method: expected POST, got GET
+     AC1 [api/e2e-http] GET /api/books/search -> 200 repo=library-java(code) "/api/books/search returns at most 50 books"
+         why: method GET: read from the wording; status 200: assumed for GET; route /api/books/search: named in the criterion; repository library-java: it defines route /books/search in src/main/java/lib/BookController.java | rules: route+response
+     AC2 [api/e2e-http] GET /api/books/search -> 400 repo=library-java(code) "/api/books/search answers 400 when `limit` is above 50"
+         why: method GET: read from the wording; status 400: named in the criterion; route /api/books/search: named in the criterion; repository library-java: it defines route /books/search in src/main/java/lib/BookController.java | rules: route
+
+DIFF T32  "creates a report view" (a screen); "creates no new rows" on a GET
+     ! unplaced: AC1 repo: expected shop-web, got none
+     ! wrong: AC2 asserts the body contains "totals", a plain word of the sentence
+     ! unplaced: AC2 repo: expected shop-api, got none
+     AC1 [ui/manual] repo=none(none) "The dashboard creates a monthly report view with one bar per week"
+         why:  | rules: ui-noun
+     AC2 [api/e2e-http] GET /api/reports/monthly -> 200 repo=none(none) "GET /api/reports/monthly creates no new rows and returns the totals per week"
+         why: method GET: named in the criterion; status 200: assumed for GET; route /api/reports/monthly: named in the criterion | rules: method+route
+     AC3 [unit/unit] repo=none(none) "Managers can add the report to their favourites"
+         why:  | rules: default: behaviour sentence
+     obs AC1: AC1 names no repo; find the one that owns this behaviour $ git grep -n -F -e "The dashboard" (in each repo: shop-web, shop-api)
+     obs AC2: AC2 names no repo; find the one that owns "/api/reports/monthly" $ git grep -n -F -e "/api/reports/monthly" (in each repo: shop-web, shop-api)
+     obs AC3: AC3 names no repo; find the one that owns this behaviour $ git grep -n -F -e "Managers can" (in each repo: shop-web, shop-api)
+
+DIFF T33  "Posts are listed": the noun reads as the verb; new endpoint
+     ! wrong: AC1 method: expected GET, got POST
+     ! unplaced: AC1 repo: expected shop-api, got none
+     ! ask: AC2 has no check (it waits for an answer); expected api
+     ! unplaced: AC2 repo: expected shop-api, got none
+     ! wrong: AC3 kind: expected api, got unit
+     ! unplaced: AC3 repo: expected shop-api, got none
+     ! ask: 1 question(s) (meaning AC2 BLOCKING), at most 0 expected
+     AC1 [api/e2e-http] POST /api/posts -> 200 repo=none(none) "Posts are listed newest first at /api/posts"
+         why: method POST: read from the wording; status 200: assumed for POST; route /api/posts: named in the criterion | rules: route
+     AC2 [untestable] repo=none(none) "Posts added today carry a `isNew` flag"
+         why:  | rules: no observable outcome
+     AC3 [unit/unit] repo=none(none) "Draft posts are never returned"
+         why:  | rules: default: behaviour sentence
+     Q1 [meaning AC2 BLOCKING] AC2 ("Posts added today carry a `isNew` flag") is not testable as written. I would check: "The system shall ensure that posts added today carry a `isNew` flag [observable result: what a test would check].". What should replace the bracketed part?
+     obs AC1: AC1 names no repo; find the one that owns "/api/posts" $ git grep -n -F -e "/api/posts" (in each repo: shop-web, shop-api)
+     obs AC2: AC2 names no repo; find the one that owns "isNew" $ git grep -n -F -e "isNew" (in each repo: shop-web, shop-api)
+     obs AC3: AC3 names no repo; find the one that owns this behaviour $ git grep -n -F -e "Draft posts" (in each repo: shop-web, shop-api)
+
+DIFF T34  "after ... is updated, /x returns the updated list"; "is rejected" with no code
+     ! wrong: AC1 asserts the body contains "updated", a plain word of the sentence
+     ! wrong: AC2 kind: expected api, got unit
+     ! unplaced: AC2 repo: expected shop-api, got none
+     ! wrong: AC3 kind: expected api, got unit
+     ! unplaced: AC3 repo: expected shop-api, got none
+     AC1 [api/e2e-http] GET /api/cart -> 200 repo=shop-api(code) "After the quantity is updated, /api/cart returns the updated list with the new line totals"
+         why: method GET: the route is named in the criterion; the method is the one the ticket gives for that route; status 200: assumed for GET; route /api/cart: the route is named in the criterion; the method is the one the ticket gives for that route; repository shop-api: it defines route /cart in src/app.js | rules: method+route
+     AC2 [unit/unit] repo=none(none) "A quantity of 0 removes the line"
+         why:  | rules: outcome-verb
+     AC3 [unit/unit] repo=none(none) "A negative quantity is rejected"
+         why:  | rules: default: behaviour sentence
+     obs AC2: AC2 names no repo; find the one that owns this behaviour $ git grep -n -F -e "A quantity" (in each repo: shop-web, shop-api)
+     obs AC3: AC3 names no repo; find the one that owns this behaviour $ git grep -n -F -e "A negative" (in each repo: shop-web, shop-api)
+
+DIFF T35  "add a column to the response"; "the loans table in the web app"
+     ! wrong: AC1 kind: expected api, got db
+     ! unplaced: AC1 repo: expected library-api, got none
+     ! wrong: AC2 kind: expected ui, got db
+     ! wrong: AC2 repo: expected library-web, got library-api (code)
+     AC1 [db/e2e-db] repo=none(none) "Add a column `due_date` to the loans list response"
+         why:  | rules: table/column
+     AC2 [db/e2e-db] repo=library-api(code) "The loans table in the web app shows it as "Due""
+         why: repository library-api: it defines table loans in migrations/001_init.sql | rules: table/column
+     obs AC1: AC1 names no table; find it in the schema or migrations $ git grep -n -i -e "create table"
+     obs AC1: AC1 names no repo; find the one that owns "due_date" $ git grep -n -F -e "due_date" (in each repo: library-web, library-api)
+
+DIFF T36  "delete button is hidden"
+     ! unplaced: AC1 repo: expected shop-web, got none
+     AC1 [ui/manual] repo=none(none) "The delete button is hidden for orders that have shipped"
+         why:  | rules: ui-noun+verb
+     AC2 [api/e2e-http] DELETE /api/orders/:id -> 409 repo=shop-api(code) "DELETE /api/orders/:id answers 409 for a shipped order"
+         why: method DELETE: named in the criterion; status 409: named in the criterion; route /api/orders/:id: named in the criterion; repository shop-api: it defines route /orders in src/routes/orders.js; test runner mocha: the test script "mocha" | rules: method+route
+     AC3 [unit/unit] repo=none(none) "Users can still delete draft orders"
+         why:  | rules: outcome-verb
+     obs AC1: AC1 names no repo; find the one that owns this behaviour $ git grep -n -F -e "The delete" (in each repo: shop-web, shop-api)
+     obs AC3: AC3 names no repo; find the one that owns this behaviour $ git grep -n -F -e "Users can" (in each repo: shop-web, shop-api)
+
+DIFF T37  "submit search"; a page URL with a query; a screen that calls an API
+     ! wrong: AC1 kind: expected ui, got api
+     ! wrong: AC1 repo: expected library-web, got library-java (code)
+     ! wrong: AC2 kind: expected ui, got api
+     ! wrong: AC2 repo: expected library-web, got library-java (code)
+     ! unplaced: AC3 repo: expected library-web, got none
+     AC1 [api/e2e-http] GET /search?q=<term> -> 200 repo=library-java(code) "Pressing Enter in the header search box submits the search and opens /search?q=<term>"
+         why: method GET: registered as GET in src/main/java/lib/BookController.java; status 200: assumed for GET; route /search: named in the criterion; repository library-java: it defines route /search in src/main/java/lib/BookController.java | rules: route+response, api-words
+     AC2 [api/e2e-http] POST /api/books/search -> 200 repo=library-java(code) "Submit search calls /api/books/search once, not on every keystroke"
+         why: method POST: read from the wording; status 200: assumed for POST; route /api/books/search: named in the criterion; repository library-java: it defines route /books/search in src/main/java/lib/BookController.java | rules: route+response
+     AC3 [ui/manual] repo=none(none) "With no results the page shows "No books found""
+         why:  | rules: ui-noun+verb
+     obs AC3: AC3 names no repo; find the one that owns "No books found" $ git grep -n -F -e "No books found" (in each repo: library-web, library-java)
+
+DIFF T38  statuses in words: "is rejected", "validation error", "succeeds"; endpoint in the title
+     ! wrong: AC1 kind: expected api, got unit
+     ! unplaced: AC1 repo: expected clinic-portal, got none
+     ! wrong: AC2 kind: expected api, got unit
+     ! unplaced: AC2 repo: expected clinic-portal, got none
+     ! wrong: AC3 kind: expected api, got unit
+     ! unplaced: AC3 repo: expected clinic-portal, got none
+     AC1 [unit/unit] repo=none(none) "Creating a booking with a date in the past is rejected"
+         why:  | rules: default: behaviour sentence
+     AC2 [unit/unit] repo=none(none) "Creating a booking without a patient is rejected with a validation error"
+         why:  | rules: unit-words
+     AC3 [unit/unit] repo=none(none) "A valid booking succeeds"
+         why:  | rules: outcome-verb
+     obs AC1: AC1 names no repo; find the one that owns this behaviour $ git grep -n -F -e "Creating a" (in each repo: clinic-portal, clinic-py)
+     obs AC2: AC2 names no repo; find the one that owns this behaviour $ git grep -n -F -e "Creating a" (in each repo: clinic-portal, clinic-py)
+     obs AC3: AC3 names no repo; find the one that owns this behaviour $ git grep -n -F -e "A valid" (in each repo: clinic-portal, clinic-py)
+
+DIFF T39  statuses in words: not found / forbidden / unauthorised
+     ! wrong: AC1 asserts the body contains "not", a plain word of the sentence
+     AC1 [api/e2e-http] GET /api/loans/:id -> 404 repo=library-api(code) "Requesting a loan that does not exist returns not found"
+         why: method GET: from the ticket's title or description; status 404: read from the wording; route /api/loans/:id: from the ticket's title or description; repository library-api: it defines route /loans in src/loans/loans.controller.ts | rules: method+route, endpoint GET /api/loans/:id from the ticket
+     AC2 [api/e2e-http] GET /api/loans/:id -> 403 repo=library-api(code) "Requesting another reader's loan is forbidden"
+         why: method GET: from the ticket's title or description; status 403: read from the wording; route /api/loans/:id: from the ticket's title or description; repository library-api: it defines route /loans in src/loans/loans.controller.ts; test runner jest: the test script "jest" | rules: method+route, endpoint GET /api/loans/:id from the ticket
+     AC3 [api/e2e-http] GET /api/loans/:id -> 401 repo=library-api(code) "Requesting a loan without signing in is unauthorised"
+         why: method GET: from the ticket's title or description; status 401: read from the wording; route /api/loans/:id: from the ticket's title or description; repository library-api: it defines route /loans in src/loans/loans.controller.ts; test runner jest: the test script "jest" | rules: method+route, endpoint GET /api/loans/:id from the ticket
+
+DIFF T40  "is forbidden from calling DELETE ..." with a role
+     ! ask: 1 question(s) (security AC1), at most 0 expected
+     AC1 [api/e2e-http] DELETE /api/books/:id -> 403 repo=library-api(code) "A reader without the librarian role is forbidden from calling DELETE /api/books/:id"
+         why: method DELETE: named in the criterion; status 403: read from the wording; route /api/books/:id: named in the criterion; repository library-api: it defines route /books in src/loans/loans.controller.ts; test runner jest: the test script "jest" | rules: method+route
+     AC2 [api/e2e-http] DELETE /api/books/:id -> 204 repo=library-api(code) "A librarian gets 204"
+         why: method DELETE: from another criterion of the ticket; status 204: named in the criterion; route /api/books/:id: from another criterion of the ticket; repository library-api: it defines route /books in src/loans/loans.controller.ts; test runner jest: the test script "jest" | rules: method+route, endpoint DELETE /api/books/:id from the ticket
+     Q1 [security AC1] AC1 restricts access. What should a caller without access get?
+
+DIFF T41  "AC:" then a list; "no content", "bad request"; a read after a write
+     ! wrong: AC1 asserts the body contains "no", a plain word of the sentence
+     ! ask: AC3 has no check (it waits for an answer); expected api|unit
+     ! ask: 1 question(s) (meaning AC3 BLOCKING), at most 0 expected
+     AC1 [api/e2e-http] PUT /api/profile -> 204 repo=shop-api(only-repo) "PUT /api/profile replaces the phone number and responds with no content"
+         why: method PUT: named in the criterion; status 204: read from the wording; route /api/profile: named in the criterion; repository shop-api: the only repository configured | rules: method+route
+     AC2 [api/e2e-http] PUT /api/profile -> 400 repo=shop-api(only-repo) "PUT /api/profile with an invalid phone number is a bad request"
+         why: method PUT: named in the criterion; status 400: read from the wording; route /api/profile: named in the criterion; repository shop-api: the only repository configured; test runner mocha: the test script "mocha" | rules: method+route, api-words
+     AC3 [untestable] repo=shop-api(only-repo) "Reading the profile afterwards shows the new number"
+         why: repository shop-api: the only repository configured | rules: no observable outcome
+     Q1 [meaning AC3 BLOCKING] AC3 ("Reading the profile afterwards shows the new number") is not testable as written. I would check: "The shop-api shall ensure that reading the profile afterwards shows the new number [observable result: what a test would check].". What should replace the bracketed part?
+
+DIFF T42  upload; "get 413", "gets 415"
+     ! wrong: AC1 repo: expected library-api, got library-web (code)
+     ! wrong: AC2 repo: expected library-api, got library-web (code)
+     ! wrong: AC3 repo: expected library-api, got library-web (code)
+     AC1 [api/e2e-http] POST /api/books/:id/cover -> 201 repo=library-web(code) "Uploading a cover: POST /api/books/:id/cover accepts multipart/form-data and returns 201 with the `url`"
+         why: method POST: named in the criterion; status 201: named in the criterion; route /api/books/:id/cover: named in the criterion; repository library-web: the only repository whose code holds its details | rules: method+route
+     AC2 [api/e2e-http] POST /api/books/:id/cover -> 413 repo=library-web(code) "Files over 2 MB get 413"
+         why: method POST: from another criterion of the ticket; status 413: named in the criterion; route /api/books/:id/cover: from another criterion of the ticket; repository library-web: the only repository whose code holds its details; test runner vitest: the test script "vitest run" | rules: method+route, endpoint POST /api/books/:id/cover from the ticket
+     AC3 [api/e2e-http] POST /api/books/:id/cover -> 415 repo=library-web(code) "Only JPEG and PNG are accepted; anything else gets 415"
+         why: method POST: from another criterion of the ticket; status 415: named in the criterion; route /api/books/:id/cover: from another criterion of the ticket; repository library-web: the only repository whose code holds its details; test runner vitest: the test script "vitest run" | rules: method+route, endpoint POST /api/books/:id/cover from the ticket
+
+DIFF T44  endpoint only in the title; terse criteria
+     ! wrong: AC1 asserts the body contains "free", a plain word of the sentence
+     ! wrong: AC1 repo: expected clinic-py, got clinic-app (code)
+     ! wrong: AC2 repo: expected clinic-py, got clinic-app (code)
+     ! wrong: AC3 kind: expected api, got unit
+     ! unplaced: AC3 repo: expected clinic-py, got none
+     ! unplaced: AC4 repo: expected clinic-py, got none
+     ! ask: 1 question(s) (repo AC1), at most 0 expected
+     AC1 [api/e2e-http] GET /api/doctors/:id/slots -> 200 repo=clinic-app(code) "Returns the free slots of the next 7 days"
+         why: method GET: from the ticket's title or description; status 200: assumed for GET; route /api/doctors/:id/slots: from the ticket's title or description; repository clinic-app: assumed: the best match of several | rules: method+route, endpoint GET /api/doctors/:id/slots from the ticket
+     AC2 [api/e2e-http] GET /api/doctors/:id/slots -> 404 repo=clinic-app(code) "Unknown doctor: 404"
+         why: method GET: from the ticket's title or description; status 404: read from the criterion; route /api/doctors/:id/slots: from the ticket's title or description; repository clinic-app: assumed: the best match of several; test runner jest: the test script "jest" | rules: method+route, endpoint GET /api/doctors/:id/slots from the ticket
+     AC3 [unit/unit] repo=none(none) "Slots in the past are never returned"
+         why:  | rules: default: behaviour sentence
+     AC4 [unit/unit] repo=none(none) "Sorted by start time"
+         why:  | rules: unit-words
+     Q1 [repo AC1] The code search found the details of AC1, AC2 in clinic-app and clinic-py, and nothing says which one the change goes in. Which repository?
+     obs AC3: AC3 names no repo; find the one that owns this behaviour $ git grep -n -F -e "Slots in" (in each repo: clinic-app, clinic-py)
+     obs AC4: AC4 names no repo; find the one that owns this behaviour $ git grep -n -F -e "Sorted by" (in each repo: clinic-app, clinic-py)
+
+DIFF T45  two endpoints in the description; criteria choose by wording
+     ! wrong: AC1 repo: expected library-api, got library-web (code)
+     ! wrong: AC2 repo: expected library-api, got library-web (code)
+     ! wrong: AC3 repo: expected library-api, got library-web (code)
+     ! wrong: AC4 kind: expected api, got unit
+     ! unplaced: AC4 repo: expected library-api, got none
+     ! ask: 1 question(s) (route AC3), at most 0 expected
+     AC1 [api/e2e-http] POST /api/books/:id/reviews -> 201 repo=library-web(code) "Creating a review returns 201 and the review id"
+         why: method POST: from the ticket's title or description (picked by the wording); status 201: named in the criterion; route /api/books/:id/reviews: from the ticket's title or description (picked by the wording); repository library-web: the only repository whose code holds its details; test runner vitest: the test script "vitest run" | rules: method+route, endpoint POST /api/books/:id/reviews from the ticket
+     AC2 [api/e2e-http] GET /api/books/:id/reviews -> 200 repo=library-web(code) "Listing reviews returns them newest first"
+         why: method GET: from the ticket's title or description (picked by the wording); status 200: assumed for GET; route /api/books/:id/reviews: from the ticket's title or description (picked by the wording); repository library-web: the only repository whose code holds its details; test runner vitest: the test script "vitest run" | rules: method+route, endpoint GET /api/books/:id/reviews from the ticket
+     AC3 [api/e2e-http] POST /api/books/:id/reviews -> 422 repo=library-web(code) "A rating outside 1-5 is rejected with 422"
+         why: method POST: from the ticket's title or description (assumed: the ticket has several endpoints); status 422: named in the criterion; route /api/books/:id/reviews: from the ticket's title or description (assumed: the ticket has several endpoints); repository library-web: the only repository whose code holds its details; test runner vitest: the test script "vitest run" | rules: method+route, endpoint POST /api/books/:id/reviews from the ticket
+     AC4 [unit/unit] repo=none(none) "Reviews of a hidden book are not listed"
+         why:  | rules: default: behaviour sentence
+     Q1 [route AC3] AC3 ("A rating outside 1-5 is rejected with 422") names no endpoint, and the ticket has POST /api/books/:id/reviews, GET /api/books/:id/reviews. Which one does AC3 check?
+     obs AC4: AC4 names no repo; find the one that owns this behaviour $ git grep -n -F -e "Reviews of" (in each repo: library-web, library-api)
+
+DIFF T46  route named by its handler (camelCase) while the path is another word
+     ! wrong: AC1 path: expected /api/orders/export, got /exportOrders
+     ! wrong: AC1 asserts the body contains "orders", a plain word of the sentence
+     ! wrong: AC2 path: expected /api/orders/export, got /exportOrders
+     AC1 [api/e2e-http] GET /exportOrders -> 200 repo=shop-api(code) "The exportOrders endpoint only includes orders between `from` and `to`"
+         why: method GET: assumed (the ticket names no method); status 200: assumed for GET; route /exportOrders: named in the criterion; repository shop-api: the only repository whose code holds its details | rules: route+response, api-words
+     AC2 [api/e2e-http] GET /exportOrders -> 400 repo=shop-api(code) "The exportOrders endpoint answers 400 when `from` is after `to`"
+         why: method GET: assumed (the ticket names no method); status 400: named in the criterion; route /exportOrders: named in the criterion; repository shop-api: the only repository whose code holds its details | rules: route+response, status+api
+
+DIFF T47  full URLs, with a query, one without a method
+     ! wrong: AC3 path: expected /api/orders/:id, got /api/orders
+     ! wrong: AC3 asserts the body contains "order", a plain word of the sentence
+     AC1 [api/e2e-http] GET /api/orders?status=open -> 200 repo=shop-api(code) "GET https://shop.example.test/api/orders?status=open returns only open orders"
+         why: method GET: named in the criterion; status 200: assumed for GET; route /api/orders: named in the criterion; repository shop-api: it defines route /orders in src/app.js; test runner mocha: the test script "mocha" | rules: method+route
+     AC2 [api/e2e-http] GET /api/orders?status=bogus -> 400 repo=shop-api(code) "GET https://shop.example.test/api/orders?status=bogus returns 400"
+         why: method GET: named in the criterion; status 400: named in the criterion; route /api/orders: named in the criterion; repository shop-api: it defines route /orders in src/app.js; test runner mocha: the test script "mocha" | rules: method+route
+     AC3 [api/e2e-http] GET /api/orders -> 200 repo=shop-api(code) "https://shop.example.test/api/orders/{id} returns the order with its lines"
+         why: method GET: from another criterion of the ticket; status 200: assumed for GET; route /api/orders: from another criterion of the ticket; repository shop-api: it defines route /orders in src/app.js | rules: method+route, endpoint GET /api/orders from the ticket
+
+DIFF T48  {param} and :param mixed; path in quotes, glued to punctuation; query
+     ! wrong: AC2 kind: expected api, got unit
+     AC1 [api/e2e-http] GET /api/books/{bookId}/copies/:copyId -> 404 repo=library-api(code) "A copy that belongs to another book gives 404 (GET /api/books/{bookId}/copies/:copyId)."
+         why: method GET: named in the criterion; status 404: named in the criterion; route /api/books/{bookId}/copies/:copyId: named in the criterion; repository library-api: it defines route /books in src/loans/loans.controller.ts; test runner jest: the test script "jest" | rules: method+route
+     AC2 [unit/unit] repo=library-api(code) "The copies list, '/api/books/{bookId}/copies', is sorted by shelf mark."
+         why: repository library-api: it defines route /books in src/loans/loans.controller.ts; test runner jest: the test script "jest" | rules: unit-words
+     AC3 [api/e2e-http] GET /api/books/{bookId}/copies?available=true -> 200 repo=library-api(code) "Call "/api/books/{bookId}/copies?available=true": only copies on the shelf are returned."
+         why: method GET: the only method the ticket names; status 200: assumed for GET; route /api/books/{bookId}/copies: named in the criterion; repository library-api: it defines route /books in src/loans/loans.controller.ts; test runner jest: the test script "jest" | rules: route+response
+
+DIFF T50  one route named three ways: kebab, camelCase in code marks, snake_case
+     ! wrong: AC2 path: expected /api/readers/:id/reading-list, got /readingList
+     ! wrong: AC3 path: expected /api/readers/:id/reading-list, got /reading_list
+     ! unplaced: AC3 repo: expected library-lists, got none
+     AC1 [api/e2e-http] GET /api/readers/:id/reading-list -> 200 repo=library-lists(code) "The existing reading-list route also returns `sharedWith`"
+         why: method GET: registered as GET in src/routes/lists.js; status 200: assumed for GET; route /api/readers/:id/reading-list: the ticket names the route; its path is the one registered in src/routes/lists.js, with its mount; repository library-lists: it defines route /reading-list in src/routes/lists.js | rules: route+response, api-words
+     AC2 [api/e2e-http] GET /readingList -> 404 repo=library-lists(code) "The `readingList` endpoint returns 404 for a list of another reader"
+         why: method GET: read from the wording; status 404: named in the criterion; route /readingList: named in the criterion; repository library-lists: the only repository whose code holds its details | rules: route+response, status+api
+     AC3 [api/e2e-http] GET /reading_list -> 200 repo=none(none) "the reading_list API accepts a `sort` parameter"
+         why: method GET: assumed (the ticket names no method); status 200: assumed for GET; route /reading_list: named in the criterion | rules: route+response, api-words
+     obs AC3: AC3 names no repo; find the one that owns "/reading_list" $ git grep -n -F -e "/reading_list" (in each repo: library-web, library-lists)
+
+DIFF T51  route named by a plain word ("the orders endpoint")
+     ! noroute: AC1 has no path (expected /api/orders)
+     ! unplaced: AC1 repo: expected shop-api, got none
+     ! noroute: AC2 has no path (expected /api/orders/:id)
+     ! unplaced: AC2 repo: expected shop-api, got none
+     ! unplaced: AC3 repo: expected shop-api, got none
+     AC1 [api/e2e-http] GET <route> -> 200 repo=none(none) "The orders endpoint returns `trackingCode` for shipped orders"
+         why: method GET: assumed (the ticket names no method); status 200: assumed for GET | rules: api-words
+     AC2 [api/e2e-http] GET <route> -> 200 repo=none(none) "The order detail endpoint returns `carrier` as well"
+         why: method GET: assumed (the ticket names no method); status 200: assumed for GET | rules: api-words
+     AC3 [unit/unit] repo=none(none) "Neither field is present for orders that have not shipped"
+         why:  | rules: default: behaviour sentence
+     obs AC1: AC1 names no route; find it in the code before writing the check $ git grep -n -i -e trackingCode
+     obs AC1: AC1 names no repo; find the one that owns "trackingCode" $ git grep -n -F -e "trackingCode" (in each repo: shop-web, shop-api)
+     obs AC2: AC2 names no route; find it in the code before writing the check $ git grep -n -i -e carrier
+     obs AC2: AC2 names no repo; find the one that owns "carrier" $ git grep -n -F -e "carrier" (in each repo: shop-web, shop-api)
+     obs AC3: AC3 names no repo; find the one that owns this behaviour $ git grep -n -F -e "Neither field" (in each repo: shop-web, shop-api)
+
+DIFF T52  GraphQL query and mutation
+     ! unplaced: AC1 repo: expected library-graph, got none
+     ! wrong: AC3 kind: expected api|unit, got db
+     AC1 [unit/unit] repo=none(none) "The `books` query accepts a `genre` argument and returns only books of that genre"
+         why:  | rules: outcome-verb
+     AC2 [unit/unit] repo=library-graph(code) "The `borrowBook` mutation returns an error with code `LOAN_LIMIT` when the reader has 5 loans"
+         why: repository library-graph: the only repository whose code holds its details; test runner jest: the test script "jest" | rules: outcome-verb
+     AC3 [db/e2e-db] repo=library-graph(code) "Introspection still lists the `Book.genre` field"
+         why: repository library-graph: the only repository whose code holds its details | rules: table/column
+     obs AC1: AC1 names no repo; find the one that owns "books" $ git grep -n -F -e "books" (in each repo: library-web, library-graph)
+
+DIFF T53  page routes of the client (/checkout, /cart), not API routes
+     ! wrong: AC1 kind: expected ui, got api
+     ! wrong: AC1 asserts the body contains "shopper", a plain word of the sentence
+     ! wrong: AC1 repo: expected shop-web, got shop-api (code)
+     ! unplaced: AC3 repo: expected shop-web, got none
+     AC1 [api/e2e-http] GET /checkout -> 200 repo=shop-api(code) "The /checkout page returns the shopper to /cart when the basket is empty"
+         why: method GET: assumed (the ticket names no method); status 200: assumed for GET; route /checkout: named in the criterion; repository shop-api: it defines route /cart in src/routes/cart.js | rules: route+response
+     AC2 [ui/manual] repo=shop-web(code) "/cart shows "Your basket is empty" with a link to /products"
+         why: repository shop-web: it uses the route or table (a screen criterion goes to the code that shows it) | rules: ui-noun+verb
+     AC3 [ui/manual] repo=none(none) "The header basket icon shows a count of 0"
+         why:  | rules: ui-noun+verb
+     obs AC3: AC3 names no repo; find the one that owns this behaviour $ git grep -n -F -e "The header" (in each repo: shop-web, shop-api)
+
+DIFF T54  slashes that are not routes: a chat command, "a /", EUR/visit, on/off, /var/log
+     ! wrong: AC1 kind: expected unit|ui, got api
+     ! ask: AC2 has no check (it waits for an answer); expected unit
+     ! ask: 1 question(s) (meaning AC2 BLOCKING), at most 0 expected
+     AC1 [api/e2e-http] DELETE /cancel -> 204 repo=clinic-bot(ticket) "Typing /cancel in the chat cancels the next appointment after a confirmation"
+         why: method DELETE: read from the wording; status 204: assumed for DELETE; route /cancel: named in the criterion; repository clinic-bot: the only repository the ticket names; test runner node: the test script "node --test" | rules: route
+     AC2 [untestable] repo=clinic-bot(ticket) "The bot answers "Unknown command" for anything else starting with a /"
+         why: repository clinic-bot: the only repository the ticket names | rules: no observable outcome
+     AC3 [unit/unit] repo=clinic-bot(ticket) "Prices are shown per visit, e.g. 30 EUR/visit, and the on/off switch for reminders keeps its state"
+         why: repository clinic-bot: the only repository the ticket names; test runner node: the test script "node --test" | rules: default: behaviour sentence
+     AC4 [unit/unit] repo=clinic-bot(mention) "Logs go to /var/log/clinic-bot/ and never contain the patient name"
+         why: repository clinic-bot: the criterion names it; test runner node: the test script "node --test" | rules: outcome-verb
+     Q1 [meaning AC2 BLOCKING] AC2 ("The bot answers "Unknown command" for anything else startin…") is not testable as written. I would check: "The clinic-bot shall ensure that the bot answers "Unknown command" for anything else starting with a / [observable result: what a test would check].". What should replace the bracketed part?
+
+DIFF T56  client + server + shared library; the helper is imported by all three
+     ! wrong: AC1 kind: expected unit, got api
+     ! wrong: AC1 asserts the body contains "false", a plain word of the sentence
+     ! wrong: AC1 repo: expected stock-shared, got stock-api (code)
+     ! unplaced: AC3 repo: expected stock-web, got none
+     AC1 [api/e2e-http] POST /api/stock -> 200 repo=stock-api(code) "`isValidIsbn` returns false for an ISBN-13 with a wrong check digit"
+         why: method POST: from another criterion of the ticket; status 200: assumed for POST; route /api/stock: from another criterion of the ticket; repository stock-api: it defines route /stock in src/server.js | rules: method+route, endpoint POST /api/stock from the ticket
+     AC2 [api/e2e-http] POST /api/stock -> 400 repo=stock-api(code) "POST /api/stock answers 400 for an invalid ISBN"
+         why: method POST: named in the criterion; status 400: named in the criterion; route /api/stock: named in the criterion; repository stock-api: it defines route /stock in src/server.js; test runner mocha: the test script "mocha" | rules: method+route
+     AC3 [ui/manual] repo=none(none) "The stock form shows "Invalid ISBN" before submitting"
+         why:  | rules: ui-noun+verb
+     obs AC3: AC3 names no repo; find the one that owns "Invalid ISBN" $ git grep -n -F -e "Invalid ISBN" (in each repo: stock-web, stock-api, stock-shared)
+
+DIFF T57  a third repository (a mailer) that consumes an event
+     ! wrong: AC2 repo: expected shop-mailer, got shop-api (code)
+     ! wrong: AC3 kind: expected unit, got ui
+     ! unplaced: AC3 repo: expected shop-mailer, got none
+     ! ask: 1 question(s) (repo AC1), at most 0 expected
+     AC1 [unit/unit] repo=shop-api(code) "When an order is marked shipped, the `order.shipped` event is published"
+         why: repository shop-api: assumed: the best match of several; test runner mocha: the test script "mocha" | rules: default: behaviour sentence
+     AC2 [unit/unit] repo=shop-api(code) "The mailer consumes `order.shipped` and sends the "Your order is on its way" email"
+         why: repository shop-api: assumed: the best match of several; test runner mocha: the test script "mocha" | rules: outcome-verb
+     AC3 [ui/manual] repo=none(none) "The email contains the tracking link"
+         why:  | rules: ui-noun
+     Q1 [repo AC1] The code search found the details of AC1, AC2 in shop-api and shop-mailer, and nothing says which one the change goes in. Which repository?
+     obs AC3: AC3 names no repo; find the one that owns "tracking" $ git grep -n -F -e "tracking" (in each repo: shop-web, shop-api, shop-mailer)
+
+DIFF T58  NestJS decorators; path without a method; global prefix
+     ! wrong: AC2 method: expected POST, got GET
+     ! unplaced: AC3 repo: expected library-web, got none
+     AC1 [api/e2e-http] GET /loans/:id/renewals -> 200 repo=library-api(code) "/loans/:id/renewals returns `remaining`"
+         why: method GET: registered as GET in src/books/books.controller.ts; status 200: assumed for GET; route /loans/:id/renewals: named in the criterion; repository library-api: it defines route /loans in src/books/books.controller.ts | rules: route+response
+     AC2 [api/e2e-http] GET /loans/:id/renew -> 409 repo=library-api(code) "/loans/:id/renew answers 409 when the limit is reached"
+         why: method GET: registered as GET in src/books/books.controller.ts; status 409: named in the criterion; route /loans/:id/renew: named in the criterion; repository library-api: it defines route /loans in src/books/books.controller.ts; test runner jest: the test script "jest" | rules: route
+     AC3 [ui/manual] repo=none(none) "The loans screen disables the Renew button when `remaining` is 0"
+         why:  | rules: ui-noun
+     obs AC3: AC3 names no repo; find the one that owns "remaining" $ git grep -n -F -e "remaining" (in each repo: library-web, library-api)
+
+DIFF T59  Fastify plugin with a prefix; path without a method
+     ! wrong: AC1 method: expected POST, got GET
+     AC1 [api/e2e-http] GET /api/appointments -> 400 repo=clinic-api(code) "/api/appointments answers 400 when `slotId` is missing from the body"
+         why: method GET: assumed (the ticket names no method); status 400: named in the criterion; route /api/appointments: named in the criterion; repository clinic-api: it defines route /appointments in src/server.js | rules: route
+     AC2 [api/e2e-http] GET /api/appointments/:id -> 200 repo=clinic-api(code) "/api/appointments/:id returns the `doctorName`"
+         why: method GET: assumed (the ticket names no method); status 200: assumed for GET; route /api/appointments/:id: named in the criterion; repository clinic-api: it defines route /appointments in src/server.js | rules: route+response
+
+DIFF T60  Next.js pages/api and app/api/route.ts; a second server beside it
+     ! wrong: AC1 asserts the body contains "free", a plain word of the sentence
+     ! noroute: AC2 has no path (expected /api/bookings)
+     ! wrong: AC2 method: expected POST, got GET (with no path)
+     ! unplaced: AC2 repo: expected clinic-portal, got none
+     ! unplaced: AC3 repo: expected clinic-portal, got none
+     AC1 [api/e2e-http] GET /api/slots -> 200 repo=clinic-portal(code) "/api/slots returns the free slots for `date`"
+         why: method GET: assumed (the ticket names no method); status 200: assumed for GET; route /api/slots: named in the criterion; repository clinic-portal: it defines route /slots in pages/api/slots.ts | rules: route+response
+     AC2 [api/e2e-http] GET <route> -> 409 repo=none(none) "The bookings API route rejects a booking for a slot that is already taken with 409"
+         why: method GET: assumed (the ticket names no method); status 409: named in the criterion | rules: status+api
+     AC3 [ui/manual] repo=none(none) "The booking page shows "This slot was just taken""
+         why:  | rules: ui-noun+verb
+     obs AC2: AC2 names no route; find it in the code before writing the check $ git grep -n -i -e bookings
+     obs AC2: AC2 names no repo; find the one that owns this behaviour $ git grep -n -F -e "The bookings" (in each repo: clinic-portal, clinic-py)
+     obs AC3: AC3 names no repo; find the one that owns "This slot was just taken" $ git grep -n -F -e "This slot was just taken" (in each repo: clinic-portal, clinic-py)
+
+DIFF T61  Flask server next to a JS client; methods=["POST"]
+     ! wrong: AC1 method: expected POST, got DELETE
+     AC1 [api/e2e-http] DELETE /api/appointments/:id/cancel -> 409 repo=clinic-py(code) "/api/appointments/:id/cancel returns 409 when the appointment has already started"
+         why: method DELETE: read from the wording; status 409: named in the criterion; route /api/appointments/:id/cancel: named in the criterion; repository clinic-py: it defines route /appointments in app/routes.py | rules: route+response
+     AC2 [api/e2e-http] GET /api/doctors -> 200 repo=clinic-py(code) "/api/doctors returns `nextFreeSlot` for every doctor"
+         why: method GET: registered as GET in app/routes.py; status 200: assumed for GET; route /api/doctors: named in the criterion; repository clinic-py: it defines route /doctors in app/routes.py | rules: route+response
+
+DIFF T63  monorepo with packages; a docs repository that quotes the route
+     ! wrong: AC2 kind: expected ui, got unit
+     ! unplaced: AC2 repo: expected bookshop, got none
+     AC1 [api/e2e-http] GET /api/stock/:isbn -> 200 repo=bookshop(code) "GET /api/stock/:isbn returns `copies`"
+         why: method GET: named in the criterion; status 200: assumed for GET; route /api/stock/:isbn: named in the criterion; repository bookshop: it defines route /stock in packages/api/src/routes/stock.js | rules: method+route
+     AC2 [unit/unit] repo=none(none) "The web package shows a green badge when `copies` is above 0"
+         why:  | rules: default: behaviour sentence
+     AC3 [unit/unit] repo=bookshop(code) "The shared `formatIsbn` helper adds the hyphens"
+         why: repository bookshop: the only repository whose code holds its details; test runner vitest: the test script "vitest run" | rules: unit-words
+     obs AC2: AC2 names no repo; find the one that owns "copies" $ git grep -n -F -e "copies" (in each repo: bookshop-docs, bookshop)
+
+DIFF T64  screen-only ticket
+     ! unplaced: AC1 repo: expected shop-web, got none
+     ! unplaced: AC2 repo: expected shop-web, got none
+     ! wrong: AC3 kind: expected ui, got unit
+     ! unplaced: AC3 repo: expected shop-web, got none
+     AC1 [ui/manual] repo=none(none) "With no orders, the order history page shows "No orders yet" and a button "Start shopping""
+         why:  | rules: ui-noun+verb
+     AC2 [ui/manual] repo=none(none) "The button links to the catalogue"
+         why:  | rules: ui-noun
+     AC3 [unit/unit] repo=none(none) "On mobile the illustration is hidden"
+         why:  | rules: default: behaviour sentence
+     obs AC1: AC1 names no repo; find the one that owns "No orders yet" $ git grep -n -F -e "No orders yet" (in each repo: shop-web, shop-api)
+     obs AC2: AC2 names no repo; find the one that owns this behaviour $ git grep -n -F -e "The button" (in each repo: shop-web, shop-api)
+     obs AC3: AC3 names no repo; find the one that owns this behaviour $ git grep -n -F -e "On mobile" (in each repo: shop-web, shop-api)
+
+DIFF T65  database migration
+     ! unplaced: AC2 repo: expected clinic-api, got none
+     ! unplaced: AC3 repo: expected clinic-api, got none
+     AC1 [db/e2e-db] repo=clinic-api(code) "A migration adds a nullable `cancelled_at` column to the appointments table"
+         why: repository clinic-api: it defines table appointments in migrations/001_appointments.sql | rules: table/column, db-words
+     AC2 [db/e2e-db] repo=none(none) "Existing rows keep NULL"
+         why:  | rules: db-weak
+     AC3 [db/e2e-db] repo=none(none) "The down migration drops the column again"
+         why:  | rules: table/column, db-words
+     obs AC2: AC2 names no table; find it in the schema or migrations $ git grep -n -i -e "create table"
+     obs AC2: AC2 names no repo; find the one that owns this behaviour $ git grep -n -F -e "Existing rows" (in each repo: clinic-portal, clinic-api)
+     obs AC3: AC3 names no table; find it in the schema or migrations $ git grep -n -i -e "create table"
+     obs AC3: AC3 names no repo; find the one that owns this behaviour $ git grep -n -F -e "The down" (in each repo: clinic-portal, clinic-api)
+
+DIFF T66  configuration only
+     ! ask: AC3 has no check (it waits for an answer); expected unit
+     ! ask: 1 question(s) (meaning AC3 BLOCKING), at most 0 expected
+     AC1 [unit/unit] repo=shop-api(path) "`SESSION_TTL_MINUTES` defaults to 30 in config/default.json"
+         why: repository shop-api: the criterion names a path inside it; test runner mocha: the test script "mocha" | rules: outcome-verb
+     AC2 [unit/unit] repo=shop-api(ticket) "The value can be overridden with the environment variable of the same name"
+         why: repository shop-api: the only repository the ticket names; test runner mocha: the test script "mocha" | rules: default: behaviour sentence
+     AC3 [untestable] repo=shop-api(ticket) "No other file changes"
+         why: repository shop-api: the only repository the ticket names | rules: no observable outcome
+     Q1 [meaning AC3 BLOCKING] AC3 ("No other file changes") is not testable as written. I would check: "The shop-api shall ensure that no other file changes [observable result: what a test would check].". What should replace the bracketed part?
+
+DIFF T67  refactor, no behaviour change
+     ! unplaced: AC1 repo: expected shop-api, got none
+     ! unplaced: AC3 repo: expected shop-api, got none
+     AC1 [unit/unit] repo=none(none) "Price rounding is extracted into a helper function in src/money.js"
+         why:  | rules: code structure
+     AC2 [api/e2e-http] GET /api/cart -> 200 repo=shop-api(code) "No behaviour change: GET /api/cart returns the same totals as before"
+         why: method GET: named in the criterion; status 200: assumed for GET; route /api/cart: named in the criterion; repository shop-api: it defines route /cart in src/app.js; test runner mocha: the test script "mocha" | rules: method+route
+     AC3 [unit/gate] repo=none(none) "All existing tests pass"
+         why:  | rules: proved by the gate
+     obs AC1: AC1 names no repo; find the one that owns this behaviour $ git grep -n -F -e "Price rounding" (in each repo: shop-web, shop-api)
+     obs AC2: AC2 refers to current behaviour; record it at the base commit first (characterisation check) $ run the check at the base commit and keep its output as the expected result
+     obs AC3: AC3 names no repo; find the one that owns this behaviour $ git grep -n -F -e "All existing" (in each repo: shop-web, shop-api)
+
+DIFF T68  a measured target and a vague one
+     ! ask: AC2 has no check (it waits for an answer); expected untestable|ui|nonfunctional
+     AC1 [nonfunctional/e2e-http] GET /api/books -> undefined repo=library-api(code) "GET /api/books responds in under 300 ms at p95 with 10000 books"
+         why: repository library-api: it defines route /books in src/loans/loans.controller.ts | rules: measure+metric, metric-words
+     AC2 [untestable] repo=none(none) "The catalogue page feels fast on a slow connection"
+         why:  | rules: vague: fast, slow
+     Q1 [meaning AC2 BLOCKING] AC2 ("The catalogue page feels fast on a slow connection") is not testable as written. I would check: "The system shall ensure that the catalogue page feels fast [measurable: a time limit, e.g. p95 under 500 ms] on a slow [measurable: a time limit, e.g. p95 under 500 ms] connection.". What should replace the bracketed part?
+     obs AC2: AC2 names no repo; find the one that owns this behaviour $ git grep -n -F -e "The catalogue" (in each repo: library-web, library-api)
+
+DIFF T69  accessibility of a page
+     ! unplaced: AC1 repo: expected clinic-portal, got none
+     ! unplaced: AC2 repo: expected clinic-portal, got none
+     ! unplaced: AC3 repo: expected clinic-portal, got none
+     ! ask: 1 question(s) (ux AC1), at most 0 expected
+     AC1 [ui/manual] repo=none(none) "Every form field on the booking page has a visible label"
+         why:  | rules: ui-noun+verb
+     AC2 [ui/manual] repo=none(none) "The page can be used with the keyboard only"
+         why:  | rules: ui-noun
+     AC3 [nonfunctional/manual] repo=none(none) "Colour contrast meets WCAG AA"
+         why:  | rules: security/accessibility
+     Q1 [ux AC1] AC1 needs a text but gives no wording. Which wording?
+     obs AC1: AC1 names no repo; find the one that owns this behaviour $ git grep -n -F -e "Every form" (in each repo: clinic-portal, clinic-api)
+     obs AC2: AC2 names no repo; find the one that owns this behaviour $ git grep -n -F -e "The page" (in each repo: clinic-portal, clinic-api)
+     obs AC3: AC3 names no repo; find the one that owns this behaviour $ git grep -n -F -e "Colour contrast" (in each repo: clinic-portal, clinic-api)
+
+DIFF T70  webhook: "posts to /webhooks/payments"
+     ! unplaced: AC1 repo: expected shop-api, got none
+     ! ask: AC2 has no check (it waits for an answer); expected api|unit|db
+     ! unplaced: AC2 repo: expected shop-api, got none
+     ! ask: AC3 has no check (it waits for an answer); expected api|unit
+     ! unplaced: AC3 repo: expected shop-api, got none
+     ! ask: 2 question(s) (meaning AC2 BLOCKING, meaning AC3 BLOCKING), at most 0 expected
+     AC1 [api/e2e-http] POST /webhooks/payments -> 401 repo=none(none) "The payment provider posts to /webhooks/payments; a request with an invalid signature is rejected with 401"
+         why: method POST: read from the wording; status 401: named in the criterion; route /webhooks/payments: named in the criterion | rules: route+response, status+api
+     AC2 [untestable] repo=none(none) "A valid event marks the order as paid"
+         why:  | rules: no observable outcome
+     AC3 [untestable] repo=none(none) "The same event delivered twice changes nothing the second time"
+         why:  | rules: no observable outcome
+     Q1 [meaning AC2 BLOCKING] AC2 ("A valid event marks the order as paid") is not testable as written. I would check: "The system shall ensure that A valid event marks the order as paid [observable result: what a test would check].". What should replace the bracketed part?
+     Q2 [meaning AC3 BLOCKING] AC3 ("The same event delivered twice changes nothing the second t…") is not testable as written. I would check: "The system shall ensure that the same event delivered twice changes nothing the second time [observable result: what a test would check].". What should replace the bracketed part?
+     obs AC1: AC1 names no repo; find the one that owns "/webhooks/payments" $ git grep -n -F -e "/webhooks/payments" (in each repo: shop-web, shop-api)
+     obs AC2: AC2 names no repo; find the one that owns this behaviour $ git grep -n -F -e "A valid" (in each repo: shop-web, shop-api)
+     obs AC3: AC3 names no repo; find the one that owns this behaviour $ git grep -n -F -e "The same" (in each repo: shop-web, shop-api)
+
+DIFF T71  HTTP method words as labels of buttons and menus
+     ! unplaced: AC1 repo: expected library-web, got none
+     ! unplaced: AC2 repo: expected library-web, got none
+     ! wrong: AC3 kind: expected ui, got unit
+     ! unplaced: AC3 repo: expected library-web, got none
+     AC1 [ui/manual] repo=none(none) "Users can delete their own reviews; the DELETE button is hidden on reviews of others"
+         why:  | rules: ui-noun+verb
+     AC2 [ui/manual] repo=none(none) "Moderators get an OPTIONS menu with "Hide" and "Remove""
+         why:  | rules: ui-noun
+     AC3 [unit/unit] repo=none(none) "Hidden reviews are not shown in the list"
+         why:  | rules: default: behaviour sentence
+     obs AC1: AC1 names no repo; find the one that owns this behaviour $ git grep -n -F -e "Users can" (in each repo: library-web, library-api)
+     obs AC2: AC2 names no repo; find the one that owns "Hide" $ git grep -n -F -e "Hide" (in each repo: library-web, library-api)
+     obs AC3: AC3 names no repo; find the one that owns this behaviour $ git grep -n -F -e "Hidden reviews" (in each repo: library-web, library-api)
+
+DIFF T72  a nightly job that deletes: not a DELETE request
+     ! unplaced: AC1 repo: expected shop-api, got none
+     ! unplaced: AC2 repo: expected shop-api, got none
+     ! unplaced: AC3 repo: expected shop-api, got none
+     AC1 [unit/unit] repo=none(none) "A nightly job deletes carts that were not updated for 30 days"
+         why:  | rules: outcome-verb
+     AC2 [unit/unit] repo=none(none) "Carts with a saved-for-later item are kept"
+         why:  | rules: default: behaviour sentence
+     AC3 [unit/unit] repo=none(none) "The job logs how many carts it removed"
+         why:  | rules: outcome-verb
+     obs AC1: AC1 names no repo; find the one that owns this behaviour $ git grep -n -F -e "A nightly" (in each repo: shop-web, shop-api)
+     obs AC2: AC2 names no repo; find the one that owns this behaviour $ git grep -n -F -e "Carts with" (in each repo: shop-web, shop-api)
+     obs AC3: AC3 names no repo; find the one that owns this behaviour $ git grep -n -F -e "The job" (in each repo: shop-web, shop-api)
+
+DIFF T73  the endpoints are a table in the description
+     ! wrong: AC1 kind: expected api, got unit
+     ! unplaced: AC1 repo: expected library-api, got none
+     ! wrong: AC2 kind: expected api, got unit
+     ! unplaced: AC2 repo: expected library-api, got none
+     AC1 [unit/unit] repo=none(none) "Paying a fine that is already paid returns 409"
+         why:  | rules: outcome-verb
+     AC2 [unit/unit] repo=none(none) "The fines list only contains open fines"
+         why:  | rules: outcome-verb
+     obs AC1: AC1 names no repo; find the one that owns this behaviour $ git grep -n -F -e "Paying a" (in each repo: library-web, library-api)
+     obs AC2: AC2 names no repo; find the one that owns "open" $ git grep -n -F -e "open" (in each repo: library-web, library-api)
+
+DIFF T74  named route + fields per tab (the shape fixed last week), Jira markup, Fastify prefix
+     ! wrong: AC1 path: expected /api/patients/appointment-history, got /appointment-history
+     ! wrong: AC2 path: expected /api/patients/appointment-history, got /appointment-history
+     ! wrong: AC3 path: expected /api/patients/appointment-history, got /appointment-history
+     AC1 [api/e2e-http] GET /appointment-history -> 200 repo=clinic-api(code) "The existing appointment-history endpoint additionally returns these fields for each tab: Upcoming and Past t…"
+         why: method GET: registered as GET in src/routes/history.js; status 200: assumed for GET; route /appointment-history: the ticket names the route by its last part; src/routes/history.js registers it, and the part in front comes from where that router is mounted; fields "Booked On", "Doctor": named as a screen shows them; their names in the response come from the code; repository clinic-api: it defines route /appointment-history in src/routes/history.js | rules: route+response, api-words
+     AC2 [api/e2e-http] GET /appointment-history -> 200 repo=clinic-api(code) "The existing appointment-history endpoint additionally returns these fields for each tab: Past tab: Visit Sum…"
+         why: method GET: registered as GET in src/routes/history.js; status 200: assumed for GET; route /appointment-history: the ticket names the route by its last part; src/routes/history.js registers it, and the part in front comes from where that router is mounted; fields "Visit Summary": named as a screen shows them; their names in the response come from the code; repository clinic-api: it defines route /appointment-history in src/routes/history.js | rules: route+response, api-words
+     AC3 [api/e2e-http] GET /appointment-history -> 200 repo=clinic-api(code) "The existing appointment-history endpoint additionally returns these fields for each tab: Cancelled tab: Canc…"
+         why: method GET: registered as GET in src/routes/history.js; status 200: assumed for GET; route /appointment-history: the ticket names the route by its last part; src/routes/history.js registers it, and the part in front comes from where that router is mounted; fields "Cancelled By", "Cancelled On": named as a screen shows them; their names in the response come from the code; repository clinic-api: it defines route /appointment-history in src/routes/history.js | rules: route+response, api-words
+     obs AC1: AC1: the ticket names the route only by its last part (/appointment-history); find where src/routes/history.js is mounted and put the whole path in the run line $ git -C "<ws>/clinic-api" grep -n -e ".use(" -e "Controller(" -e "prefix"
+     obs AC1: AC1 names the fields as a screen shows them ("Booked On", "Doctor"); find each one's name in the response before writing the check, then add one --expect-body per field to the run line $ git -C <ws>/clinic-api grep -n -i -e bookedOn -e booked_on -e BookedOn -e doctor -e Doctor
+     obs AC2: AC2: the ticket names the route only by its last part (/appointment-history); find where src/routes/history.js is mounted and put the whole path in the run line $ git -C "<ws>/clinic-api" grep -n -e ".use(" -e "Controller(" -e "prefix"
+     obs AC2: AC2 names the fields as a screen shows them ("Visit Summary"); find each one's name in the response before writing the check, then add one --expect-body per field to the run line $ git -C <ws>/clinic-api grep -n -i -e visitSummary -e visit_summary -e VisitSummary
+     obs AC3: AC3: the ticket names the route only by its last part (/appointment-history); find where src/routes/history.js is mounted and put the whole path in the run line $ git -C "<ws>/clinic-api" grep -n -e ".use(" -e "Controller(" -e "prefix"
+     obs AC3: AC3 names the fields as a screen shows them ("Cancelled By", "Cancelled On"); find each one's name in the response before writing the check, then add one --expect-body per field to the run line $ git -C <ws>/clinic-api grep -n -i -e cancelledBy -e cancelled_by -e CancelledBy -e cancelledOn -e cancelled_on -e CancelledOn
+
+DIFF T75  the same, the route in plain words ("the order history API") and plain field names
+     ! noroute: AC1 has no path (expected /api/shop/order-history)
+     ! wrong: AC1 method: expected POST, got GET (with no path)
+     ! unplaced: AC1 repo: expected shop-api, got none
+     ! wrong: AC2 kind: expected api, got unit
+     ! unplaced: AC2 repo: expected shop-api, got none
+     ! noroute: AC3 has no path (expected /api/shop/order-history)
+     ! wrong: AC3 method: expected POST, got GET (with no path)
+     ! unplaced: AC3 repo: expected shop-api, got none
+     AC1 [api/e2e-http] GET <route> -> 200 repo=none(none) "The order history API should also return the following for every order: the invoice number"
+         why: method GET: assumed (the ticket names no method); status 200: assumed for GET | rules: api-words
+     AC2 [unit/unit] repo=none(none) "The order history API should also return the following for every order: the payment method"
+         why:  | rules: unit-words, outcome-verb
+     AC3 [api/e2e-http] GET <route> -> 200 repo=none(none) "The order history API should also return the following for every order: the delivery address"
+         why: method GET: assumed (the ticket names no method); status 200: assumed for GET | rules: api-words
+     obs AC1: AC1 names no route; find it in the code before writing the check $ git grep -n -i -e order
+     obs AC1: AC1 names no repo; find the one that owns this behaviour $ git grep -n -F -e "The order" (in each repo: shop-web, shop-api)
+     obs AC2: AC2 names no repo; find the one that owns this behaviour $ git grep -n -F -e "The order" (in each repo: shop-web, shop-api)
+     obs AC3: AC3 names no route; find it in the code before writing the check $ git grep -n -i -e order
+     obs AC3: AC3 names no repo; find the one that owns this behaviour $ git grep -n -F -e "The order" (in each repo: shop-web, shop-api)
+
+DIFF T76  full path without a method; Express router registers the end of it as POST
+     ! wrong: AC1 method: expected POST, got GET
+     ! wrong: AC1 asserts the body contains "orders", a plain word of the sentence
+     ! wrong: AC2 method: expected POST, got GET
+     ! wrong: AC2 asserts the body contains "empty", a plain word of the sentence
+     AC1 [api/e2e-http] GET /api/orders/search -> 200 repo=shop-api(code) "/api/orders/search returns the orders placed between `from` and `to`"
+         why: method GET: read from the wording; status 200: assumed for GET; route /api/orders/search: named in the criterion; repository shop-api: it defines route /orders/search in src/routes/orders.js | rules: route+response
+     AC2 [api/e2e-http] GET /api/orders/search -> 200 repo=shop-api(code) "/api/orders/search returns an empty list when nothing matches"
+         why: method GET: read from the wording; status 200: assumed for GET; route /api/orders/search: named in the criterion; repository shop-api: it defines route /orders/search in src/routes/orders.js | rules: route+response
+
+DIFF T77  "once the invoice is created" on a GET
+     ! wrong: AC1 repo: expected shop-api, got shop-web (code)
+     ! wrong: AC2 repo: expected shop-api, got shop-web (code)
+     ! unplaced: AC3 repo: expected shop-web, got none
+     ! ask: 1 question(s) (repo AC1), at most 0 expected
+     AC1 [api/e2e-http] GET /api/orders/:id/invoice -> 200 repo=shop-web(code) "GET /api/orders/:id/invoice returns a PDF once the invoice is created"
+         why: method GET: named in the criterion; status 200: assumed for GET; route /api/orders/:id/invoice: named in the criterion; repository shop-web: assumed: the best match of several; test runner jest: the test script "jest" | rules: method+route
+     AC2 [api/e2e-http] GET /api/orders/:id/invoice -> 404 repo=shop-web(code) "Before the invoice is created the endpoint answers 404"
+         why: method GET: from another criterion of the ticket; status 404: named in the criterion; route /api/orders/:id/invoice: from another criterion of the ticket; repository shop-web: assumed: the best match of several; test runner jest: the test script "jest" | rules: method+route, status+api, endpoint GET /api/orders/:id/invoice from the ticket
+     AC3 [ui/manual] repo=none(none) "The invoice number is shown on the order page"
+         why:  | rules: ui-noun+verb
+     Q1 [repo AC1] The code search found the details of AC1, AC2 in shop-web and shop-api, and nothing says which one the change goes in. Which repository?
+     obs AC3: AC3 names no repo; find the one that owns this behaviour $ git grep -n -F -e "The invoice" (in each repo: shop-web, shop-api)
+
+DIFF T78  "succeeds", "are rate limited"; endpoint in the description
+     ! wrong: AC3 kind: expected unit|api, got ui
+     AC1 [api/e2e-http] POST /api/password-reset -> 200 repo=shop-api(only-repo) "The request succeeds even when the email is unknown, so that accounts cannot be probed"
+         why: method POST: from the ticket's title or description; status 200: assumed for POST; route /api/password-reset: from the ticket's title or description; repository shop-api: the only repository configured; test runner mocha: the test script "mocha" | rules: method+route, api-words, endpoint POST /api/password-reset from the ticket
+     AC2 [api/e2e-http] POST /api/password-reset -> 429 repo=shop-api(only-repo) "More than 5 requests per hour from one address are rate limited"
+         why: method POST: from the ticket's title or description; status 429: read from the wording; route /api/password-reset: from the ticket's title or description; repository shop-api: the only repository configured; test runner mocha: the test script "mocha" | rules: method+route, endpoint POST /api/password-reset from the ticket
+     AC3 [ui/manual] repo=shop-api(only-repo) "The reset link expires after 30 minutes"
+         why: repository shop-api: the only repository configured | rules: ui-noun
+
+DIFF T79  the ticket names POST once; another criterion reads the same path
+     ! unplaced: AC1 repo: expected shop-api, got none
+     ! unplaced: AC2 repo: expected shop-web, got none
+     ! wrong: AC3 method: expected GET, got POST
+     ! wrong: AC3 asserts the body contains "at", a plain word of the sentence
+     ! unplaced: AC3 repo: expected shop-api, got none
+     AC1 [unit/unit] repo=none(none) "Adding a product twice keeps one entry"
+         why:  | rules: default: behaviour sentence
+     AC2 [ui/manual] repo=none(none) "The wishlist page lists the products newest first"
+         why:  | rules: ui-noun
+     AC3 [api/e2e-http] POST /api/wishlist -> 200 repo=none(none) "/api/wishlist returns at most 100 products"
+         why: method POST: the route is named in the criterion; the method is the one the ticket gives for that route; status 200: assumed for POST; route /api/wishlist: the route is named in the criterion; the method is the one the ticket gives for that route | rules: method+route
+     obs AC1: AC1 names no repo; find the one that owns this behaviour $ git grep -n -F -e "Adding a" (in each repo: shop-web, shop-api)
+     obs AC2: AC2 names no repo; find the one that owns this behaviour $ git grep -n -F -e "The wishlist" (in each repo: shop-web, shop-api)
+     obs AC3: AC3 names no repo; find the one that owns "/api/wishlist" $ git grep -n -F -e "/api/wishlist" (in each repo: shop-web, shop-api)
+
+DIFF T80  heading "Checklist"
+     ! count: expected 3 criteria, got 0
+     ! ask: 1 question(s) (criteria BLOCKING), at most 0 expected
+     Q1 [criteria BLOCKING] I found no acceptance criteria in the ticket. What must be true when this is done?
+
+DIFF T82  criteria section says "TBD"; the description holds the list
+     ! count: expected 3 criteria, got 1
+     ! ask: 2 question(s) (meaning AC1 BLOCKING, scope AC1), at most 1 expected
+     AC1 [untestable] repo=none(none) "TBD"
+         why:  | rules: no observable outcome
+     Q1 [meaning AC1 BLOCKING] AC1 ("TBD") is not testable as written. I would check: "The system shall ensure that TBD [observable result: what a test would check].". What should replace the bracketed part?
+     Q2 [scope AC1] AC1 says "TBD". What is in scope?
+     obs AC1: AC1 names no repo; find the one that owns this behaviour $ git grep -n -F -e "TBD" (in each repo: shop-web, shop-api)
+
+DIFF T83  one line, criteria separated by semicolons
+     ! count: expected 3 criteria, got 1
+     AC1 [api/e2e-http] GET /api/clinics/:id -> 200 repo=clinic-py(code) "GET /api/clinics/:id returns `openingHours`; closed days have an empty list; unknown clinic gives 404."
+         why: method GET: named in the criterion; status 200: assumed for GET; route /api/clinics/:id: named in the criterion; repository clinic-py: it defines route /clinics in app/routes.py | rules: method+route
+
+DIFF T84  numbered group with lettered sub-criteria
+     ! count: expected 3 criteria, got 2
+     AC1 [api/e2e-http] POST /api/loans -> 409 repo=library-api(code) "Loan limits; A reader with 5 loans gets 409 from POST /api/loans; A librarian can override the limit with `fo…"
+         why: method POST: named in the criterion; status 409: named in the criterion; route /api/loans: named in the criterion; repository library-api: it defines route /loans in src/loans/loans.controller.ts | rules: method+route
+     AC2 [unit/unit] repo=none(none) "The limit is configurable through `MAX_LOANS`"
+         why:  | rules: default: behaviour sentence
+     obs AC2: AC2 names no repo; find the one that owns "MAX_LOANS" $ git grep -n -F -e "MAX_LOANS" (in each repo: library-web, library-api)
+
+81 tickets, 5 fully as expected, 76 differ
+  10 more differ only by a repository or a path left open with an observation (no wrong answer, no question)
+  wrong    45 tickets: T05 T06 T13 T18 T22 T24 T26 T28 T29 T30 T31 T32 T33 T34 T35 T37 T38 T39 T41 T42 T44 T45 T46 T47 T48 T50 T52 T53 T54 T56 T57 T58 T59 T60 T61 T63 T64 T71 T73 T74 T75 T76 T77 T78 T79
+  ask      29 tickets: T08 T09 T11 T12 T15 T17 T18 T19 T21 T22 T23 T24 T25 T27 T28 T33 T40 T41 T44 T45 T54 T57 T66 T68 T69 T70 T77 T80 T82
+  count    12 tickets: T11 T14 T15 T17 T19 T21 T23 T27 T80 T82 T83 T84
+  unplaced 42 tickets: T01 T02 T04 T05 T09 T12 T13 T16 T20 T22 T24 T25 T29 T32 T33 T34 T35 T36 T37 T38 T44 T45 T50 T51 T52 T53 T56 T57 T58 T60 T63 T64 T65 T67 T69 T70 T71 T72 T73 T75 T77 T79
+  noroute   4 tickets: T29 T51 T60 T75

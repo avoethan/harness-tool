@@ -178,9 +178,8 @@ POST /repos/{owner}/{repo}/pulls/{n}/reviews
   "comments": [ { "path": "...", "line": 42, "side": "RIGHT", "body": "..." } ] }
 ```
 
-The body ends with: "_This review was drafted with an AI assistant and
-checked by the sender before posting._" (a quick review says so one line
-above it). Only findings on lines the pull request changes are comments;
+The body is the review's summary as written, with nothing added (a quick
+review ends with one line saying the tests were not run). Only findings on lines the pull request changes are comments;
 pre-existing findings are in the body, since GitHub takes a comment only on
 a changed line.
 

@@ -23,7 +23,7 @@ import { hashJson } from '../lib/hash';
 import { tryParseJsonc } from '../lib/jsonc';
 import { readJsonOr } from '../lib/fsx';
 import { runsDir } from '../lib/paths';
-import { getCurrentTask, loadBrief, validId, type BriefFile } from '../intake/brief';
+import { getCurrentTask, loadBrief, taskRepoPath, validId, type BriefFile } from '../intake/brief';
 import { readPhaseRecord, type PhaseRecord } from '../intake/phase';
 import { committedSince, indexOf, leftOutLine, partitionChanges, readStartSnapshot, recordStartSnapshot, treeStates, type StartSnapshot } from '../intake/localchanges';
 
@@ -348,7 +348,7 @@ export function criteriaForRepo(brief: BriefFile | null, repoId: string): Criter
   for (const u of brief.units ?? []) if (u.repo === repoId) for (const c of u.criteria) ids.add(c);
   if (!ids.size) {
     // a repository added during the ticket for a supporting change carries no criterion of its own
-    if ((brief.addedRepos ?? []).some((a) => repoIdFor(a.path) === repoId)) return [];
+    if ((brief.addedRepos ?? []).some((a) => repoIdFor(taskRepoPath(brief.workingCopies, a.path)) === repoId)) return [];
     const repos = brief.repos ?? [];
     const metaRepos = Object.values(brief.criteriaMeta ?? {}).flatMap((m) => m.repos ?? []);
     if (!repos.length || repos.includes(repoId) || (!metaRepos.length && repos.length <= 1)) return brief.criteria;

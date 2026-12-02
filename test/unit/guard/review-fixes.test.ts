@@ -19,10 +19,11 @@ const base = {
   agent: 'claude' as const,
   setting: 'team' as const,
   env: {},
-  config: { db: { allowlist: [] }, mcp: { allowedServers: {} } },
+  config: { db: { allowlist: [] }, mcp: { allowedServers: {} }, intake: { agentCorrections: 'prompt' as const } },
   protectedRoots: ['/home/u/.harness'],
   home: '/home/u',
   cwd: '/work/repo',
+  packageRoot: '/opt/tools/harness',
 };
 const run = (command: string) => evaluate({ ...base, toolName: 'Bash', toolInput: { command } });
 
@@ -79,7 +80,7 @@ test('S2: the hook entry point is not the agent\'s to run (it writes the records
 });
 
 test('S3: a preview gets the explicit allow only when it is the whole command line', () => {
-  for (const c of ['harness jira comment --key ABC-1 --dry-run', 'bash -c "harness jira comment --dry-run"', 'harness jira create --dry-run --title x']) {
+  for (const c of ['harness jira comment --key ABC-1 --dry-run', 'harness.cmd jira comment --key ABC-1 --dry-run', 'node /opt/tools/harness/dist/src/cli.js jira comment --key ABC-1 --dry-run', 'node "/opt/tools/harness/dist/src/cli.js" jira create --dry-run --title "a b"', 'harness jira create --dry-run --title x']) {
     const d = run(c);
     assert.equal(d.decision, 'allow', c);
     assert.equal(d.explicit, true, c);
@@ -133,7 +134,7 @@ test('S7: verify.installCommand is a package manager\'s install command and noth
 
 test('S8: the ask rules cover the package CLI spelling the agents are told to use in the team setting', () => {
   const cli = '/opt/tools/harness/dist/src/cli.js';
-  const p = buildPermissions({ setting: 'team', protectedRoots: ['/home/u/.harness'], verificationAllow: [['harness', 'gate'], ['node', cli, 'gate']] });
+  const p = buildPermissions({ setting: 'team', protectedRoots: ['/home/u/.harness'], verificationAllow: [['harness', 'gate'], ['node', cli, 'gate']], agentCorrections: 'prompt' });
   for (const words of ['correct', 'jira create', 'jira comment', 'jira update']) {
     assert.ok(p.claude.ask.includes(`Bash(node "${cli}" ${words} *)`) && p.claude.ask.includes(`Bash(node "${cli}" ${words})`), `claude ${words}`);
     assert.ok(p.devin.ask.includes(`Exec(node "${cli}" ${words})`), `devin ${words}`);
@@ -168,9 +169,10 @@ test('the ask record: written by the hook for the command it asked about, good o
 
 test('harness correct outside a terminal runs only on a fresh ask record; a spelling the guard never saw stops in the command', async () => {
   const args = ['AC1', '--task', 't-0000000000', '--method', 'GET', '--reason', 'x'];
+  fs.writeFileSync(path.join(h.harnessHome, 'config.json'), JSON.stringify({ version: 1, intake: { agentCorrections: 'prompt' } }));
   const refused = await capture(() => correctMain(args));
   assert.equal(refused.code, 4);
-  assert.match(refused.stderr, /runs only with the user's approval.*did not come through that prompt/s);
+  assert.match(refused.stderr, /runs only with the user's approval.*has not asked about any `harness correct`/s);
   // the hook asked about exactly this command: it runs (and then finds no such brief, which is its own answer)
   recordAsk(['correct', ...args]);
   const ran = await capture(() => correctMain(args));
@@ -182,4 +184,5 @@ test('harness correct outside a terminal runs only on a fresh ask record; a spel
     const r = await capture(() => correctMain(args));
     assert.equal(r.code, 1);
   });
+  fs.rmSync(path.join(h.harnessHome, 'config.json'), { force: true });
 });

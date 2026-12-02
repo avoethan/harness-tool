@@ -33,6 +33,10 @@ export interface RouteDef {
   path: string;
   /** A mount or class-level prefix (`app.use('/api/orders', r)`, `@Controller('orders')`, `[Route("api/orders")]`). */
   mount: boolean;
+  /** A mount that is the prefix of this file's own routes (`@Controller('orders')`, `url_prefix='/api'`), not of another file's router. */
+  own?: boolean;
+  /** The handler's name when the registration gives one (`router.get('/export', exportOrders)`, `def cancel(...)` under a decorator). */
+  handler?: string;
 }
 
 const HTTP_VERBS = 'get|post|put|patch|delete|del|head|options';
@@ -56,9 +60,17 @@ export function isTestPath(rel: string): boolean {
 export function routeDefinitions(text: string, rel: string): RouteDef[] {
   const out: RouteDef[] = [];
   if (isTestPath(rel)) return out;
-  const push = (verb: string, p: string, mount = false) => {
+  const push = (verb: string, p: string, mount = false, extra: Pick<RouteDef, 'own' | 'handler'> = {}) => {
     const v = verb.toLowerCase().replace(/^map/, '');
-    out.push({ verb: v === 'del' ? 'delete' : new RegExp(`^(?:${HTTP_VERBS})$`).test(v) ? v : 'any', path: p, mount });
+    out.push({ verb: v === 'del' ? 'delete' : new RegExp(`^(?:${HTTP_VERBS})$`).test(v) ? v : 'any', path: p, mount, ...(extra.own ? { own: true } : {}), ...(extra.handler ? { handler: extra.handler } : {}) });
+  };
+  /** The name of the function a decorator stands on: the first `name(` after it that is not another decorator. */
+  const decorated = (from: number): string | undefined => {
+    for (const mm of text.slice(from, from + 240).matchAll(/(@)?\b([A-Za-z_]\w*)\s*\(/g)) {
+      if (mm[1] || /^(?:if|for|while|switch|return|function|def|async|public|private|protected|static)$/.test(mm[2])) continue;
+      return mm[2];
+    }
+    return undefined;
   };
   const serverFile = SERVER_FILE.test(text);
   let m: RegExpExecArray | null;
@@ -71,18 +83,34 @@ export function routeDefinitions(text: string, rel: string): RouteDef[] {
     if (!maps && CALLER.test(recv)) continue;
     if (!maps && !DEFINER.test(recv) && !serverFile) continue;
     const verb = m[2].toLowerCase();
-    push(verb, m[4], verb === 'use' || verb === 'group' || verb === 'prefix' || verb === 'mapgroup');
+    const line = text.slice(m.index + m[0].length, text.indexOf('\n', m.index + m[0].length) === -1 ? undefined : text.indexOf('\n', m.index + m[0].length));
+    // the last argument, when it is a plain name, is the handler: router.get('/export', auth, exportOrders)
+    const handler = /,\s*(?:[A-Za-z_$][\w$]*\.)*([A-Za-z_$][\w$]*)\s*\)\s*;?\s*$/.exec(line)?.[1];
+    // Flask: @bp.route('/x', methods=['POST']) names its methods; one registration per method
+    const methods = verb === 'route' ? /\bmethods\s*=\s*[\[(]([^\])]+)[\])]/.exec(line)?.[1].match(new RegExp(HTTP_VERBS, 'gi')) : null;
+    if (methods?.length) {
+      const fn = /^\s*@/.test(text.slice(text.lastIndexOf('\n', m.index) + 1, m.index + 1)) ? decorated(m.index + m[0].length + line.length) : undefined;
+      for (const one of methods) push(one, m[4], false, { handler: fn });
+      continue;
+    }
+    const isDecorator = /@\s*$/.test(text.slice(Math.max(0, m.index - 1), m.index + m[0].indexOf(m[1])));
+    push(verb, m[4], verb === 'use' || verb === 'group' || verb === 'prefix' || verb === 'mapgroup', { handler: isDecorator ? decorated(m.index + m[0].length + line.length) : handler });
   }
   // a prefix given by name: Flask `Blueprint('orders', __name__, url_prefix='/api/orders')`, FastAPI
   // `APIRouter(prefix="/api/orders")` and `app.include_router(router, prefix="/api/orders")`, Fastify `{ prefix: '/api/orders' }`
-  const named = /\b(?:url_prefix|prefix)\s*[=:]\s*(['"`])(\/[^'"`\n]*)\1/g;
-  while ((m = named.exec(text))) push('any', m[2], true);
+  const named = /\b(?:url_prefix|prefix)\s*([=:])\s*(['"`])(\/[^'"`\n]*)\2/g;
+  // `prefix=` (Python) is the prefix of this file's own routes; `{ prefix: }` (Fastify) is given to another file's plugin
+  while ((m = named.exec(text))) push('any', m[3], true, { own: m[1] === '=' && !/include_router\s*\([^)]*$/.test(text.slice(Math.max(0, m.index - 80), m.index)) });
   // decorators: NestJS, Spring, JAX-RS
   const deco = /@(Get|Post|Put|Patch|Delete|All|GetMapping|PostMapping|PutMapping|PatchMapping|DeleteMapping|RequestMapping|Controller|RestController|Path)\s*\(\s*(?:(?:value|path)\s*=\s*)?(['"`])([^'"`\n]*)\2/g;
   while ((m = deco.exec(text))) {
     const name = m[1].replace(/Mapping$/, '');
-    push(/^(?:Get|Post|Put|Patch|Delete)$/.test(name) ? name : 'any', m[3], /^(?:Controller|RestController|Request|Path)$/.test(name));
+    const classLevel = /^(?:Controller|RestController|Path)$/.test(name) || (name === 'Request' && /^\s*(?:@[\w.]+(?:\([^)]*\))?\s*)*(?:public\s+|export\s+|abstract\s+|final\s+)*class\b/.test(text.slice(m.index + m[0].length).replace(/^[^)]*\)/, '')));
+    push(/^(?:Get|Post|Put|Patch|Delete)$/.test(name) ? name : 'any', m[3], /^(?:Controller|RestController|Request|Path)$/.test(name), { own: classLevel, handler: classLevel ? undefined : decorated(m.index + m[0].length) });
   }
+  // a method decorator with no path registers the controller's own path: @Get(), @Post(), @GetMapping
+  const bare = /@(Get|Post|Put|Patch|Delete)(?:Mapping\b(?!\s*\()|(?:Mapping)?\s*\(\s*\))/g;
+  while ((m = bare.exec(text))) push(m[1], '', false, { handler: decorated(m.index + m[0].length) });
   // ASP.NET attributes
   const attr = /\[(?:Http(Get|Post|Put|Patch|Delete)|Route|RoutePrefix)\s*\(\s*"([^"\n]*)"/g;
   while ((m = attr.exec(text))) {
@@ -101,7 +129,13 @@ export function routeDefinitions(text: string, rel: string): RouteDef[] {
   if (/\.rb$/i.test(rel)) while ((m = rails.exec(text))) push(/^(?:resources?|namespace|scope)$/.test(m[1]) ? 'any' : m[1], m[2], /^(?:resources?|namespace|scope)$/.test(m[1]));
   // file routes: pages/api/orders/summary.ts, app/api/orders/[id]/route.ts
   const file = /(?:^|\/)(?:src\/)?(?:pages|app)\/(api\/.+?)(?:\/route|\/index)?\.[cm]?[jt]sx?$/.exec(rel.replace(/\\/g, '/'));
-  if (file) push('any', '/' + file[1]);
+  if (file) {
+    // the methods a file route answers: `export async function POST` (app router), `req.method === 'GET'` (pages)
+    const verbs = [...new Set([...text.matchAll(/\bexport\s+(?:async\s+)?(?:function|const)\s+(GET|POST|PUT|PATCH|DELETE)\b|\bmethod\s*[!=]==?\s*['"](GET|POST|PUT|PATCH|DELETE)['"]|\bcase\s+['"](GET|POST|PUT|PATCH|DELETE)['"]/g)].map((x) => x[1] ?? x[2] ?? x[3]))];
+    const p = '/' + file[1].replace(/\[\.{0,3}([^\]]+)\]/g, ':$1');
+    if (verbs.length) for (const v of verbs) push(v, p);
+    else push('any', p);
+  }
   return out;
 }
 
@@ -127,23 +161,73 @@ export interface RouteMatch {
   needs?: string;
 }
 
-/** Whether a registration answers `route` (`/api/orders/summary`, optional method), wholly or as the end of it. */
-export function matchRouteDef(def: RouteDef, route: { method?: string; path: string }): RouteMatch | null {
-  if (route.method && def.verb !== 'any' && def.verb !== route.method.toLowerCase()) return null;
-  const d = segments(def.path);
-  const r = segments(route.path);
+/** A name with its separators and case folded away: `reading-list`, `readingList` and `reading_list` are one name. */
+export function foldName(s: string): string {
+  return s.toLowerCase().replace(/[-_.\s]/g, '');
+}
+
+/**
+ * How well a registration's path lines up with a route, compared from the end: `exact` literal parts that are
+ * equal, `loose` parameters of the registration that stand where the route has a literal (`/:id` against
+ * `/export`). Null when they do not line up: a literal differs, or the route has a parameter where the
+ * registration has a literal (`/loans/:id/renew` is not `/:bookId/copies/:copyId`).
+ */
+export function alignRoute(defPath: string, routePath: string): { exact: number; loose: number } | null {
+  const d = segments(defPath);
+  const r = segments(routePath);
   if (d.length > r.length) return null;
+  let exact = 0;
+  let loose = 0;
   for (let i = 1; i <= d.length; i++) {
     const a = d[d.length - i];
     const b = r[r.length - i];
-    if (isParam(a) || isParam(b)) continue;
-    if (a.toLowerCase() !== b.toLowerCase()) return null;
+    if (isParam(a) && isParam(b)) continue;
+    if (isParam(b)) return null;
+    if (isParam(a)) loose += 1;
+    else if (a.toLowerCase() !== b.toLowerCase()) return null;
+    else exact += 1;
   }
+  // a parameter that swallows a literal proves nothing on its own: at least one literal part must be equal
+  if (loose && !exact) return null;
+  return { exact, loose };
+}
+
+/** Whether a registration answers `route` (`/api/orders/summary`, optional method), wholly or as the end of it. */
+export function matchRouteDef(def: RouteDef, route: { method?: string; path: string; named?: boolean }): RouteMatch | null {
+  if (route.method && def.verb !== 'any' && def.verb !== route.method.toLowerCase()) return null;
+  const d = segments(def.path);
+  const r = segments(route.path);
+  // a route named by its last part ("the order-history route"): a registration whose path ends with it under any
+  // spelling (`reading-list`, `readingList`, `reading_list`), or whose handler has that name
+  if (route.named) {
+    if (def.mount) return null;
+    const want = foldName(r[r.length - 1] ?? '');
+    if (!want) return null;
+    if (def.handler && foldName(def.handler) === want) return { how: 'full' };
+    if (!d.length || d.length < r.length) return null;
+    for (let i = 1; i <= r.length; i++) if (foldName(d[d.length - i]) !== foldName(r[r.length - i])) return null;
+    return { how: 'full' };
+  }
+  if (!alignRoute(def.path, route.path)) return null;
   const rest = r.slice(0, r.length - d.length).filter((s) => !isParam(s) && !/^(?:api|v\d+)$/i.test(s));
   if (!rest.length) return d.length ? { how: 'full' } : null;
   // a mount carries the start of the path, never its end
   if (def.mount) return null;
   return { how: 'suffix', needs: fold(rest[rest.length - 1]) };
+}
+
+/**
+ * Whether a mount or prefix carries the start of `route` (`app.use('/api/products', ...)` or `@Controller('books')`
+ * for `/api/products/:id/prices`, `/api/books/:id/cover`): the route's family lives here even when this route
+ * is in no file yet.
+ */
+export function mountCarries(def: RouteDef, route: { path: string; named?: boolean }): boolean {
+  if (!def.mount || route.named) return false;
+  const core = (p: string) => segments(p).filter((x) => !/^(?:api|v\d+)$/i.test(x));
+  const d = core(def.path);
+  const r = core(route.path);
+  if (!d.length || d.length > r.length || d.some(isParam)) return false;
+  return d.every((x, i) => x.toLowerCase() === r[i].toLowerCase());
 }
 
 /** The words a file's mounts and its own path give for the start of a route (`orders` from `.use('/api/orders'`, routes/orders.js). */

@@ -89,6 +89,77 @@ Claude, Codex and Devin, and the rendered permission rules deny
 hide them from the gate, so only you run it, in a terminal. It writes only
 under `~/.harness`, so it works in both settings.
 
+### A busy repository folder: the task's own working copy (`workcopy.ts`)
+
+Several agents work on the same repositories at once, so a fresh brief does not
+simply take the repository folder. For each repository it maps, intake asks
+whether the folder is busy:
+
+| Busy because | How it is known |
+|---|---|
+| another open task works there | `runs/<repoId>/current-task` names another task whose brief maps this very folder, and that task is not finished |
+| it has uncommitted changes | `git status --untracked-files=no`: a tracked file modified or deleted, or anything staged. Untracked files alone never make a folder busy |
+| it is on another open task's branch | the folder is not on the default branch and the recorded task there is open |
+
+A task in a folder counts as finished when it landed, when its branch is in the
+default branch, when the folder is back on the default branch and the gate
+passed with a write-up written, or when nothing of it moved for 14 days and it
+left nothing in the folder. A folder the task itself already works in is never
+busy for it.
+
+With `worktrees.mode auto` (the default) a busy folder gives the task a git
+worktree at `<worktrees.dir>/<repo>/<task>` (default `~/.harness-worktrees`),
+on the branch `task/<brief id>` cut from the default branch as the remote has
+it now (`git fetch` of that one branch first; without a remote, the local
+one). The git-ignored local files the app needs are copied in by the harness
+(`worktrees.copyFiles`, default `[".env", ".env.*"]`, `[]` for none): files
+that `git ls-files --others --ignored --exclude-standard` lists in the
+repository folder and whose base name matches a pattern, outside dependency
+and build folders, regular files only (no links), each at most 1 MB, at most
+50, to the same relative path, never over an existing file, modes kept. The
+brief names them (never their content), the `intake.workcopy` event carries
+counts only, and the secrets rail denies the agent those files in the copy as
+in the folder. Dependencies are installed there with `verify.installCommand`, else with
+the lockfile's tool; a failure is recorded and printed with the exact command,
+and intake still succeeds. `always` gives every task a copy; `never` makes
+none and prints a warning that names the reason.
+
+The copies are recorded on the brief (`workingCopies`), and
+`taskRepoPath()` in `brief.ts` is the one place a task's repository path is
+resolved: every repository of the brief goes through it when the brief is
+built or rebuilt, so the repository ids, paths, units, base commits and test
+commands name the copy. The brief prints one line per copy:
+
+```
+shop-api: working in /home/u/.harness-worktrees/shop-api-1f2e3d/SHOP-102 (a separate working copy, because task t-1a2b3c4d5e is still open in shop-api)
+```
+
+`harness worktree list` shows every copy; `harness worktree remove <task or
+path>` and `harness worktree clean` remove copies with `git worktree remove`
+(never forced) and `git worktree prune`, never a dirty or unpushed one, never
+one that holds git-ignored files that exist nowhere else (files under
+dependency and build folders, tool caches, and local files identical to the
+repository folder's do not count), never a task's branch. `clean` takes only
+copies whose task is closed, and it also runs at every intake, after `harness
+land` and after `harness task done`. `remove` of an open task's copy is
+refused for an agent: the user runs it in a terminal. After a removal the
+brief is rebuilt on the repository folder; a copy deleted outside the harness
+is noticed by `intake show` and `intake answer`, which say so and place the
+task again.
+
+Placement runs at intake and again whenever a brief's repositories may have
+changed (`answer`, `add-repo`, `scout --apply`, `harness correct`:
+`placeAfterChange()`). The busy check and the record that the task works in
+the folder happen under one lock file per repository
+(`~/.harness/runs/<repoId>/place.lock`; a lock older than a minute is taken
+over; a lock that cannot be had in eight seconds counts as busy). A `git
+worktree add` that fails or runs out of time is undone (registration pruned,
+the half-made folder removed, the branch deleted only when that attempt
+created it and it has no commit), so the next attempt works. A copy made
+again on a task's existing branch records the commit where the branch left
+the default branch as its base. Copied local files are added to the copy's
+`info/exclude`, so they cannot be committed from it.
+
 ## Command reference
 
 | Command | Exit codes |
@@ -529,9 +600,9 @@ option.
 expectation is only a status on a named route (no body, JSON, header, timing
 or database expectation, and not the database-down case) is classified with
 `liveOptional: true` and `liveOptionalRoute: "<METHOD> <path>"`. Its
-description says "live drive, or a unit test named `<id>:` that names the
+description says "live drive, or a unit test linked with `harness gate link <id>` that names the
 route `<METHOD> <path>`"; the `run:` line is unchanged. The gate's `e2e:<id>`
-step passes on a fresh passing artefact or on a passing test named `<id>:`
+step passes on a fresh passing artefact or on a passing linked test (`harness gate link`)
 in a test file that contains the route path, so the agent may skip
 `harness verify launch` and `drive` when every `api` criterion is live
 optional and it wrote the route tests. `harness gate prove-red` treats such a
@@ -602,7 +673,8 @@ was built interactively.
    or the first line. Sections from Markdown headings, Jira `hN.`, bold labels
    or bare label lines. Criteria from the acceptance-criteria section:
    numbered, bulleted, `AC1:`, `[ ]`/`[x]`, Given/When/Then scenarios, tables,
-   nested items and continuation lines; Jira `#`/`*` lists. Code blocks
+   nested items and continuation lines; Jira `#`/`*` lists (more shapes under
+   "What the code settles", Ticket shapes). Code blocks
    (``` / ~~~ / `{code}` / `{noformat}`) never become criteria. With no
    criteria list, `AC` labels, checkboxes, scenarios or an "Expected result"
    section count; failing those, list items and must/should/shall sentences
@@ -706,6 +778,22 @@ whose wording clearly says another kind of request than the ticket's one
 method keeps its wording. With nothing to go on a read is assumed, and
 listed under Assumptions.
 
+**A route named in a sentence.** A ticket that names its route by a
+code-like name, with no slash and no method ("the existing order-history
+route returns these fields ...", "the `orderHistory` endpoint"), gets the
+route `/order-history`, marked as named. A plain word ("the orders route")
+gives no route from the text alone; it is looked up among the routes the
+workspace registers (below, "What the code settles"). The code search then finds where the route is registered and takes
+the method from there ("method POST: registered as POST in
+src/routes/history.js") and the whole path, with the prefix of the router's
+mount (`app.use('/api/shop', ...)`) when it can read it; when it cannot, the
+brief tells the agent to find the part in front. Fields written the way a
+screen shows them ("returns these fields ...: Placed On, Last Viewed") are
+not checked by those words: the brief lists them, tells the agent to find
+each one's name in the response (with a search for `placedOn`, `placed_on`,
+`PlacedOn`), and the check needs the live drive with one `--expect-body` per
+field, never a status alone.
+
 **Questions.** Three cases ask instead of assuming, each with a recommended
 option the work goes on with until it is answered (`--unattended` takes it):
 the ticket names several methods and the criterion's wording picks none
@@ -755,6 +843,106 @@ runner's config file or package.json block, then from the only test runner
 among the dependencies (`src/lib/testrunner.ts`). The gate reads it the same
 way when the script hides the runner.
 
+### What the code settles, and what is left to the agent
+
+These rules came out of a stress run over invented tickets
+(`test/stress/`, `STRESS-FINDINGS.md`). Two aims order them: no confident
+answer the ticket or the code does not give, and no question the code can
+answer. An answer that is assumed says so on the `why:` line; a fact nobody
+gives becomes an observation with the command that finds it.
+
+**Method and path from the registration** (`endpoints.ts`, `scout.ts`,
+`definitions.ts`). A route with no method takes the method of the code that
+registers it ("method POST: registered as POST in ..."), also when only the
+end of the path is in the router file and when the route is found through a
+mount. A route registered with several methods takes the one the wording
+describes. Two routes that share a path up to a parameter (`/loans` and
+`/loans/:id`) are kept apart. An endpoint named in plain words ("the orders
+endpoint", "the bookings API route", "the loans list response") is matched
+against the last literal segment, or the handler name, of every registered
+route: one match gives method, path and repository, as an assumption (the
+`why:` line starts "assumed: named in words", and the brief lists the route
+under Assumptions with the `harness correct --path` line that changes it);
+several give an observation that lists them; none gives an observation with a
+search, and no invented path. When the criterion's own verb describes a
+request the matched route is not registered for ("Deleting through the order
+endpoint", only GET registered), the registered method is not taken: the one
+other route of that name registered for it is used, else the method comes
+from the wording, no path is filled in, and the brief says the route is
+assumed not to be registered yet. None of this asks a question. The code search notes for each repository whether it answers
+requests or owns tables (`serves`) and whether it holds screen code
+(`screens`), and lists its registered routes.
+
+**Where a criterion goes when nothing names a repository** (`place.ts`), in
+order: the only repository with screen code for a screen criterion, the only
+one that serves for an API or database criterion ("assumed: the only
+repository ..."); the server, never a caller, when the search found the
+route only in code that calls it; for background work (a nightly job, a
+queue, a mail that is sent) the only server; the repository of the ticket's
+other criteria when it can hold the kind and the sentence uses no word of
+another repository's name. Several repositories hold the details: the one
+whose name the sentence uses ("The mailer consumes ..."), or the only one
+with screen code for a screen criterion; else the `repo` question as before.
+Still unplaced: an observation whose command searches for the thing the
+sentence is about (the route's mount, the table, the identifier, else the
+noun phrase in the spellings code uses).
+
+**What is not a request.** A method word that orders a change to the code
+("DELETE the route /x from the server") is a unit criterion. A bare path is
+a page, not a route, when it is called a page, screen, view or tab, when
+something opens, links or redirects to it, or when it is typed (`/api/...`
+is always a route); the path stays a search term. A screen that calls a
+route ("calls /api/x once, not on every keystroke") is a screen criterion.
+A full URL with no method and a row of a method/path table are routes.
+"Header" is a response header only beside "request", "response" or a header
+name.
+
+**What is not the database.** A column or a table said to be in a response,
+a list, a file, an export or on a screen, the columns a file has, "rows" of a
+file, and `Type.field` beside "field", "query" or "type" (GraphQL) give no
+table and no column.
+
+**Body, status, time.** A word after "returns" is a body field only in code
+marks or code form (`total`, `orderCount`, `due_date`), or as the single
+terse word that ends the sentence ("returns total"); the fields of a request
+are never asserted on the answer. A number is a status only where a status
+stands ("under 400 grams" is a quantity). "Is rejected" with no status is
+400, marked assumed, with 422 and 409 named as the alternatives. A POST is
+201 only when the request creates something: a path that ends in search,
+login, validate, preview and the like, or wording that adds a field to the
+answer, is 200. A time is a response-time limit only with a metric or
+speed wording ("responds within", "under", p95); "cached for 60 seconds" is
+behaviour.
+
+**Kinds.** A sentence about behaviour with nothing vague in it is a unit
+criterion (not "not testable"); not testable needs a vague word, a fragment
+or a placeholder. An outcome told in the passive ("is rejected", "are not
+returned", "the list only contains ...", "each loan has an `overdue`
+field") is read against the ticket's endpoint: its one write for a refusal
+or a conflict, its one read for what is returned, listed or held. A sentence
+whose subject is a name in code (`isValidIsbn` returns ...) stays a unit
+criterion. Something shown, hidden, visible or greyed out, words shown in
+quotes, and something a person does (pressing, clicking, typing) make a
+screen criterion when no route and nothing in code is named; a noun that is
+only sometimes a screen ("link", "icon", "view") does not decide alone.
+"Has a visible label" asks for no wording.
+
+**Ticket shapes** (`parse.ts`). Criteria headings also read: "Done when",
+"Checklist", "What done looks like", headings with a leading emoji or a
+trailing "(must have)"; an unknown bold line is a heading, so the bullets
+under it are not criteria; "Expected" in a bug report is the criterion and
+"Steps", "Actual", "How to test", "Out of scope", "Technical approach" are
+not; a Jira `{panel:title=...}` is a section; `**` nested Jira bullets under
+a group name are criteria of that group; a one-line list split by
+semicolons; "TBD" under the criteria heading falls back to the description;
+a remark after the list goes to the description. The "is that the full
+list?" question is asked only when sentences of prose were read as
+criteria, not for a list under another heading.
+
+Not changed: a ticket with no criteria at all still stops with the
+`criteria` question (`--unattended` takes the title), and a vague criterion
+("feels fast") still asks what would be measured.
+
 ### Correcting one check: `harness correct`
 
 ```
@@ -773,20 +961,51 @@ Each one is logged as an `intake.correct` event (names and counts), and
 `harness report` counts them under "Check corrections": every correction is
 a check intake picked wrongly.
 
+Who may correct is the setting `intake.agentCorrections` (machine config):
+
+| Value | An agent running `harness correct` |
+|---|---|
+| `allow` (default) | corrects the repository, kind, method, route and status on its own, with no prompt. The brief and the write-up say "corrected by the agent ... set by the agent, not approved by a person", and the corrected check has to be proven red again. `--existing-test` and `--keeps-passing` still wait for your approval: they say the criterion is already done. |
+| `prompt` | waits for your approval at its prompt for every correction (the 0.15.0 behaviour). |
+| `user` | is denied; only you run it, in a terminal. |
+
+`harness config set intake.agentCorrections prompt`, then `harness self-update --yes` so the agents' permission
+files follow. In your own terminal the command always runs as typed and is not marked.
+
+Where approval is needed, the command checks that the hook asked about this very command (the ask record,
+`src/lib/askrecord.ts`). The two readings of one command (the hook's, of the line as text; the command's, of the
+words its shell made) are evened out first: `--flag=value` or `--flag value`, quotes left on a word, `\` or `/`,
+letter case, a route Git Bash rewrote as a file path, and the free text of `--reason`. A refusal (exit 4) says
+whether the hook saw the command at all and, if it did, which words differed.
+
 `--existing-test` links a test that already proves the criterion. The file
 must be a test file inside the criterion's repository, hold the named test,
 be in the base commit and be unchanged since; the gate checks all of that
 again and runs the test by its own name. A file that names none of the
 criterion's routes or tables is accepted as a weak link, and the brief and
 the write-up say so. `--keeps-passing` says the criterion already holds: its
-own test (named `<AC>: ...`) passes at the base commit and must keep passing.
+own test (linked with `harness gate link`) passes at the base commit and must keep passing.
 Both make the check green-at-base; neither is a way around a failing
 criterion, since the test has to pass before the change as well as after.
 
-A corrected check has to be proven again (`harness gate prove-red`). A
-correction changes what the gate accepts as done, so an agent that runs the
-command waits for the user's approval in its own permission prompt, and an
-agent that cannot ask does not get it through.
+A corrected check has to be proven again (`harness gate prove-red`). Where
+approval is needed (`--existing-test` and `--keeps-passing` always; every
+form under `prompt`), an agent that cannot ask does not get the command
+through.
+
+## Remembered answers
+
+An answer to "which repository" or "which method" that you type in your own
+terminal, and a `harness correct` of a repository, kind, method, route or
+status that you make there or approve at the agent's prompt, is kept as a
+general lesson and used in place of the same question once it was given
+`intake.learnAfter` times (default 2; `intake.learn off` turns it off; both
+are machine config only). An answer an agent passes on with `harness intake
+answer`, a correction an agent makes on its own and an unattended answer are
+not remembered. A lesson replaces a question or a guess only, never what the code
+or the ticket says; each use is on the criterion's `why` line and under
+Assumptions. The store, the signals and the rules are in
+[src/learn/README.md](../learn/README.md) ("Remembered intake answers").
 
 ## Interfaces for other components
 

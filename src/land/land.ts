@@ -670,6 +670,8 @@ export async function land(opts: LandOptions, deps: LandDeps): Promise<LandResul
       R.transition('done', note);
       R.finish(outcome);
       closeTrail(taskId);
+      // the task is finished: its working copies (and any other finished task's) go when they are clean and nothing is unpushed
+      (require('../intake/workcopy') as typeof import('../intake/workcopy')).autoClean();
       say(rec.ledger ? `Landed ${taskId} at ${short(sha)}; the landing commit marks it done in ${rec.ledger.file}.` : `Landed ${taskId} at ${short(sha)}. It is not in the task ledger; nothing to mark done.`);
       return { exitCode: 0, record: rec, message: note };
     }

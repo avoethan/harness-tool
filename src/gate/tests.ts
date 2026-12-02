@@ -306,6 +306,30 @@ function existingTestOutcome(ctx: GateContext, c: Criterion): StepOutcome {
   return pass(`${t.file}: ${counts.known ? `${counts.passed} test(s)` : 'the test'}${t.name ? ` named "${t.name}"` : ''} passed; unchanged since ${short} (${c.check?.greenAtBaseReason ?? 'an existing test already proves it'})${eff.note}`);
 }
 
+/** The tests linked to a criterion (`harness gate link`), else none (the older `<AC>: ...` naming applies). */
+export function linkedTests(c: Pick<Criterion, 'check'>): Array<{ file: string; name: string }> {
+  return c.check?.tests ?? [];
+}
+
+/** The name filter that selects a criterion's tests: its linked tests' own names, else `<AC>:`. */
+export function criterionPattern(c: Pick<Criterion, 'id' | 'check'>): string {
+  const links = linkedTests(c);
+  return links.length ? links.map((l) => namePattern(l.name)).join('|') : testNamePattern(c.id);
+}
+
+/** How the criterion's tests are named, for the messages: `"<name>" in <file>` for each link, else `"<AC>: ..."`. */
+export function criterionTestsSaid(c: Pick<Criterion, 'id' | 'check'>): string {
+  const links = linkedTests(c);
+  return links.length ? links.map((l) => `"${l.name}" in ${l.file}`).join(', ') : `named "${testNamePattern(c.id)} ..."`;
+}
+
+/** The test files of a criterion in the working tree: its linked files that still hold the linked name, else the files naming `<AC>: ...`. */
+function criterionTestFiles(ctx: Pick<GateContext, 'entries' | 'nowText'>, c: Pick<Criterion, 'id' | 'check'>): string[] {
+  const links = linkedTests(c);
+  if (!links.length) return testFilesNaming(ctx, c.id);
+  return [...new Set(links.filter((l) => ctx.entries.has(l.file) && (ctx.nowText(l.file) ?? '').includes(l.name)).map((l) => l.file))];
+}
+
 /** The test files in the working tree whose text names a test `<id>: ...`. */
 function testFilesNaming(ctx: Pick<GateContext, 'entries' | 'nowText'>, id: string): string[] {
   const re = new RegExp(`(?<![A-Za-z0-9])${escapeRe(testNamePattern(id))}`);
@@ -374,31 +398,39 @@ export function acceptanceOutcome(ctx: GateContext, c: Criterion): StepOutcome {
   const short = ctx.base === EMPTY_TREE ? 'the empty tree' : ctx.base.slice(0, 10);
   const problems: string[] = [];
   const greenAtBase = c.check?.greenAtBase === true;
+  const links = linkedTests(c);
+  const changed = new Set(ctx.diff.filter((d) => d.status !== 'D').map((d) => d.path));
+  for (const l of links) {
+    if (!ctx.entries.has(l.file)) problems.push(`${c.id}: the linked test file ${l.file} is not in the repository`);
+    else if (!(ctx.nowText(l.file) ?? '').includes(l.name)) problems.push(`${c.id}: ${l.file} no longer holds a test named "${l.name}"; link the test as it is named now: harness gate link ${c.id} --file ${l.file} --name "<test name>"`);
+    // a test written for the ticket is in a file the ticket changed; a test that was already there is linked with `harness correct --existing-test` (the user approves it)
+    else if (!changed.has(l.file)) problems.push(`${c.id}: ${l.file} is not changed by this ticket, so "${l.name}" is not a test written for it; an existing test that already proves the criterion is linked with harness correct ${c.id} --existing-test ${l.file} --test-name "${l.name}" (the user approves it)`);
+  }
   if (greenAtBase) {
     // must keep passing: no red proof is asked for, whatever redProof holds; but a test has to be there to keep passing
-    if (!testFilesNaming(ctx, c.id).length) problems.push(`${c.id}: no test names ${c.id} (a green-at-base check still needs a test file with a test named "${testNamePattern(c.id)} ...")`);
-  } else if (!proof) problems.push(`${c.id} was never proven red at the base commit ${short}; write the test first, then run \`harness gate prove-red\``);
+    if (!criterionTestFiles(ctx, c).length && !links.length) problems.push(`${c.id}: no test is linked to ${c.id}; write the test, then link it: harness gate link ${c.id} --file <test file> --name "<test name>"`);
+  } else if (!proof) problems.push(`${c.id} was never proven red at the base commit ${short}; write the test${links.length ? '' : ` and link it (harness gate link ${c.id} --file <test file> --name "<test name>")`}, then run \`harness gate prove-red\``);
   else if (proof.baseSha !== ctx.base) problems.push(`${c.id} was proven against ${proof.baseSha.slice(0, 10)}, not the base commit ${short}; run \`harness gate prove-red\` again`);
   else if (proof.result === 'green') problems.push(`${c.id} passed at the base commit, so it does not show the change works; make the test fail without the change, then run \`harness gate prove-red\``);
-  else if (proof.result === 'missing') problems.push(`${c.id}: no test named "${testNamePattern(c.id)} ..." was found when proving red; name the test with the criterion id`);
+  else if (proof.result === 'missing') problems.push(`${c.id}: no test ${criterionTestsSaid(c)} was found when proving red; link the test you wrote: harness gate link ${c.id} --file <test file> --name "<test name>"`);
   else if (proof.result !== 'red') problems.push(`${c.id}: proving red did not complete (${proof.result}); run \`harness gate prove-red\` again`);
-  const s = testScriptFor(ctx, () => testFilesNaming(ctx, c.id));
+  const s = testScriptFor(ctx, () => criterionTestFiles(ctx, c));
   if (!s.ok) return fail([...problems, `${c.id}: ${s.reason}`]);
   const eff = effectiveRunner(ctx, s.cmd);
-  const filter = nameFilterArgs(eff.runner, testNamePattern(c.id));
+  const filter = nameFilterArgs(eff.runner, criterionPattern(c));
   if (!filter) return fail([...problems, `${c.id}: the test runner of \`${s.cmd.display}\` cannot select a test by name${eff.note}, so the acceptance check cannot run on its own`]);
   const r = runTests(s.cmd, [...reporterArgs(eff.runner), ...filter], ctx.timeout('acceptance'));
   const counts = parseCounts(eff.runner, r.stdout);
   const blind = blindRun(eff, counts);
   if (blind) return fail([...problems, `${c.id}: ${blind}`]);
-  if (counts.known && counts.passed + counts.failed === 0) problems.push(`${c.id}: no test named "${testNamePattern(c.id)} ..." ran`);
+  if (counts.known && counts.passed + counts.failed === 0) problems.push(`${c.id}: no test ${criterionTestsSaid(c)} ran`);
   else if (r.code !== 0 || counts.failed > 0) {
     problems.push(`${c.id}: the acceptance test fails${counts.known ? ` (${counts.failed} failed)` : ` (exit ${r.timedOut ? 'timeout' : r.code})`}`);
     problems.push(...(counts.failures.length ? counts.failures.map((f) => `failing: ${redactText(f).slice(0, 200)}`) : failureLines(r, 8)));
   }
   if (problems.length) return fail(capReasons(problems, 12));
-  if (greenAtBase) return pass(`${counts.known ? `${counts.passed} test(s)` : 'the test'} named "${testNamePattern(c.id)} ..." passed (green-at-base: ${c.check?.greenAtBaseReason ?? 'it must keep passing'})`);
-  return pass(`${counts.known ? `${counts.passed} test(s)` : 'the test'} named "${testNamePattern(c.id)} ..." passed; proven red at ${proof!.baseSha.slice(0, 10)}`);
+  if (greenAtBase) return pass(`${counts.known ? `${counts.passed} test(s)` : 'the test'} ${criterionTestsSaid(c)} passed (green-at-base: ${c.check?.greenAtBaseReason ?? 'it must keep passing'})`);
+  return pass(`${counts.known ? `${counts.passed} test(s)` : 'the test'} ${criterionTestsSaid(c)} passed; proven red at ${proof!.baseSha.slice(0, 10)}`);
 }
 
 /** The route path a liveOptional check wants a unit test to name (from `liveOptionalRoute`, else the command's `--path`). */
@@ -414,7 +446,7 @@ export function liveOptionalPath(c: Criterion): string | null {
 function routeTestFiles(ctx: Pick<GateContext, 'entries' | 'nowText'>, c: Criterion): string[] {
   const route = liveOptionalPath(c);
   if (!route) return [];
-  return testFilesNaming(ctx, c.id).filter((f) => (ctx.nowText(f) ?? '').includes(route));
+  return criterionTestFiles(ctx, c).filter((f) => (ctx.nowText(f) ?? '').includes(route));
 }
 
 /**
@@ -423,23 +455,23 @@ function routeTestFiles(ctx: Pick<GateContext, 'entries' | 'nowText'>, c: Criter
  */
 export function liveOptionalTestOutcome(ctx: GateContext, c: Criterion): StepOutcome {
   const route = c.check?.liveOptionalRoute ?? liveOptionalPath(c) ?? '<route>';
-  const want = `a unit test named "${testNamePattern(c.id)}" that names the route "${route}"`;
+  const want = `a unit test ${linkedTests(c).length ? criterionTestsSaid(c) : `linked to ${c.id} (harness gate link ${c.id} --file <test file> --name "<test name>")`} in a file that names the route "${route}"`;
   const files = routeTestFiles(ctx, c);
   if (!files.length) return fail([`${c.id}: no test file has ${want}.`]);
   const s = testScriptFor(ctx, files);
   if (!s.ok) return fail([`${c.id}: ${s.reason}`]);
   const eff = effectiveRunner(ctx, s.cmd);
-  const filter = nameFilterArgs(eff.runner, testNamePattern(c.id));
+  const filter = nameFilterArgs(eff.runner, criterionPattern(c));
   if (!filter) return fail([`${c.id}: the test runner of \`${s.cmd.display}\` cannot select a test by name${eff.note}, so the unit path cannot run on its own`]);
   const r = runTests(s.cmd, [...reporterArgs(eff.runner), ...filter], ctx.timeout('acceptance'));
   const counts = parseCounts(eff.runner, r.stdout);
   const blind = blindRun(eff, counts);
   if (blind) return fail([`${c.id}: ${blind}`]);
-  if (counts.known && counts.passed + counts.failed === 0) return fail([`${c.id}: no test named "${testNamePattern(c.id)} ..." ran`]);
+  if (counts.known && counts.passed + counts.failed === 0) return fail([`${c.id}: no test ${criterionTestsSaid(c)} ran`]);
   if (r.code !== 0 || counts.failed > 0) {
     return fail(capReasons([`${c.id}: the acceptance test fails${counts.known ? ` (${counts.failed} failed)` : ` (exit ${r.timedOut ? 'timeout' : r.code})`}`, ...(counts.failures.length ? counts.failures.map((f) => `failing: ${redactText(f).slice(0, 200)}`) : failureLines(r, 8))], 12));
   }
-  return pass(`${files[0]}: ${counts.known ? `${counts.passed} test(s)` : 'the test'} named "${testNamePattern(c.id)} ..." passed and names ${route} (live drive not needed: status-only check)`);
+  return pass(`${files[0]}: ${counts.known ? `${counts.passed} test(s)` : 'the test'} ${criterionTestsSaid(c)} passed and names ${route} (live drive not needed: status-only check)`);
 }
 
 export function acceptanceSteps(ctx: GateContext): StepDef[] {
@@ -492,7 +524,7 @@ export function proveRed(ctx: GateContext): { results: RedResult[]; error?: stri
   const changedTestFiles = ctx.diff.filter((d) => d.status !== 'D' && isTestFile(d.path)).map((d) => d.path);
   const crits = [
     ...unitCriteria(ctx),
-    ...ctx.criteria.filter((c) => c.check?.liveOptional && testFilesNaming(ctx, c.id).some((f) => changedTestFiles.includes(f))),
+    ...ctx.criteria.filter((c) => c.check?.liveOptional && criterionTestFiles(ctx, c).some((f) => changedTestFiles.includes(f))),
   ];
   const gate: GateProved[] = gateCriteria(ctx).map((c) => ({ criterion: c.id, detail: `proved by the gate's own steps (${gateWhat(c.check!)}); nothing to run at the base commit` }));
   if (!ctx.brief) return { results: [], gate, error: 'no brief for this task (run `harness intake` or `harness task claim` first)' };
@@ -509,7 +541,7 @@ export function proveRed(ctx: GateContext): { results: RedResult[]; error?: stri
   const rootScript = scriptCommand(ctx, 'test');
   const testFiles = ctx.diff.filter((d) => d.status !== 'D' && isTestFile(d.path)).map((d) => d.path);
   // every criterion needs a script to run with: the repository's, or its test file's own package's
-  const scriptOf = (c: Criterion): ScriptLookup => testScriptFor(ctx, c.check?.existingTest ? [c.check.existingTest.file] : () => testFiles.filter((f) => new RegExp(`(?<![A-Za-z0-9])${escapeRe(testNamePattern(c.id))}`).test(ctx.nowText(f) ?? '')));
+  const scriptOf = (c: Criterion): ScriptLookup => testScriptFor(ctx, c.check?.existingTest ? [c.check.existingTest.file] : () => criterionTestFiles(ctx, c).filter((f) => testFiles.includes(f)));
   if (!rootScript.ok && !crits.some((c) => scriptOf(c).ok)) return { results: [], gate, error: rootScript.reason };
   const overlay = new Map<string, string>();
   for (const f of testFiles) {
@@ -522,8 +554,9 @@ export function proveRed(ctx: GateContext): { results: RedResult[]; error?: stri
     for (const c of crits) {
       // a linked existing test runs by its own name; it is in the base commit already, so nothing is copied in for it
       const linked = c.check?.existingTest;
-      const pattern = linked?.name ? namePattern(linked.name) : testNamePattern(c.id);
-      const mentions = linked ? (ctx.baseEntries.has(linked.file) ? [linked.file] : []) : testFiles.filter((f) => new RegExp(`(?<![A-Za-z0-9])${escapeRe(pattern)}`).test(ctx.nowText(f) ?? ''));
+      const pattern = linked?.name ? namePattern(linked.name) : criterionPattern(c);
+      // a written test is in a file this ticket changed; a linked existing test is already in the base commit
+      const mentions = linked ? (ctx.baseEntries.has(linked.file) ? [linked.file] : []) : criterionTestFiles(ctx, c).filter((f) => testFiles.includes(f));
       const sc = scriptOf(c);
       const eff: ReturnType<typeof effectiveRunner> = sc.ok ? effectiveRunner(ctx, sc.cmd) : { runner: 'unknown', note: '' };
       const filter = sc.ok ? nameFilterArgs(eff.runner, pattern) : null;
@@ -531,7 +564,7 @@ export function proveRed(ctx: GateContext): { results: RedResult[]; error?: stri
       let detail: string;
       if (!mentions.length) {
         proof = { baseSha: ctx.base, at, result: 'missing', files: [], exitCode: null };
-        detail = linked ? `${linked.file} is not in the base commit, so it is not an existing test` : `no changed test file names a test "${pattern} ..."`;
+        detail = linked ? `${linked.file} is not in the base commit, so it is not an existing test` : linkedTests(c).length ? `no file changed by this ticket holds ${criterionTestsSaid(c)}` : `no test is linked to ${c.id}: link the test you wrote with harness gate link ${c.id} --file <test file> --name "<test name>"`;
       } else if (!sc.ok) {
         proof = { baseSha: ctx.base, at, result: 'error', files: mentions, exitCode: null };
         detail = sc.reason;

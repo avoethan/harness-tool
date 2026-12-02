@@ -177,8 +177,7 @@ export function loadDraft(file: string, host: GithubHost): LoadedDraft | { ok: f
   return { ok: true, draft: d, file: real, investigation: id };
 }
 
-/** The line the harness adds under every review it posts. */
-export const AI_LINE = '_This review was drafted with an AI assistant and checked by the sender before posting._';
+/** The line under a quick review: what it did not do (nothing else is added to the sender's text). */
 export const QUICK_LINE = '_Quick review: the diff and the acceptance criteria only; the tests were not run._';
 
 export interface ReviewPayload {
@@ -188,12 +187,11 @@ export interface ReviewPayload {
   comments: Array<{ path: string; line: number; side: 'RIGHT'; body: string }>;
 }
 
-/** Exactly what is posted: the commit, the body with its closing lines, the event, and the comments on changed lines. */
+/** Exactly what is posted: the commit, the body (with the quick-review line when it was one), the event, and the comments on changed lines. */
 export function reviewPayload(d: ReviewDraft, verdict: SendVerdict): ReviewPayload {
-  const tail = [...(d.quick ? [QUICK_LINE] : []), AI_LINE];
   return {
     commit_id: d.headSha,
-    body: `${d.body.trim()}\n\n${tail.join('\n')}`,
+    body: d.quick ? `${d.body.trim()}\n\n${QUICK_LINE}` : d.body.trim(),
     event: EVENT[verdict],
     comments: d.comments.filter((c) => !c.preExisting).map((c) => ({ path: c.path, line: c.line, side: 'RIGHT' as const, body: c.body })),
   };

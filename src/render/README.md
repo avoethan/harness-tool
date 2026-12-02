@@ -90,7 +90,11 @@ setting the repo's `.claude`, `.codex`, `.devin`, `.agents`, `.harness`),
 the exact verification commands from the inventory plus the task-time
 `harness` commands as allow rules, the install command the user set
 (`verify.installCommand`, when it passes its check: one command, no shell
-operators) as one more allow rule, and reads of `~/.harness/runs/**`. In the
+operators) as one more allow rule, reads of `~/.harness/runs/**`, and the file
+tools in the folder of the tasks' working copies (`~/.harness-worktrees`, or
+`worktrees.dir` of the machine config when it is an absolute path outside the
+harness home that is not the home folder, a repository, or a folder above one; Codex gets the folder as a writable root): an agent works in a
+copy as in the repository, under the same deny rules and the same guard. In the
 personal setting Claude path rules are written without machine paths
 (`~/...`, or repo-relative). The user's own deny/ask rules found by assess are
 kept where they are and translated into every targeted agent's dialect.

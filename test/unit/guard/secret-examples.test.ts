@@ -40,3 +40,22 @@ test('guard: a spelling that is not a template stays denied by the .env prefix c
     assert.equal(tool('Read', { file_path: `${REPO}/${n}` }).decision, 'deny', n);
   }
 });
+
+test("guard: the local files the harness copies into a task's working copy are as closed to the agent there as in the repository folder", () => {
+  for (const setting of ['personal', 'team'] as const) {
+    for (const copy of ['/home/u/.harness-worktrees/shop-api-1f2e3d/SHOP-102', '/home/u/task copies/shop-api-1f2e3d/t-1a2b3c4d5e']) {
+      const inCopy = { repoRoot: copy, cwd: copy };
+      for (const n of ['.env', '.env.local', 'apps/api/.env.production']) {
+        const read = tool('Read', { file_path: `${copy}/${n}` }, setting, inCopy);
+        assert.deepEqual([read.decision, read.rail], ['deny', 'secrets'], `Read ${copy}/${n}`);
+        const there = tool('Read', { file_path: `${REPO}/${n}` }, setting);
+        assert.deepEqual([read.decision, read.rail], [there.decision, there.rail], n);
+        const cat = run(`cat ${n}`, setting, inCopy);
+        assert.deepEqual([cat.decision, cat.rail], ['deny', 'secrets'], `cat ${n} in ${copy}`);
+        const abs = run(`cat "${copy}/${n}"`, setting);
+        assert.deepEqual([abs.decision, abs.rail], ['deny', 'secrets'], `cat ${copy}/${n} from the repository folder`);
+      }
+      assert.equal(tool('Read', { file_path: `${copy}/.env.example` }, setting, inCopy).decision, 'allow');
+    }
+  }
+});

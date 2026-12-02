@@ -355,7 +355,7 @@ export function allRepoFacts(ctx: RenderContext): RepoFacts[] {
  * area, each owned by the workstream that adds its commands.
  */
 const CORE_TASK_TIME = [
-  'gate', 'verify', 'intake', 'phase', 'task', 'writeup', 'doctor', 'report', 'status', 'land',
+  'gate', 'verify', 'intake', 'phase', 'task', 'writeup', 'doctor', 'report', 'status', 'land', 'worktree',
   'run check-stop', 'db list', 'db candidates', 'learn --scan', 'learn --import-judgment', 'learn prove', 'learn stats', 'judgment submit',
 ];
 /** The Jira cache, understanding and draft commands (read-only or local). */

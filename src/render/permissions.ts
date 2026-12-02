@@ -73,6 +73,33 @@ export function protectedRoots(ctx: RenderContext): string[] {
   });
 }
 
+function agentCorrectionsOf(config: RenderContext['config']): 'allow' | 'prompt' | 'user' {
+  const v = config?.intake?.agentCorrections;
+  return v === 'user' || v === 'prompt' ? v : 'allow';
+}
+
+/**
+ * Where the tasks' working copies are made (src/intake/workcopy.ts): `worktrees.dir` of the machine config when it is
+ * an absolute path outside the harness home, else the folder beside the harness home (`~/.harness-worktrees`).
+ */
+export function worktreesDirFor(ctx: Pick<RenderContext, 'harnessHome' | 'config'> & Partial<Pick<RenderContext, 'userHome'>>): string {
+  const hh = path.resolve(ctx.harnessHome);
+  const set = ctx.config?.worktrees?.dir;
+  if (typeof set === 'string' && path.isAbsolute(set) && !/[\r\n]/.test(set)) {
+    const dir = path.resolve(set);
+    const within = (parent: string, child: string) => {
+      const rel = path.relative(path.resolve(parent), path.resolve(child));
+      return !rel.startsWith('..') && !path.isAbsolute(rel);
+    };
+    // the same rules as `harness config set worktrees.dir` (worktreesDirProblem), on this render's own paths:
+    // never inside the harness home, never the home folder, a repository, the workspace, or a folder above one
+    const places = [ctx.userHome, ctx.config?.workspaceRoot, ...(ctx.config?.repos ?? []).map((r) => r?.path)].filter((x): x is string => typeof x === 'string' && path.isAbsolute(x));
+    const inRepo = (ctx.config?.repos ?? []).some((r) => r && typeof r.path === 'string' && path.isAbsolute(r.path) && within(r.path, dir));
+    if (!within(hh, dir) && !places.some((x) => within(dir, x)) && !inRepo) return dir;
+  }
+  return path.join(path.dirname(hh), `${path.basename(hh)}-worktrees`);
+}
+
 export function permissionOptions(ctx: RenderContext, facts: RepoFacts[]): PermissionOptions {
   return {
     setting: ctx.setting,
@@ -81,10 +108,17 @@ export function permissionOptions(ctx: RenderContext, facts: RepoFacts[]): Permi
     // headless session must not stop at "requires approval" for `git add` / `git commit`, nor for a
     // `git mv` that moves a file to where a standard wants it, nor a `git revert` that undoes a commit with a new one (neither rewrites history); the deny
     // rules (Claude: deny beats allow), the guard's git and staging rails, the tamper step and the pre-commit gate still apply.
-    verificationAllow: [...verificationArgv(facts, ctx.setting === 'team' ? posix(path.join(ctx.packageRoot, 'dist', 'src', 'cli.js')) : undefined, installArgv(ctx.config)), ...(ctx.setting === 'personal' ? [['git', 'add'], ['git', 'commit'], ['git', 'mv'], ['git', 'revert']] : [])],
+    verificationAllow: [
+      ...verificationArgv(facts, ctx.setting === 'team' ? posix(path.join(ctx.packageRoot, 'dist', 'src', 'cli.js')) : undefined, installArgv(ctx.config)),
+      // intake.agentCorrections allow: a headless agent must not stop at "requires approval" for a correction
+      ...(agentCorrectionsOf(ctx.config) === 'allow' ? [['harness', 'correct'], ...(ctx.setting === 'team' ? [['node', posix(path.join(ctx.packageRoot, 'dist', 'src', 'cli.js')), 'correct']] : [])] : []),
+      ...(ctx.setting === 'personal' ? [['git', 'add'], ['git', 'commit'], ['git', 'mv'], ['git', 'revert']] : []),
+    ],
+    agentCorrections: agentCorrectionsOf(ctx.config),
     runsDir: path.join(ctx.harnessHome, 'runs'),
     judgmentDir: path.join(ctx.harnessHome, 'judgment'),
     inboxDir: inboxHomeFor(ctx.harnessHome),
+    worktreesDir: worktreesDirFor(ctx),
     jiraAgentWrites: ctx.config?.jira?.agentWrites === 'user' ? 'user' : 'prompt',
   };
 }
@@ -318,7 +352,8 @@ export function codexConfigFile(ctx: RenderContext, version: string): { file: Re
     if (t.text !== null || t.block) hunks.push({ checkId: 'render.codex-trust', reason: "Codex loads a project's .codex/ hooks and rules only when the project is trusted", provenance: 'RESEARCH 7.3', contentHash: sha256(t.block ?? t.text ?? '') });
   }
   // the inbox too: the agent saves pasted tickets and its judgment answers there
-  const sb = codexSandboxEdit(outside, [ctx.harnessHome, inboxHomeFor(ctx.harnessHome)]);
+  // and the folder of the tasks' working copies, where the agent edits as in a repository
+  const sb = codexSandboxEdit(outside, [ctx.harnessHome, inboxHomeFor(ctx.harnessHome), worktreesDirFor(ctx)]);
   if (sb.note) notes.push(`Codex: ${sb.note}.`);
   if (sb.text !== null) {
     outside = sb.text;

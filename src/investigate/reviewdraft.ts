@@ -102,16 +102,18 @@ export function buildReview(inv: Investigation, report: string, res: CheckResult
   const c = res.counts;
   const inline = comments.filter((x) => !x.preExisting).length;
   const md = [
-    `# Review of ${review.owner}/${review.repo}#${review.number} (head ${review.headSha.slice(0, 12)})`,
+    review.local ? `# Review of branch ${review.headRef} of ${review.repo} (head ${review.headSha.slice(0, 12)}, compared with ${review.baseRef})` : `# Review of ${review.owner}/${review.repo}#${review.number} (head ${review.headSha.slice(0, 12)})`,
     '',
-    `${review.url}${review.quick ? '  (quick review: the diff and the acceptance criteria only; no test run, no second reading)' : ''}`,
+    `${review.local ? 'A local branch, not a pull request: nothing was posted and nothing can be.' : review.url}${review.quick ? '  (quick review: the diff and the acceptance criteria only; no test run, no second reading)' : ''}`,
     '',
     text,
     '',
     '---',
     `Checked by the harness: sections, certainty labels and class tags, ${c.citations} citation${c.citations === 1 ? '' : 's'} (file and line exist in the pull request's head commit, and each line is one the pull request changes or the finding is marked pre-existing), ${c.commands} command${c.commands === 1 ? '' : 's'} shown with output, every sensitive file named under "Needs your eyes", nothing that looks like a credential.`,
     `Second reading of the findings: ${review.quick && res.reader === 'not checked a second time' ? 'none (a quick review has none)' : readerSummary(res)}.`,
-    `If sent: ${inline} comment${inline === 1 ? '' : 's'} on changed lines${pre.length ? `, ${pre.length} pre-existing finding${pre.length === 1 ? '' : 's'} in the review body` : ''}. The verdict is yours; the report proposes "${rc.verdict}". A review never authorizes merging.`,
+    review.local
+      ? `${inline} finding${inline === 1 ? '' : 's'} on changed lines${pre.length ? `, ${pre.length} pre-existing` : ''}. The report's reading: "${rc.verdict}". A review never authorizes merging.`
+      : `If sent: ${inline} comment${inline === 1 ? '' : 's'} on changed lines${pre.length ? `, ${pre.length} pre-existing finding${pre.length === 1 ? '' : 's'} in the review body` : ''}. The verdict is yours; the report proposes "${rc.verdict}". A review never authorizes merging.`,
     `Review ${inv.id}.`,
     '',
   ].join('\n');

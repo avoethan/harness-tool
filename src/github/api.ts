@@ -19,6 +19,7 @@
 import { loadConfig } from '../lib/config';
 import { httpGetOnce, httpPostOnce } from '../lib/http';
 import { redactText } from '../lib/redact';
+import { stripHiddenUnicode } from '../lib/unicode';
 import { CERT_HELP, isCertChainError } from '../lib/tlsca';
 import type { HarnessConfig } from '../types';
 
@@ -203,6 +204,25 @@ export function githubStatusHint(status: number, headers: Record<string, string>
   return '';
 }
 
+/**
+ * GitHub's own explanation of a 403 on a read (the `message` of its JSON error body; nothing else of a body is
+ * ever shown, and no body of any other status), which names the cause the status cannot ("... forbids access via a personal access token (classic)", "Resource not accessible by personal access
+ * token"). It is text from the server: one line, hidden characters and anything secret-shaped removed, cut short,
+ * quoted, and never the token.
+ */
+export function githubSaid(body: string | undefined, scrub: (s: string) => string): string {
+  let msg = '';
+  try {
+    const j = JSON.parse(body ?? '') as { message?: unknown };
+    if (typeof j?.message === 'string') msg = j.message;
+  } catch {
+    return '';
+  }
+  // eslint-disable-next-line no-control-regex
+  const clean = scrub(stripHiddenUnicode(msg)).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 240);
+  return clean ? ` GitHub said: "${clean.replace(/"/g, "'")}"` : '';
+}
+
 function failure(kind: GithubFailureKind, status: number, message: string, extra: Partial<GithubFailure> = {}): GithubFailure {
   return { ok: false, kind, status, message, ...extra };
 }
@@ -251,7 +271,7 @@ async function getUrl(host: GithubHost, token: string, url: string, what: string
     }
     return failure('redirect', res.status, same ? `GitHub answered ${res.status} (a redirect) for ${what}; a redirect is never followed. Check github.baseUrl.` : `GitHub answered ${res.status} for ${what} with a redirect to another host; refused. Check github.baseUrl.`);
   }
-  if (res.status !== 200) return failure('http', res.status, `GitHub answered ${res.status} for ${what}${githubStatusHint(res.status, res.headers)}.`);
+  if (res.status !== 200) return failure('http', res.status, `GitHub answered ${res.status} for ${what}${githubStatusHint(res.status, res.headers)}.${res.status === 403 && res.headers['x-ratelimit-remaining'] !== '0' ? githubSaid(res.body, scrub) : ''}`);
   try {
     return { ok: true, status: res.status, data: JSON.parse(res.body), headers: res.headers };
   } catch {

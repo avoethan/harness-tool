@@ -136,6 +136,17 @@ export interface ReviewFacts {
   draftHash?: string;
   /** Set by `harness github review send` when GitHub accepted the review. */
   sent?: { at: string; verdict: string; comments: number };
+  /**
+   * A review of a branch in the local repository that is not a pull request (`investigate start --branch`): nothing
+   * was read from GitHub and nothing can be posted. `host` is `local`, `owner` empty, `number` 0, `headRef` the
+   * branch, `baseRef` what it was compared with, `baseSha` the commit the two share.
+   */
+  local?: boolean;
+}
+
+/** What a review is of, in words: a pull request by its address parts, or a local branch. */
+export function reviewSubject(rv: ReviewFacts): string {
+  return rv.local ? `branch ${rv.headRef} of ${rv.repo} (local, compared with ${rv.baseRef})` : `pull request ${rv.owner}/${rv.repo}#${rv.number}`;
 }
 
 export interface Investigation {
@@ -145,7 +156,7 @@ export interface Investigation {
   /** The question, or the ticket text as Jira returned it (hidden Unicode removed, secrets redacted, capped). */
   question: string;
   questionHash: string;
-  source: 'jira' | 'question' | 'file' | 'pr';
+  source: 'jira' | 'question' | 'file' | 'pr' | 'branch';
   /** `review`: a peer review of a pull request (same record, same check, same second reading). Absent: an investigation. */
   kind?: 'review';
   review?: ReviewFacts;

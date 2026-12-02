@@ -60,7 +60,8 @@ test('localChangePaths: forward-slash paths with spaces and non-ASCII, untracked
 
 test('harness intake records the start snapshot of the mapped repo, does not overwrite it on a second intake, and intake show prints the count', async () => {
   const repo = gitRepo(path.join(h.workspace, 'orders-api'), { 'package.json': JSON.stringify({ name: 'orders-api', scripts: { test: 'vitest run' } }), 'docs/a.md': '# a\n' });
-  saveConfig(defaultConfig({ setting: 'team', workspaceRoot: h.workspace, repos: [{ id: 'orders-api', path: repo, name: 'orders-api', isGit: true }] }));
+  // worktrees.mode never: the task works in the folder that holds the user's notes (with the default, it would get its own working copy)
+  saveConfig(defaultConfig({ setting: 'team', workspaceRoot: h.workspace, repos: [{ id: 'orders-api', path: repo, name: 'orders-api', isGit: true }], worktrees: { mode: 'never' } }));
   writeOld(repo, 'notes/todo.md', 'remember\n');
   writeOld(repo, 'docs/a.md', '# a, my edit\n');
   const ticket = path.join(h.root, 'ticket.txt');

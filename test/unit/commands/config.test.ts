@@ -2,9 +2,10 @@ import { test, before, after } from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { main, parseValue, refusedKeyReason, setConfigValue } from '../../../src/commands/config';
+import { main, parseValue, refusedKeyReason, setConfigValue, unprotectedCopyNames } from '../../../src/commands/config';
 import { defaultConfig, installArgv, installCommandProblem, keepMachineInstall, loadConfig, repoConfigPath, resolveConfig, saveConfig } from '../../../src/lib/config';
 import { gitRepo } from '../lifecycle/helpers';
+import { userHome } from '../../../src/lib/paths';
 import { capture, withTty } from './capture';
 import { tempHome, type TempHome } from '../lifecycle/helpers';
 
@@ -221,4 +222,51 @@ test('verify.installCommand is the machine\'s alone: a repository\'s own config 
   saveConfig(defaultConfig());
   assert.equal(resolveConfig(repo).config.verify?.installCommand, undefined, 'no machine command: none at all');
   assert.equal(resolveConfig(repo).config.verify?.readyTimeoutMs, 5000);
+});
+
+test('config set worktrees.mode and worktrees.dir: settable, validated, and checked inside a whole object', () => {
+  const c = defaultConfig();
+  assert.equal(refusedKeyReason('worktrees.mode'), null);
+  for (const m of ['auto', 'always', 'never']) assert.equal(setConfigValue(c, 'worktrees.mode', m), null, m);
+  assert.equal(c.worktrees?.mode, 'never');
+  const mode = 'worktrees.mode must be auto (a separate working copy when the repository folder is busy; the default), always or never';
+  for (const v of ['sometimes', true, 1, null, '']) assert.equal(setConfigValue(c, 'worktrees.mode', v), mode, JSON.stringify(v));
+  // a folder with spaces is fine; it must be absolute and outside the harness home
+  const dir = path.join(path.parse(process.cwd()).root, 'work copies', 'tasks');
+  assert.equal(setConfigValue(c, 'worktrees.dir', dir), null);
+  assert.equal(c.worktrees?.dir, dir);
+  assert.match(setConfigValue(c, 'worktrees.dir', 'copies/here') ?? '', /^worktrees\.dir must be an absolute path/);
+  assert.match(setConfigValue(c, 'worktrees.dir', 7) ?? '', /^worktrees\.dir must be a folder path on one line/);
+  // never the home folder or above it, a configured repository or workspace or above one, or inside a repository
+  const os = { homedir: () => userHome() };
+  assert.match(setConfigValue(c, 'worktrees.dir', os.homedir()) ?? '', /^worktrees\.dir must not be your home folder or a folder above it/);
+  assert.match(setConfigValue(c, 'worktrees.dir', path.parse(os.homedir()).root) ?? '', /^worktrees\.dir must not be your home folder or a folder above it/);
+  const withRepo = { ...c, workspaceRoot: path.resolve('/work'), repos: [{ id: 'r', path: path.resolve('/work/shop-api'), name: 'shop-api', isGit: true }] };
+  assert.match(setConfigValue(withRepo, 'worktrees.dir', path.resolve('/work')) ?? '', /or a folder above it: every agent may write anywhere in that folder/);
+  assert.match(setConfigValue(withRepo, 'worktrees.dir', path.resolve('/work/shop-api/copies')) ?? '', /^worktrees\.dir must not be inside the repository/);
+  assert.match(setConfigValue(withRepo, 'worktrees', { dir: path.resolve('/work') }) ?? '', /or a folder above it/);
+  assert.match(setConfigValue(c, 'worktrees.dir', path.join(process.env.HARNESS_HOME ?? '', 'copies')) ?? '', /^worktrees\.dir must be outside the harness home/);
+  assert.equal(c.worktrees?.dir, dir);
+  assert.equal(setConfigValue(c, 'worktrees', { mode: 'always', dir }), null);
+  assert.equal(setConfigValue(c, 'worktrees', { mode: 'maybe' }), mode);
+  assert.equal(setConfigValue(c, 'worktrees', { where: dir }), 'unknown setting "worktrees.where"; the worktrees settings are worktrees.mode, worktrees.dir and worktrees.copyFiles');
+  assert.equal(setConfigValue(c, 'worktrees.where', dir), 'unknown setting "worktrees.where"; the worktrees settings are worktrees.mode, worktrees.dir and worktrees.copyFiles');
+});
+
+test('config set worktrees.copyFiles: a list of plain file-name patterns, never a path; [] turns the copying off', () => {
+  const c = defaultConfig();
+  assert.equal(setConfigValue(c, 'worktrees.copyFiles', parseValue('[".env", ".env.*", "local.settings.json"]')), null);
+  assert.deepEqual(c.worktrees?.copyFiles, ['.env', '.env.*', 'local.settings.json']);
+  assert.equal(setConfigValue(c, 'worktrees.copyFiles', []), null);
+  assert.deepEqual(c.worktrees?.copyFiles, []);
+  for (const bad of ['.env', ['config/.env'], ['..'], ['a\\b'], ['*'], ['*.*'], [7], ['../.env'], ['.env', ''], Array(21).fill('.env')]) {
+    assert.match(setConfigValue(c, 'worktrees.copyFiles', bad) ?? '', /^worktrees\.copyFiles must be a JSON list of file-name patterns without folders/, JSON.stringify(bad));
+  }
+  assert.match(setConfigValue(c, 'worktrees', { copyFiles: ['a/b'] }) ?? '', /^worktrees\.copyFiles must be/);
+  assert.deepEqual(c.worktrees?.copyFiles, []);
+});
+
+test('config set worktrees.copyFiles says which names the secrets rail does not cover', () => {
+  assert.deepEqual(unprotectedCopyNames(['.env', '.env.*']), []);
+  assert.deepEqual(unprotectedCopyNames(['.env', 'local.settings.json']), ['local.settings.json']);
 });

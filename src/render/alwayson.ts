@@ -230,7 +230,7 @@ export const PR_FEEDBACK_LINE = '- PR feedback: `harness github status <PR url>`
 export const INVESTIGATE_POINTER = '- Spike or investigation (no code change): run `harness investigate start` (read-only; it prints the steps).';
 
 /** The one always-on line of review mode (the investigation mode with a pull request as its subject; the command prints the steps). */
-export const REVIEW_POINTER = '- Peer review of a pull request: `harness investigate start --pr <url>` (it prints the steps; never approve or merge).';
+export const REVIEW_POINTER = '- Reviews: pull request `harness investigate start --pr <url>`; your own branch `--branch .` (never approve or merge).';
 
 /**
  * Render the block for the agents served by one file, within `budgetBytes`

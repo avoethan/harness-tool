@@ -13,7 +13,8 @@ import { ALWAYS_ON_MAX_BYTES, ALWAYS_ON_MAX_LINES, extractBlock, upsertBlock, re
 import { renderAlwaysOnBlock, renderAlwaysOnFile } from '../../../src/render/alwayson';
 import { renderHarness } from '../../../src/render/index';
 import { hookCommand, hookSpecs, hooksFragment } from '../../../src/render/hooks';
-import { codexConfigFile, codexSandboxEdit, portableClaudeRule, permissionOptions, renderPermissions } from '../../../src/render/permissions';
+import { codexConfigFile, codexSandboxEdit, portableClaudeRule, permissionOptions, renderPermissions, worktreesDirFor } from '../../../src/render/permissions';
+import { defaultConfig } from '../../../src/lib/config';
 import { buildPermissionsByRail } from '../../../src/guard/permissions';
 import { RAILS, type RailId } from '../../../src/guard/rails';
 import { allRepoFacts } from '../../../src/render/model';
@@ -365,7 +366,9 @@ test('Codex config.toml: the harness folder in [sandbox_workspace_write] writabl
     assert.ok(f.hunks.some((x) => x.checkId === 'render.codex-sandbox'));
     // the harness folder, then (F21/F25) the inbox where the agent writes pasted tickets and judgment answers
     const inbox = path.join(path.dirname(path.resolve(ctx.harnessHome)), path.basename(path.resolve(ctx.harnessHome)) + '-inbox');
-    assert.ok(f.content.includes(`[sandbox_workspace_write]\nwritable_roots = [${JSON.stringify(ctx.harnessHome)}, ${JSON.stringify(inbox)}]`), f.content);
+    // then the folder of the tasks' working copies, where the agent edits as in a repository
+    const copies = path.join(path.dirname(path.resolve(ctx.harnessHome)), path.basename(path.resolve(ctx.harnessHome)) + '-worktrees');
+    assert.ok(f.content.includes(`[sandbox_workspace_write]\nwritable_roots = [${JSON.stringify(ctx.harnessHome)}, ${JSON.stringify(inbox)}, ${JSON.stringify(copies)}]`), f.content);
     assert.equal(/\[projects\./.test(f.content), setting === 'personal', `${setting}: project trust only in the personal setting`);
     // applied (the block upserted), a second render changes nothing
     fs.mkdirSync(path.dirname(f.path), { recursive: true });
@@ -449,8 +452,37 @@ test('F21/F25: the judgment folder is pre-approved for reading (Claude, Devin) a
   const ctx = context('team', ['codex']);
   const inbox = path.join(path.dirname(path.resolve(ctx.harnessHome)), path.basename(path.resolve(ctx.harnessHome)) + '-inbox');
   const cfg = codexConfigFile(ctx, '0.0.0').file;
-  assert.ok(cfg && cfg.content.includes(`writable_roots = [${JSON.stringify(ctx.harnessHome)}, ${JSON.stringify(inbox)}]`), cfg?.content);
+  assert.ok(cfg && cfg.content.includes(`writable_roots = [${JSON.stringify(ctx.harnessHome)}, ${JSON.stringify(inbox)}, `), cfg?.content);
   const hh = '/home/u/.harness';
   assert.equal(codexSandboxEdit('[sandbox_workspace_write]\nwritable_roots = ["/home/u/.harness"]\n', [hh, '/home/u/.harness-inbox']).text, '[sandbox_workspace_write]\nwritable_roots = ["/home/u/.harness", "/home/u/.harness-inbox"]\n');
   assert.deepEqual(codexSandboxEdit('[sandbox_workspace_write]\nwritable_roots = ["/home/u/.harness", "/home/u/.harness-inbox/"]\n', [hh, '/home/u/.harness-inbox']), { text: null });
+});
+
+test("the folder of the tasks' working copies is pre-approved for the file tools, and worktrees.dir moves the rules with it", () => {
+  for (const setting of SETTINGS) {
+    const base = context(setting, ['devin', 'claude', 'codex']);
+    const hh = path.resolve(base.harnessHome);
+    const custom = path.join(path.dirname(hh), 'task copies');
+    for (const [ctx, dir] of [
+      [base, path.join(path.dirname(hh), path.basename(hh) + '-worktrees')],
+      [{ ...base, config: { ...(base.config ?? defaultConfig()), worktrees: { dir: custom } } }, custom],
+      // a folder inside the harness home is never used: the agents cannot write there
+      [{ ...base, config: { ...(base.config ?? defaultConfig()), worktrees: { dir: path.join(hh, 'copies') } } }, path.join(path.dirname(hh), path.basename(hh) + '-worktrees')],
+      // nor the home folder or a folder above it: every agent could then write anywhere in it
+      [{ ...base, config: { ...(base.config ?? defaultConfig()), worktrees: { dir: path.resolve(base.userHome) } } }, path.join(path.dirname(hh), path.basename(hh) + '-worktrees')],
+      [{ ...base, config: { ...(base.config ?? defaultConfig()), worktrees: { dir: path.parse(path.resolve(base.userHome)).root } } }, path.join(path.dirname(hh), path.basename(hh) + '-worktrees')],
+    ] as const) {
+      assert.equal(worktreesDirFor(ctx), dir);
+      const r = renderHarness(ctx);
+      const tail = `${path.basename(dir)}/**)`;
+      const claude = r.files.find((f) => f.agent === 'claude' && f.kind === 'json' && /settings\.json$/.test(f.path));
+      const allow: string[] = JSON.parse(claude!.content).permissions.allow;
+      for (const tool of ['Read', 'Edit', 'Write']) assert.ok(allow.some((x) => x.startsWith(`${tool}(`) && x.endsWith(tail)), `${setting}: Claude ${tool} rule for ${dir} in ${allow.join(', ')}`);
+      const devin = r.files.find((f) => f.agent === 'devin' && f.kind === 'json' && /config\.json$/.test(f.path));
+      const dallow: string[] = JSON.parse(devin!.content).permissions.allow;
+      for (const tool of ['Read', 'Write']) assert.ok(dallow.includes(`${tool}(${dir.split(path.sep).join('/')}/**)`), `${setting}: Devin ${tool} rule for ${dir}`);
+      const codex = r.files.find((f) => f.path === path.join(ctx.userHome, '.codex', 'config.toml'));
+      assert.ok(codex && codex.content.includes(JSON.stringify(dir)), `${setting}: Codex may write ${dir}`);
+    }
+  }
 });

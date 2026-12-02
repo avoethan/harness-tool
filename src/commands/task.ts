@@ -227,6 +227,8 @@ export async function main(argv: string[]): Promise<number> {
         }
         const t = doneTask(root, id, commit, flagStr(p, 'evidence'));
         log('task.done', { task: id });
+        // a finished task's working copies go when they are clean and nothing is unpushed (src/intake/workcopy.ts)
+        (require('../intake/workcopy') as typeof import('../intake/workcopy')).autoClean();
         out(json ? JSON.stringify(publicFields(t), null, 2) : `Done ${id} at ${t.commit}.`);
         return 0;
       }

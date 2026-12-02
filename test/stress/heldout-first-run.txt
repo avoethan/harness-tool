@@ -1,0 +1,77 @@
+DIFF H06  held-out: checkboxes: a column, a function, a response time, a non-change
+     ! wrong: AC3 status: expected 200, got undefined
+     AC1 [db/e2e-db] repo=parking-go(code) "The `tickets` table has a new column `paid_at`, null until the ticket is paid"
+         why: repository parking-go: it defines table tickets in migrations/001_tickets.sql | rules: table/column
+     AC2 [unit/unit] repo=parking-go(inherited) "`feeFor` returns 0 for a stay under 15 minutes"
+         why: repository parking-go: assumed: the repository of the ticket's other criteria | rules: outcome-verb
+     AC3 [nonfunctional/e2e-http] GET /api/bays -> undefined repo=parking-go(code) "GET /api/bays responds in under 200 ms at p95"
+         why: repository parking-go: it defines route /bays in main.go | rules: measure+metric, metric-words
+     AC4 [unit/unit] repo=parking-go(inherited) "No change to the barrier firmware"
+         why: repository parking-go: assumed: the repository of the ticket's other criteria | rules: default: behaviour sentence
+
+DIFF H07  held-out: endpoints in a table of the description; criteria in plain words
+     ! wrong: AC2 method: expected GET, got POST
+     ! wrong: AC2 path: expected /api/members/:id, got /api/members/:id/freeze
+     ! ask: 1 question(s) (route AC2), at most 0 expected
+     AC1 [api/e2e-http] POST /api/members/:id/freeze -> 400 repo=gym-api(code) "Freezing a membership that is already frozen is rejected"
+         why: method POST: from the ticket's title or description (picked by the wording); status 400: assumed from the wording (a refusal with no status named; 422 or 409 if the service answers so); route /api/members/:id/freeze: from the ticket's title or description (picked by the wording); repository gym-api: it defines route /members in src/app.js; test
+     AC2 [api/e2e-http] POST /api/members/:id/freeze -> 200 repo=gym-api(code) "The member has a `frozenUntil` field"
+         why: method POST: from the ticket's title or description (assumed: the ticket has several endpoints); status 200: assumed for POST; route /api/members/:id/freeze: from the ticket's title or description (assumed: the ticket has several endpoints); repository gym-api: it defines route /members in src/app.js | rules: method+route, endpoint POST /api/me
+     AC3 [unit/unit] repo=gym-api(inherited) "A frozen member cannot book a class"
+         why: repository gym-api: assumed: the repository of the ticket's other criteria; test runner mocha: the test script "mocha" | rules: default: behaviour sentence
+     Q1 [route AC2] AC2 ("The member has a `frozenUntil` field") names no endpoint, and the ticket has POST /api/members/:id/freeze, GET /api/members/:id. Which one does AC2 check?
+
+DIFF H09  held-out: Jira wiki; one Rails repository; columns of a file
+     ! wrong: AC2 kind: expected api|unit, got db
+     AC1 [api/e2e-http] GET /api/grades/export -> 200 repo=school-rails(code) "GET /api/grades/export returns a CSV with one row per pupil"
+         why: method GET: named in the criterion; status 200: assumed for GET; route /api/grades/export: named in the criterion; repository school-rails: it defines route /grades/export in config/routes.rb | rules: method+route
+     AC2 [db/e2e-db] repo=school-rails(only-repo) "The file has the columns `pupil`, `subject` and `grade`"
+         why: repository school-rails: the only repository configured | rules: table/column
+     AC3 [api/e2e-http] GET /api/grades/export -> 403 repo=school-rails(code) "A teacher of another class gets 403"
+         why: method GET: from another criterion of the ticket; status 403: named in the criterion; route /api/grades/export: from another criterion of the ticket; repository school-rails: it defines route /grades/export in config/routes.rb | rules: method+route, endpoint GET /api/grades/export from the ticket
+     obs AC2: AC2 names no table; find it in the schema or migrations $ git -C <ws>/school-rails grep -n -i -e "create table" -- "*.sql" "*migration*"
+
+DIFF H10  held-out: a vague criterion, a rule, a status with the route at the end of the sentence
+     ! ask: AC1 has no check (it waits for an answer); expected untestable
+     AC1 [untestable] repo=none(none) "The booking flow should be intuitive"
+         why:  | rules: vague: intuitive
+     AC2 [unit/unit] repo=gym-api(inherited) "A member can book at most 3 classes per day"
+         why: repository gym-api: assumed: the repository of the ticket's other criteria; test runner mocha: the test script "mocha" | rules: default: behaviour sentence
+     AC3 [api/e2e-http] POST /api/bookings -> 422 repo=gym-api(code) "Booking a fourth class on the same day answers 422 from POST /api/bookings"
+         why: method POST: named in the criterion; status 422: named in the criterion; route /api/bookings: named in the criterion; repository gym-api: it defines route /bookings in src/routes/bookings.js; test runner mocha: the test script "mocha" | rules: method+route
+     Q1 [meaning AC1 BLOCKING] AC1 ("The booking flow should be intuitive") is not testable as written. I would check: "The system shall ensure that the booking flow be intuitive [measurable: an observable UI fact, e.g. done in 3 clicks, or matching an existing screen].". What should replace the bracketed part?
+     obs AC1: AC1 names no repo; find the one that owns this behaviour $ git grep -n -i -E -e "intuitive|booking|flow" (in each repo: gym-app, gym-api)
+
+DIFF H11  held-out: client, server and a library; "Done when"
+     ! wrong: AC1 kind: expected unit, got api
+     ! wrong: AC1 repo: expected parking-rates, got parking-go (code)
+     ! wrong: AC2 kind: expected ui, got unit
+     AC1 [api/e2e-http] POST /api/tickets/:id/pay -> 200 repo=parking-go(code) "`dailyCap` in the rates library returns 18.00 for a weekday"
+         why: method POST: from another criterion of the ticket; status 200: assumed for POST; route /api/tickets/:id/pay: from another criterion of the ticket; repository parking-go: it defines route /tickets in main.go | rules: method+route, endpoint POST /api/tickets/:id/pay from the ticket
+     AC2 [unit/unit] repo=parking-kiosk(resource) "The kiosk shows the capped price with the note "Daily maximum reached""
+         why: repository parking-kiosk: its name matches the criterion's route, table or a word of it; test runner vitest: the test script "vitest run" | rules: default: behaviour sentence
+     AC3 [api/e2e-http] POST /api/tickets/:id/pay -> 200 repo=parking-go(code) "POST /api/tickets/:id/pay charges the capped amount"
+         why: method POST: named in the criterion; status 200: assumed for POST; route /api/tickets/:id/pay: named in the criterion; repository parking-go: it defines route /tickets in main.go | rules: method+route
+
+DIFF H15  held-out: a nightly job: no route, no screen, no table
+     ! unplaced: AC1 repo: expected hotel-svc, got none
+     ! unplaced: AC2 repo: expected hotel-svc, got none
+     ! unplaced: AC3 repo: expected hotel-svc, got none
+     AC1 [unit/unit] repo=none(none) "The nightly job sends one email per unpaid stay older than 7 days"
+         why:  | rules: outcome-verb
+     AC2 [unit/unit] repo=none(none) "A stay that was reminded in the last 3 days is skipped"
+         why:  | rules: outcome-verb
+     AC3 [unit/unit] repo=none(none) "The job writes the number of emails to the log"
+         why:  | rules: outcome-verb
+     obs AC1: AC1 names no repo; find the one that owns the nightly job $ git grep -n -i -E -e "NightlyJob|nightly-job|nightly_job|Nightly|nightly" (in each repo: hotel-desk, hotel-svc)
+     obs AC2: AC2 names no repo; find the one that owns this behaviour $ git grep -n -i -E -e "reminded|skipped|stay" (in each repo: hotel-desk, hotel-svc)
+     obs AC3: AC3 names no repo; find the one that owns this behaviour $ git grep -n -i -E -e "writes|number|emails" (in each repo: hotel-desk, hotel-svc)
+
+15 held-out tickets, 9 fully as expected, 6 differ
+  1 of them differ only by a repository or a path left open with an observation (no wrong answer, no question)
+  wrong     4 tickets: H06 H07 H09 H11
+  ask       2 tickets: H07 H10
+  count     0 tickets: 
+  unplaced  1 tickets: H15
+  noroute   0 tickets: 
+  blocking question 1 tickets: H10

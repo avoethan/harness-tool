@@ -47,6 +47,7 @@ export const COMMANDS: Array<[string, string, string]> = [
   ['brief', 'brief', 'Show a brief (alias of intake show)'],
   ['task', 'task', 'Personal task ledger: next, claim, done, fail, list'],
   ['writeup', 'writeup', 'Produce the PR write-up from the brief and evidence'],
+  ['worktree', 'worktree', "List or remove the tasks' separate working copies (git worktrees made by intake)"],
   ['land', 'land', 'Personal setting: merge to main after PASS, watch CI, fix or revert'],
   ['pr', 'pr', 'Personal setting: open the pull request for a pushed task branch (you run it)'],
   ['jira', 'jira', 'Jira: cache and understand a project read-only, draft tickets (agent); comment, create, update tickets (the agent runs them; the send asks you at its prompt); keep the token (yours)'],

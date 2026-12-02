@@ -223,14 +223,17 @@ exact syntax. The ones you will use:
 
 ```sh
 harness status                  # where things stand and the next thing to do
-harness correct AC3 --method GET --reason "the ticket says GET"   # set one criterion's check right (an agent asks you first)
+harness correct AC3 --method GET --reason "the ticket says GET"   # set one criterion's check right (an agent does this itself; see intake.agentCorrections)
 harness doctor                  # check the install
 harness db mark --server localhost,1433 --database shop_test --test   # mark a test database
 harness db list                 # what is marked
 harness learn review            # what waits for you in the learning loop: approve, reject, expire, renew or revert
 harness learn digest --mark-read # one page a week: what the loop landed, expired or holds for you
+harness learn show              # what intake learned from your answers and corrections, and how often each was used
+harness learn forget <id>       # take one of those back (`--all`: every one)
 harness changes                 # what the harness changed, and every agent-authored item in effect
 harness config set jira.agentWrites user   # (optional) only you send Jira writes; by default the agent sends after your approval prompt
+harness config set intake.agentCorrections prompt   # (optional) an agent asks you before each correction of a check; by default it corrects on its own, marked as its own
 harness config set github.baseUrl https://github.yourcompany.com   # (optional) GitHub on your company's server; unset means github.com
 harness github token set        # keep your GitHub token where only the harness reads it (asked for without showing it)
 harness github token status     # which host, where the token comes from, whose login it is (never the token)
@@ -271,6 +274,14 @@ the personal setting `harness land`. Around them:
   `harness jira comment --key <KEY> --body-file <file>` line, which asks you
   before anything is posted. There is no gate and no brief; `harness intake
   --jira` on a Spike points here by itself.
+- **A review of your own branch before you put it up**: ask the agent to
+  review your branch. It runs `harness investigate start --branch .` (the
+  branch checked out; or a name), which compares the branch's commits with
+  the default branch (`--base <branch>` names another), reads them in a
+  separate worktree and reviews them exactly as a pull request is reviewed.
+  It needs no GitHub token and reads nothing from GitHub. `finish` writes
+  `review.md` for you; nothing is posted and nothing can be. Uncommitted
+  changes are not part of it, and the start says so when there are any.
 - **Peer reviews**: ask the agent to review a pull request. It runs
   `harness investigate start --pr <PR url>`, which reads the pull request
   and its ticket, fetches the head commit into a separate worktree in the
@@ -293,6 +304,145 @@ the personal setting `harness land`. Around them:
   lands what was proven or reviewed, each as its own change, expires what is
   past its date and says what waits for you; `harness learn digest` is the
   page that sums it up for you once a week.
+
+### Intake stops asking the same thing twice
+
+Intake settles most things from the code and the ticket by itself. Where it
+cannot, it asks you (which of two repositories a criterion belongs to, which
+method a request uses) or assumes and says so, and when it assumed wrong you
+set it right with `harness correct`. What you yourself decided is remembered
+as a small lesson. Once you have given the same answer twice, intake uses it
+the next time instead of asking or assuming.
+
+Who teaches intake, exactly:
+
+- an answer (`harness intake answer`) or a correction (`harness correct`)
+  that **you type in your own terminal**;
+- a correction an agent proposed and **you approved at its prompt**.
+
+What does not teach:
+
+- `harness intake answer` run by an agent. In everyday use the agent passes
+  your answer on with that command, so that path settles the ticket and is
+  **not** remembered; the command says so and prints the `harness correct`
+  line you can run in your terminal if you want the answer remembered;
+- a correction an agent makes on its own, without your approval (the
+  default, `intake.agentCorrections allow`);
+- an answer taken for you in an unattended run.
+
+So with the default settings intake learns only from what you type yourself.
+Lessons are still used in every run, the agents' included.
+
+- **What is remembered**: the kind of decision (repository, kind of check,
+  method, route, status), a general signal and your answer. The signal is
+  something like "a criterion about a route under `/api/shop/*`" or "a
+  criterion the classifier read as a screen check that has a route". It is
+  never the ticket's title, a criterion's sentence or a ticket key. A kind
+  lesson is tied to the service's route prefix, so what you said about one
+  service's endpoints says nothing about another's. The file
+  is `~/.harness/learn/intake-lessons.json`, on your machine only.
+- **You always see it**: a check that used a lesson says so on its `why`
+  line, for example `repository shop-api: learned from 3 earlier answers
+  (harness learn show)`, and the brief lists it under Assumptions with the
+  `harness correct` command that changes it.
+- **A wrong lesson does not stick**: one `harness correct` sets the ticket
+  right and lowers the lesson. While two different answers stand for the
+  same signal, intake asks again. A lesson contradicted twice in a row is
+  removed.
+- **The code and the ticket win**: a lesson only takes the place of a
+  question or of something the brief marks `assumed` (a repository picked
+  because it is the only server or because of its name, a method or status
+  nobody named, the path of a route the ticket names in words and no file
+  registers). If a repository defines the route or table, if the code
+  registers the method, or if the ticket names it, that is used; for a
+  repository the brief then mentions that an earlier answer said otherwise.
+  A check the ticket writes out (a method with its route, a status code, a
+  table or column) is never changed by a lesson, its kind included: a
+  correction of such a check holds for its ticket and is not remembered.
+- **Per workspace**: a lesson belongs to the set of repositories that was
+  configured when you gave the answer and is not used with another set. It
+  names the repository itself: an answer given while a task worked in a
+  working copy holds for later tasks in the main folder, and the other way
+  round.
+- **Settings**: `harness config set intake.learnAfter 3` changes how many
+  times an answer is given before it is used (default 2);
+  `harness config set intake.learn off` turns the whole thing off. Both are
+  read from your machine's config only; a repository's own
+  `.harness/config.json` cannot change them.
+  `harness learn show` lists the lessons, `harness learn forget <id>` or
+  `harness learn forget --all` removes them (yours to run; agents may only
+  look).
+
+Not remembered: answers that are about one ticket only (what a vague word
+means, a missing number, which of the ticket's endpoints a criterion is
+about, whether a list of criteria is complete), and links to existing tests.
+
+### Several agents on the same repositories
+
+You can run several agents at once on the same repositories and never type
+a git command for it. When `harness intake` makes a task for a ticket, it
+looks at each repository folder the ticket touches. The folder is **busy**
+when another open task works there, when tracked files are modified or
+something is staged there (untracked files alone, such as a stray note or
+an editor folder, do not count), or
+when it is on another open task's branch. A busy folder is left exactly as
+it is, and the new task gets its own working copy (a git worktree) instead:
+
+- on a new branch `task/<id>`, started from the default branch as the
+  remote has it now;
+- in `~/.harness-worktrees/<repo>/<task>`, outside the repository folder
+  (short names, and paths with spaces are fine);
+- with the git-ignored local files the app needs copied in from the
+  repository folder by the harness itself (`worktrees.copyFiles`, default
+  `.env` and `.env.*`): files git ignores there whose name matches, anywhere
+  except dependency and build folders, regular files up to 1 MB, at most 50,
+  never over a file already there. The brief names them and never shows
+  their content; the agent can read them in the copy no more than in your
+  folder (the secrets rail applies there too);
+- with dependencies installed by `verify.installCommand` when you set one
+  (for example `npm ci --legacy-peer-deps`), else by the lockfile's tool
+  (`npm ci`, `yarn install --frozen-lockfile`, `pnpm install
+  --frozen-lockfile`). A failed install does not stop intake: the brief
+  names the exact command for the agent to run there.
+
+The brief says so in one line per repository, `shop-api: working in <path>
+(a separate working copy, because task t-1a2b3c4d5e is still open in
+shop-api)`, and from then on the task is that copy: the gate, `harness
+verify`, the write-up and `harness land` all run there.
+
+```sh
+harness worktree list            # task, repository, path, branch; clean or dirty, pushed, unpushed or no commits yet, task open or closed
+harness worktree clean           # remove the copies of closed tasks that are clean, pushed or merged, and hold no ignored file of their own; says why each other one stays
+harness worktree remove SHOP-102 # one task's copies (or a path); refused when dirty, unpushed or holding ignored files of its own, and there is no force; for an open task only you can run it, in a terminal
+harness config set worktrees.mode never   # auto (default), always (every task gets a copy), never (only a warning that the folder is busy)
+harness config set worktrees.copyFiles '[".env", ".env.*", "local.settings.json"]'   # which git-ignored local files a new copy gets; [] for none
+harness config set worktrees.dir "D:\task copies"   # (optional) another place for the copies; then `harness self-update --yes`
+```
+
+A task is closed when its branch is in the default branch (merged, squashed
+or landed). The cleanup also runs by itself at every intake, after `harness
+land` and after `harness task done`. It only ever runs `git worktree
+remove` without force and `git worktree prune`, and it never takes the copy
+of a task that is still open. A copy is kept, with the reason, when it has
+uncommitted changes, unpushed commits, or git-ignored files that exist
+nowhere else (your notes, a local file you edited there). What goes with a
+removed copy: its dependency and build folders (`node_modules`, `dist`, ...),
+tool caches, and local files that are byte for byte the ones in your
+repository folder. A task's branch is never deleted, and the task's brief is
+set back to the repository folder.
+
+`harness worktree remove` for a task that is still open works only for you
+in a terminal: an agent is refused, so one agent cannot take another task's
+folder away. The harness cannot stop an agent that deletes a copy's folder
+with a shell command it was allowed to run; when that happens the next
+`harness intake show` or answer says the copy is gone and places the task
+again. `worktrees.dir` must be a folder of its own: not your home folder,
+not a repository or a folder above one, not inside the harness home. The
+copied local files are added to the copy's git exclude list, so they cannot
+be committed from it. If you add a name to `worktrees.copyFiles` that the
+secrets rail does not treat as secret (anything other than `.env`, `.env.*`,
+key and credential files), `harness config set` says so: an agent can read
+such a file in the copy exactly as in your folder.
 
 **What it costs.** A task run with the harness costs about 2× the agent
 money of the same task run plainly, because of the extra turns for intake,

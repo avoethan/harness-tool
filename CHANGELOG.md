@@ -3,6 +3,125 @@
 All notable changes to the harness. Versions follow semantic versioning; the
 version is in `package.json` and `harness version` prints it.
 
+## 0.16.0 (2026-12-02)
+
+The no-stops release. Everything here is about a ticket running from intake
+to the write-up without you typing a command or answering a question that the
+code could have answered.
+
+### Intake reads more tickets right
+
+An adversarial corpus of 81 invented tickets (every shape of acceptance
+criteria, misleading verbs, routes named in words, several repositories and
+frameworks) was read fully as expected in 5 cases under 0.15.0 and in 74 now;
+tickets with a wrong confident answer went from 45 to 1, tickets with a
+blocking question from 18 to 1. Fifteen more tickets written afterwards came
+out 9 right on their first run and 13 after five more general rules. The
+corpus and its runner are in `test/stress/`.
+
+- **The method and the whole path come from the code that registers the
+  route**, also when the router holds only the end of the path (mounted
+  Express routers, Fastify prefixes, Nest and Spring controllers, Flask
+  `methods=[...]`). A search that POSTs and answers 200 is no longer read as
+  "POST, 201 assumed"; the words of a path (`/books/search`, `/cancel`) are
+  never read as a verb.
+- **A route named in a sentence** ("the existing order-history route
+  additionally returns these fields ...") is an API criterion with the
+  registered method and path, not a screenshot check. A name is never turned
+  into an invented path: when no file registers it, the brief gives the agent
+  the search to find it.
+- **A route matched only by its name in words is an assumption, and says
+  so** ("the orders endpoint": `route /api/orders: assumed: named in words`,
+  listed under Assumptions with the `harness correct --path` line). When the
+  criterion's verb describes a request that route is not registered for
+  ("Deleting through the order endpoint", only GET registered), the
+  registered method is not used and no path is filled in. No question is
+  asked for either.
+- **A plain word after "returns" is not asserted in the body** ("returns not
+  found" no longer adds `--expect-body not`).
+- **A criterion nothing places goes to the only server or the only client**
+  by what it is about, then to the ticket's own repository; a new route under
+  an existing mount goes to the server that owns the mount, not to a client
+  that calls it.
+- **Plain behaviour sentences are unit criteria**, not "not testable as
+  written"; that question is kept for wording that is vague on its face.
+- **More ticket shapes are read**: "Done when", "Checklist", "Requirements",
+  headings with decoration, Expected/Actual of a bug report, Jira `**`
+  bullets, semicolon lists; notes, placeholders and sign-offs after the list
+  are not criteria.
+- Pages, chat commands, screen tables and the columns of a file are no longer
+  read as requests or database facts.
+
+### Fewer stops
+
+- **An agent corrects a check on its own** (`intake.agentCorrections`,
+  default `allow`): the repository, kind, method, route and status, with the
+  evidence as its reason. The brief and the write-up mark each one "set by
+  the agent, not approved by a person", and the check is proven red again.
+  `--existing-test` and `--keeps-passing` (the criterion is already done)
+  still wait for you. `prompt` restores the 0.15.0 ask; `user` keeps the
+  command yours. Run `harness self-update --yes` after changing it.
+- **The approval check no longer fails on spelling.** Where approval is still
+  needed, the command's own check now matches what you were shown whatever
+  the shell did to it (`--flag=value`, quotes, slashes, letter case, a route
+  Git Bash rewrote as a path, the text of `--reason`). A refusal (exit 4)
+  says whether the hook saw the command at all, and which words differed.
+- **Intake remembers your answers.** An answer to "which repository" or
+  "which method" that you type in your own terminal, and a correction you
+  make there or approve at the agent's prompt, is kept as a general lesson (a
+  route prefix, a kind of criterion; never ticket text). An answer the agent
+  passes on with `harness intake answer`, a correction an agent makes on its
+  own and an unattended answer are not remembered; the command says so and
+  prints the line that teaches it. After the same answer twice
+  (`intake.learnAfter`), intake uses it instead of asking or assuming, says
+  so in the brief, and one `harness correct` overturns it. The code and the
+  ticket always win over a lesson: a check the ticket writes out (method and
+  route, status, table) is never changed by one. `harness learn show`,
+  `harness learn forget`, `intake.learn off` (machine config only).
+- **Several agents on the same repositories, with no git command from you.**
+  When a ticket's repository folder is busy (another open task works there,
+  tracked files are modified or staged), intake gives the task its own
+  working copy (a git worktree on `task/<id>` from the fresh default
+  branch), installs its dependencies (`verify.installCommand`, else the
+  lockfile's tool), copies the git-ignored local files the app needs
+  (`worktrees.copyFiles`, default `.env` and `.env.*`; the agent still
+  cannot read them) and points the task there. Copies of finished tasks that
+  are clean and pushed are removed by themselves. `harness worktree list |
+  clean | remove`, `worktrees.mode auto|always|never`, `worktrees.dir`.
+
+### Reviews
+
+- **A review of your own branch before you put it up**: `harness investigate
+  start --branch .` (or a name; `--base <branch>`). The same review as of a
+  pull request, with no GitHub token and nothing posted; uncommitted changes
+  are not part of it and the start says so.
+- A review no longer carries the line saying it was drafted with an AI
+  assistant.
+
+### Tests and checks
+
+- **Tests are linked to criteria instead of named after them**: `harness gate
+  link <AC> --file <test file> --name "<test name>"`. Test names in your
+  repository no longer need a criterion id.
+- A 403 from GitHub on a read prints GitHub's own message.
+- A very long ticket text (200 KB of anything) is read in about a second;
+  some patterns took minutes on it.
+- `harness investigate start --branch HEAD~1` (or `@{u}`) says that
+  `--branch` takes a branch name or `.`, not a commit expression.
+- On Windows a PowerShell variable in a command is read as one, so reading a
+  generated file through a variable is no longer blocked as unreadable.
+
+### Changed defaults to know about
+
+- `intake.agentCorrections` is `allow`: an agent can change what a check
+  asks for without a prompt, visibly (SAFETY.md, "Known limits").
+- A folder with modified tracked files now gets a working copy for a new
+  task; before, the task worked in that folder. `worktrees.mode never` keeps
+  the old behaviour with a warning.
+- After updating: `harness self-update --yes` (new allow rules for
+  `harness correct`, `harness worktree` and the copies folder; one changed
+  always-on line).
+
 ## 0.15.0 (2026-11-13)
 
 The checks release. Intake now picks each acceptance criterion's check from
@@ -178,8 +297,7 @@ rails, correctness) ran before it, and their findings are fixed in it.
     one, was already sent, or holds anything credential-shaped; and a pull request that is
     closed, merged or no longer at the reviewed commit ("the pull request changed since the
     review; review the new head").
-  - The body ends with a line that says the review was drafted with an AI assistant and checked
-    by the sender. Pre-existing findings go into the body under their own heading, since GitHub
+  - Pre-existing findings go into the body under their own heading, since GitHub
     takes a comment only on a changed line. A name written as `@name` in the report is put in
     backticks, so a drafted review notifies nobody.
   - The token needs write access to pull requests for this (classic scope `repo`, or

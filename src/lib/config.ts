@@ -82,6 +82,43 @@ export function keepMachineInstall(merged: HarnessConfig, machine: HarnessConfig
   return { ...merged, verify };
 }
 
+/**
+ * Why a value cannot be `worktrees.dir`, else null. The folder becomes one every agent may write in (an allow
+ * rule, a Codex writable root), so it is an absolute folder that is not inside the harness home, not the home
+ * folder or a folder above it, and not a configured repository or the workspace, nor a folder above or inside
+ * one. Checked when the setting is set and again every time it is read (a hand-edited config is not trusted).
+ */
+export function worktreesDirProblem(v: unknown, c?: Partial<Pick<HarnessConfig, 'repos' | 'workspaceRoot'>> | null): string | null {
+  const example = process.platform === 'win32' ? 'C:\\work\\copies' : '/home/you/copies';
+  if (typeof v !== 'string' || !v.trim() || /[\r\n\0]/.test(v) || v.length > 400) return `worktrees.dir must be a folder path on one line, for example ${example}`;
+  if (!path.isAbsolute(v)) return `worktrees.dir must be an absolute path, for example ${example}`;
+  const dir = path.resolve(v);
+  if (subPath(harnessHome(), dir)) return 'worktrees.dir must be outside the harness home: agents work in the copies made there, and they cannot write under the harness home';
+  if (subPath(dir, userHome())) return `worktrees.dir must not be your home folder or a folder above it: every agent may write anywhere in that folder; name a folder of its own, for example ${example}`;
+  const places = [...(c?.repos ?? []).map((r) => r?.path), c?.workspaceRoot].filter((p): p is string => typeof p === 'string' && path.isAbsolute(p));
+  for (const p of places) {
+    if (subPath(dir, p)) return `worktrees.dir must not be ${path.resolve(p)} or a folder above it: every agent may write anywhere in that folder; name a folder of its own, for example ${example}`;
+  }
+  for (const r of c?.repos ?? []) if (r && typeof r.path === 'string' && path.isAbsolute(r.path) && subPath(r.path, dir)) return `worktrees.dir must not be inside the repository ${path.resolve(r.path)}: the copies would be files of that repository`;
+  return null;
+}
+
+/** The local files a new working copy gets when `worktrees.copyFiles` is unset. */
+export const DEFAULT_COPY_FILES: readonly string[] = ['.env', '.env.*'];
+
+/**
+ * Why a value cannot be `worktrees.copyFiles`, else null: a list of at most 20 plain file-name patterns
+ * (letters, digits, `.`, `_`, `-`, `*`, `?`), never a path: no slash, no `..`.
+ */
+export function copyFilesProblem(v: unknown): string | null {
+  const how = 'worktrees.copyFiles must be a JSON list of file-name patterns without folders, for example [".env", ".env.*", "local.settings.json"] ([] copies nothing)';
+  if (!Array.isArray(v) || v.length > 20) return how;
+  for (const p of v) {
+    if (typeof p !== 'string' || !/^[A-Za-z0-9._*?-]{1,80}$/.test(p) || p.includes('..') || /^[*?.]*$/.test(p)) return `${how}; ${JSON.stringify(p)} is not one (no slashes, no "..", not a pattern that matches every file)`;
+  }
+  return null;
+}
+
 /** The hash the guard checks before trusting the DB allowlist. */
 export function allowlistHash(c: HarnessConfig): string {
   return hashJson(c.db.allowlist);
@@ -90,7 +127,7 @@ export function allowlistHash(c: HarnessConfig): string {
 import * as path from 'node:path';
 import { nearestRepoRoot } from './git';
 import { sha256 } from './hash';
-import { slug } from './paths';
+import { harnessHome, slug, subPath, userHome } from './paths';
 
 /** Personal-setting config file committed in a repo. */
 export function repoConfigPath(repoRoot: string): string {

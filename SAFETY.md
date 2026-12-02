@@ -164,6 +164,35 @@ node --test dist/test/safety/**/*.test.js
   Jira that the user can take back, never a credential. `harness config set
   jira.agentWrites user` restores the 0.13 deny.
 
+- **By default an agent corrects the reading of a criterion without asking**
+  (`intake.agentCorrections allow`, since 0.16.0): the repository, kind,
+  method, route and status of a check. It cannot say "already done" that way
+  (`--existing-test`, `--keeps-passing` still ask), the corrected check must
+  be proven red again and then pass, and the brief and the write-up mark each
+  such correction "set by the agent, not approved by a person" with its
+  reason, so the reviewer sees it. What it does allow: an agent can change
+  what a check asks for (a status, a route) to something easier, visibly.
+  `harness config set intake.agentCorrections prompt` restores the 0.15.0
+  ask; `user` keeps the command yours.
+  An agent cannot undo yours: a field you set or approved is not cleared or
+  set again by an agent, and `--clear` from an agent removes only an agent's
+  corrections.
+
+- **"A person at a terminal" is a reading, not a proof.** A correction, an
+  answer that teaches intake and the removal of an open task's working copy
+  count as yours when the command has a terminal on both ends and none of
+  the variables an agent's shell sets (Claude Code, Codex, Cursor, Gemini
+  CLI; `HARNESS_AGENT` for any other). Devin's shell sets none the harness
+  knows of, so a pseudo-terminal opened from Devin reads as a person; the
+  guard's rails on the command line are what stand in the way there.
+
+- **Working copies are kept from shell deletes, not from everything.** A
+  recursive delete or `git worktree remove --force` of a task's working
+  copy, of a repository's folder of copies or of the folder that holds them
+  is denied; a script file that does the same is not read by the hook (the
+  standing gap of script files). The harness then notices the missing copy
+  and places the task again, but uncommitted work in it is gone.
+
 - **The ask record is written when the question is asked, not when it is
   answered.** `harness correct` and `harness github review send` run outside
   a terminal only on a record the

@@ -138,6 +138,17 @@ Rules that hold across steps:
 
 ### Acceptance tests: the script, the runner, and linked tests
 
+- **Which test belongs to a criterion.** Tests keep descriptive names in the
+  repository's own style, with no ticket key or criterion id in them. The
+  agent links the test it wrote: `harness gate link AC2 --file <test file>
+  --name "<test name>"` (several links per criterion are fine; `--clear`
+  removes them). The link is kept in the brief, outside the repository, and
+  the gate runs the linked tests by their own names. A linked test must be
+  in a file the ticket changes (a test that was already there is linked with
+  `harness correct --existing-test`, which the user approves), must still hold
+  that name, and is proven red like any other. Without a link, a test named
+  `<AC>: ...` (the convention before 0.15.1) still counts.
+
 - **The script.** An acceptance test runs with the repository's own `test`
   script when that script's command line names a runner that can select a
   test by name. Otherwise (a monorepo whose root script only fans out, or

@@ -19,6 +19,8 @@ export interface AgentRules {
 }
 
 export interface PermissionOptions {
+  /** `intake.agentCorrections`: `allow` (default) pre-approves `harness correct`; `prompt` renders an ask rule; `user` denies it to agents. */
+  agentCorrections?: 'allow' | 'prompt' | 'user';
   /** `jira.agentWrites`: `prompt` (default) renders the Jira write verbs as ask rules; `user` denies them to agents as 0.13 did. */
   jiraAgentWrites?: 'prompt' | 'user';
   setting: Setting;
@@ -32,6 +34,8 @@ export interface PermissionOptions {
   judgmentDir?: string;
   /** Absolute path of the inbox folder the agent may read and write (pasted tickets for intake). */
   inboxDir?: string;
+  /** Absolute path of the folder the tasks' working copies (git worktrees) are made in: the agent works there as in a repository. */
+  worktreesDir?: string;
   /** Whether the test-phase rule should be rendered as a permission (default false: phases are dynamic, the hook handles them). */
   renderTestPhase?: boolean;
 }
@@ -78,6 +82,7 @@ const NON_GIT_PREFIXES: Partial<Record<RailId, string[][]>> = {
     ['harness', 'db', 'mark'],
     ['harness', 'db', 'unmark'],
     ['harness', 'learn', 'review'],
+    ['harness', 'learn', 'forget'],
     ['harness', 'selfcheck', 'probe-files'],
     ['harness', 'selfcheck', 'record'],
     ['harness', 'selfcheck', 'probe-mode'],
@@ -283,7 +288,19 @@ export function buildPermissions(opts: PermissionOptions): AgentRules {
     } else askFor(['jira', verb], 'writes to Jira; the user approves it at the prompt');
   }
   // Other commands that wait for the user's approval (rails.ts HARNESS_ASK): the same first layer.
-  for (const r of HARNESS_ASK) askFor([...r.words], r.why);
+  // `harness correct` follows intake.agentCorrections: with `allow` (the default) no ask rule is rendered (the hook
+  // still asks for the two forms that say "already done", and the command checks that it did); with `user` it is denied.
+  for (const r of HARNESS_ASK) {
+    if (r.words[0] === 'correct' && r.words.length === 1 && opts.agentCorrections !== 'prompt') {
+      if (opts.agentCorrections === 'user') {
+        for (const x of claudeBash(['harness', 'correct'])) claudeDeny.add(x);
+        devinDeny.add(devinExec(['harness', 'correct']));
+        codexRules.add(codexRule(['harness', 'correct'], 'changes what the gate accepts as done; the user runs it (intake.agentCorrections user)'));
+      }
+      continue;
+    }
+    askFor([...r.words], r.why);
+  }
   const claudeAllow: string[] = [];
   const devinAllow: string[] = [];
   for (const v of opts.verificationAllow ?? []) {
@@ -314,6 +331,13 @@ export function buildPermissions(opts: PermissionOptions): AgentRules {
   if (opts.inboxDir) {
     // the pasted-ticket inbox: the file tools may read and write there without a prompt
     const g = opts.inboxDir.replace(/[\\/]+$/, '') + '/**';
+    claudeAllow.push(`Read(${claudePath(g)})`, `Edit(${claudePath(g)})`, `Write(${claudePath(g)})`);
+    devinAllow.push(`Read(${devinPath(g)})`, `Write(${devinPath(g)})`);
+  }
+  if (opts.worktreesDir) {
+    // the tasks' own working copies (intake makes one when a repository folder is busy): the file tools work there as in the
+    // repository, without a "write outside the workspace" prompt; every deny rule and the guard apply there as anywhere
+    const g = opts.worktreesDir.replace(/[\\/]+$/, '') + '/**';
     claudeAllow.push(`Read(${claudePath(g)})`, `Edit(${claudePath(g)})`, `Write(${claudePath(g)})`);
     devinAllow.push(`Read(${devinPath(g)})`, `Write(${devinPath(g)})`);
   }

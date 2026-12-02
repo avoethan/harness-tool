@@ -14,8 +14,9 @@ const base = {
   agent: 'claude' as const,
   setting: 'team' as const,
   env: {},
-  config: { db: { allowlist: [] }, mcp: { allowedServers: {} } },
+  config: { db: { allowlist: [] }, mcp: { allowedServers: {} }, intake: { agentCorrections: 'prompt' as const } },
   protectedRoots: ['/tmp/hh'],
+  packageRoot: '/opt/tools/harness',
 };
 function run(command: string, setting: 'team' | 'personal' = 'team') {
   return evaluate({ ...base, setting, toolName: 'Bash', toolInput: { command } });
@@ -205,7 +206,7 @@ test('a deny in the same command wins over the review ask; the token stays the u
 
 test('the rendered rules of all three agents ask for the review send, and no allow rule covers it', () => {
   for (const setting of ['team', 'personal'] as const) {
-    const p = buildPermissions({ setting, protectedRoots: ['/home/u/.harness'], verificationAllow: TASK_TIME_HARNESS.map((v) => ['harness', ...v.split(' ')]), runsDir: '/home/u/.harness/runs' });
+    const p = buildPermissions({ setting, protectedRoots: ['/home/u/.harness'], verificationAllow: TASK_TIME_HARNESS.map((v) => ['harness', ...v.split(' ')]), runsDir: '/home/u/.harness/runs', agentCorrections: 'prompt' });
     assert.ok(p.claude.ask.includes('Bash(harness github review)') && p.claude.ask.includes('Bash(harness github review *)'), `claude ${setting}`);
     assert.ok(p.devin.ask.includes('Exec(harness github review)'), `devin ${setting}`);
     assert.ok(p.codex.rules.some((r) => r.includes('["harness", "github", "review"]') && r.includes('decision="prompt"') && r.includes('posts a review to GitHub; the user approves it at the prompt')), `codex ${setting}`);
@@ -220,7 +221,7 @@ test('the rendered rules of all three agents ask for the review send, and no all
 
 test('the rendered rules of all three agents ask for it, and no allow rule covers it', () => {
   for (const setting of ['team', 'personal'] as const) {
-    const p = buildPermissions({ setting, protectedRoots: ['/home/u/.harness'], verificationAllow: TASK_TIME_HARNESS.map((v) => ['harness', ...v.split(' ')]), runsDir: '/home/u/.harness/runs' });
+    const p = buildPermissions({ setting, protectedRoots: ['/home/u/.harness'], verificationAllow: TASK_TIME_HARNESS.map((v) => ['harness', ...v.split(' ')]), runsDir: '/home/u/.harness/runs', agentCorrections: 'prompt' });
     assert.ok(p.claude.ask.includes('Bash(harness correct)') && p.claude.ask.includes('Bash(harness correct *)'), `claude ${setting}`);
     assert.ok(p.devin.ask.includes('Exec(harness correct)'), `devin ${setting}`);
     assert.ok(p.codex.rules.some((r) => r.includes('["harness", "correct"]') && r.includes('decision="prompt"')), `codex ${setting}`);

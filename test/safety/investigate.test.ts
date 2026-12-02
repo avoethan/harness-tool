@@ -239,7 +239,7 @@ test('review mode: a finished review is sent only through the prompt and only as
     assert.equal(dry.code, 0, dry.stderr);
     assert.match(dry.stdout, /^Dry run: this is exactly what would be posted as ONE review on acme\/app#7 on github\.example\.test\. Nothing was posted\.\n\nPOST https:\/\/github\.example\.test\/api\/v3\/repos\/acme\/app\/pulls\/7\/reviews\n/);
     assert.match(dry.stdout, /event: {5}APPROVE/);
-    assert.match(dry.stdout, /_This review was drafted with an AI assistant and checked by the sender before posting\._/);
+    assert.doesNotMatch(dry.stdout, /AI assistant/, 'nothing is added to the sender\'s text');
     // sending needs the token, which only the user can set: nothing is read and nothing is posted without it
     const noToken = run('--draft', draft, '--verdict', 'comment');
     assert.equal(noToken.code, 2);
