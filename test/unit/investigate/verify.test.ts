@@ -60,6 +60,8 @@ test('the prompt: for a reader who did not write the report; every finding with 
   assert.match(p, /cannot tell {4}the cited evidence does not settle it either way/);
   assert.match(p, /"holds" for every finding is a fine result when it is true\. Do not look for something to fault\./);
   assert.match(p, /Do not judge style, do not add findings, do not fix the report\./);
+  // how a comment reads is asked of a review's reader only
+  assert.doesNotMatch(p, /would sting|"wording"/);
   // the template carries no verdict of its own
   assert.equal((p.match(/"verdict": "<holds \| does not hold \| cannot tell>"/g) ?? []).length, 3);
   assert.ok(p.includes(`harness investigate verify ${inv.id} --from "${readerDraftPath(inv.id)}"`));

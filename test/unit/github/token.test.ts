@@ -169,7 +169,7 @@ test('github token status: the host, where the token comes from and the login it
     assert.equal(r.code, 0, r.stderr);
     assert.deepEqual(seen, [{ url: 'https://github.example.test/api/v3/user', auth: `Bearer ${STORED}` }]);
     assert.match(r.stdout, /Kept token: yes, for github\.example\.test, saved 2026-11-12 \(/);
-    assert.match(r.stdout, /Token in use: the kept one\.\nLogin: alice\nScopes: repo, read:org \(the harness only reads/);
+    assert.match(r.stdout, /Token in use: the kept one\.\nLogin: alice\nEnds: no end date reported by GitHub\.\nScopes: repo, read:org \(the harness only reads/);
     assert.ok(!r.stdout.includes(STORED) && !r.stderr.includes(STORED), 'the token is never printed');
     // the environment wins and is named, with the note that agents inherit it
     process.env.GH_ENTERPRISE_TOKEN = ENVTOK;
@@ -178,6 +178,11 @@ test('github token status: the host, where the token comes from and the login it
     assert.equal(seen[1].auth, `Bearer ${ENVTOK}`);
     assert.ok(!r.stdout.includes(ENVTOK) && !r.stderr.includes(ENVTOK));
     delete process.env.GH_ENTERPRISE_TOKEN;
+    // a fine-grained token: no scopes, an end date
+    setHttpGet(async () => ({ status: 200, headers: { 'github-authentication-token-expiration': '2099-01-31 00:00:00 UTC' }, body: JSON.stringify({ login: 'alice' }) }));
+    r = await capture(() => github(['token', 'status']));
+    assert.match(r.stdout, /Ends: 2099-01-31 \(in \d+ days; then make a new one with the same settings/);
+    assert.match(r.stdout, /Scopes: none reported, so this is a fine-grained token\. It must be owned by the organisation that owns the repositories/);
   } finally {
     setHttpGet(restore);
   }

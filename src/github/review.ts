@@ -177,8 +177,6 @@ export function loadDraft(file: string, host: GithubHost): LoadedDraft | { ok: f
   return { ok: true, draft: d, file: real, investigation: id };
 }
 
-/** The line under a quick review: what it did not do (nothing else is added to the sender's text). */
-export const QUICK_LINE = '_Quick review: the diff and the acceptance criteria only; the tests were not run._';
 
 export interface ReviewPayload {
   commit_id: string;
@@ -187,11 +185,11 @@ export interface ReviewPayload {
   comments: Array<{ path: string; line: number; side: 'RIGHT'; body: string }>;
 }
 
-/** Exactly what is posted: the commit, the body (with the quick-review line when it was one), the event, and the comments on changed lines. */
+/** Exactly what is posted: the commit, the body, the event, and the comments on changed lines; nothing is added to the sender's text (review.md says what a quick review did not do). */
 export function reviewPayload(d: ReviewDraft, verdict: SendVerdict): ReviewPayload {
   return {
     commit_id: d.headSha,
-    body: d.quick ? `${d.body.trim()}\n\n${QUICK_LINE}` : d.body.trim(),
+    body: d.body.trim(),
     event: EVENT[verdict],
     comments: d.comments.filter((c) => !c.preExisting).map((c) => ({ path: c.path, line: c.line, side: 'RIGHT' as const, body: c.body })),
   };
@@ -226,7 +224,7 @@ export async function checkStillCurrent(host: GithubHost, token: string, d: Revi
 export function postReview(host: GithubHost, token: string, d: ReviewDraft, payload: ReviewPayload): Promise<{ ok: true; status: number } | GithubFailure> {
   return githubPost(host, token, `/repos/${encodeURIComponent(d.owner)}/${encodeURIComponent(d.repo)}/pulls/${d.number}/reviews`, payload, 'the review', { writeHint: WRITE_HINT }).then((r) => {
     if (r.ok) return { ok: true as const, status: r.status };
-    if (r.status === 422) return { ...r, message: `GitHub did not accept the review (422). The usual reasons: a comment on a line that is no longer in the diff, or a verdict GitHub does not allow here (nobody can approve or request changes on their own pull request). Nothing was posted. Review the new head, or send it as a comment.` };
+    if (r.status === 422) return { ...r, message: `GitHub did not accept the review (422). The usual reasons: a comment on a line that is no longer in the diff, a verdict GitHub does not allow here (nobody can approve or request changes on their own pull request), or a review of your own on this pull request that was started in the browser and not submitted (submit or discard it there first). Nothing was posted. Review the new head, or send it as a comment.${r.detail ?? ''}` };
     return r;
   });
 }

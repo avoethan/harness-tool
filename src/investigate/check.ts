@@ -36,7 +36,7 @@ import { FOLLOW_UP, LABELS, NEEDS_EYES, SECTION_NAMES, labelOf, parseReport, sec
 import { changesSince } from './scope';
 import { isReview, recordPath, reportPath, type Investigation, type ReaderLabel, type ScopeRepo } from './store';
 import { REVIEW_WHAT, reviewProblems, reviewWorktree, worktreeProblems, type ReviewCounts } from './reviewcheck';
-import { judgeFindings, loadVerdicts, readerLabel } from './verify';
+import { judgeFindings, loadVerdicts, placeText, readerLabel, shownLine } from './verify';
 
 export const MAX_REPORT_BYTES = 256 * 1024;
 const MAX_LINE_COUNT_BYTES = 16 * 1024 * 1024;
@@ -63,6 +63,8 @@ export interface CheckResult {
   held: number;
   downgraded: number;
   removed: number;
+  /** A review: comments moved to the line the second reader named (their verdict was kept). */
+  moved?: number;
   parsed: ParsedReport | null;
   /** A review only: what its findings come to (inline comments, by class, pre-existing) and the proposed verdict. */
   review?: ReviewCounts;
@@ -301,13 +303,13 @@ function findingProblems(r: ParsedReport, cc: CiteContext, counts: CheckResult['
     counts.citations += cited;
     counts.commands += f.commands.length;
     if (cc.review) {
-      // a review finding becomes a comment on one line: exactly one citation (reviewcheck.ts says where it must stand)
-      if (cc.repos.length && cited !== 1) {
+      // a review finding becomes a comment on one place: its last citation (reviewcheck.ts); it may name other places on the way
+      if (cc.repos.length && !cited) {
         out.push({
           code: 'review-citation',
           line: f.line,
-          message: cited ? `${where} carries ${cited} citations; a review finding is a comment on one place.` : `${where} carries no citation.`,
-          fix: `End the finding with one citation in backticks, a path in the pull request and a line: \`src/path/to/file.ext:line\`.${f.bareCitation ? ` "${f.bareCitation}" is not in backticks, so it does not count.` : ''}${cited > 1 ? ' Split it into one finding per place, or keep the place that matters most.' : ' If there is no line to point at, it is not a finding: say it under "## Summary" or "## Not checked".'}`,
+          message: `${where} carries no citation.`,
+          fix: `End the finding with a citation in backticks, a path in the pull request and a line: \`src/path/to/file.ext:line\`.${f.bareCitation ? ` "${f.bareCitation}" is not in backticks, so it does not count.` : ''} If there is no line to point at, it is not a finding: say it under "## Summary" or "## Not checked".`,
         });
       }
     } else if (!cited && !f.commands.length) {
@@ -323,11 +325,16 @@ function findingProblems(r: ParsedReport, cc: CiteContext, counts: CheckResult['
         code: 'command',
         line: f.line,
         message: `${where} is labelled ${labelOf(f.level)} but names no command.`,
-        fix: `Add the command you ran in backticks, starting with "$ " (for example \`$ npm test -- -t retry\`), and show what it printed under "## ${shown}". If you did not run it, lower the label to ${labelOf(3)} or below.`,
+        fix: `Add the command as you typed it in the shell, in backticks and starting with "$ " (for example \`$ npm test -- -t retry\`; a function call or a file name is not a command), and show what it printed ${cc.review ? 'under it in a fenced block of the finding, or under "## Checked"' : `under "## ${shown}"`}. If you did not run it, lower the label to ${labelOf(3)} or below.`,
       });
     }
     for (const cmd of f.commands) {
-      if (!r.evidenceCommands.includes(cmd)) {
+      if (r.evidenceCommands.includes(cmd)) continue;
+      // a review comment may show the command and what it printed itself: the author reads it there, and so does the second reader
+      if (cc.review && f.shownCommands.includes(cmd)) continue;
+      if (cc.review) {
+        out.push({ code: 'command-evidence', line: f.line, message: `${where} names the command \`$ ${cmd}\`, and neither the finding nor "## Checked" shows what it printed.`, fix: `Show what it printed (a few lines) right under the command in a fenced block of the finding, or under "## Checked" add the line \`$ ${cmd}\` and, below it, what it printed.` });
+      } else {
         out.push({ code: 'command-evidence', line: f.line, message: `${where} names the command \`$ ${cmd}\`, but "## ${shown}" does not show it.`, fix: `Under "## ${shown}" add the line \`$ ${cmd}\` and, below it, what it printed (a few lines).` });
       }
     }
@@ -482,11 +489,12 @@ export function checkInvestigation(inv: Investigation, opts: { verdicts?: boolea
 
   const verdicts = opts.verdicts === false ? null : loadVerdicts(inv.id);
   if (verdicts) {
-    const j = review ? judgeFindings(inv.id, r.findings, verdicts, '"## Not checked"') : judgeFindings(inv.id, r.findings, verdicts);
+    const j = review ? judgeFindings(inv.id, r.findings, verdicts, { elsewhere: '"## Not checked"', review: true }) : judgeFindings(inv.id, r.findings, verdicts);
     res.problems.push(...j.problems);
     res.held = j.held;
     res.downgraded = j.downgraded;
     res.removed = j.removed;
+    if (j.moved) res.moved = j.moved;
   }
   res.reader = readerLabel(inv.id, !!verdicts);
   res.ok = res.problems.length === 0;
@@ -501,8 +509,12 @@ export function renderCheck(inv: Investigation, res: CheckResult): string {
   if (res.ok) {
     L.push(`${what} ${inv.id}: report check PASSED`);
     const levels = Object.keys(res.counts.byLevel).sort().map((k) => `${k}: ${res.counts.byLevel[k]}`).join(', ');
-    L.push(`  ${res.inconclusive ? 'Short answer: inconclusive (a legal answer). ' : ''}${res.review && !res.counts.findings ? 'No findings (a legal result). ' : ''}${plural(res.counts.findings, 'finding')}${levels ? ` (${levels})` : ''}, ${plural(res.counts.citations, 'citation')}, ${plural(res.counts.commands, 'command')}.`);
+    L.push(`  ${res.inconclusive ? 'Short answer: inconclusive (a legal answer). ' : ''}${res.review && !res.counts.findings ? 'No findings (a legal result). ' : ''}${plural(res.counts.findings, 'finding')}${levels ? ` (${levels})` : ''}, ${plural(res.counts.citations, 'citation')}, ${res.review ? `${plural(res.parsed?.evidenceCommands.length ?? 0, 'command')} shown under "## Checked" (${res.counts.commands} named in a comment)` : plural(res.counts.commands, 'command')}.`);
     if (res.review) L.push(`  Proposed verdict: ${res.review.verdict ?? 'none'} (the user decides). ${plural(res.review.inline, 'comment')} on changed lines, ${res.review.preExisting} pre-existing (they go into the review body).${quick ? ' Quick review.' : ''}`);
+    if (res.review?.findings.length) {
+      L.push('  Where each comment is posted, and what stands on that line. If a line is not the one its comment is about, correct the citation:');
+      for (const p of res.review.findings) L.push(`    ${p.n}. ${placeText(p)}${p.inline ? '' : ' (review body)'}   ${shownLine(p.lineText)}`);
+    }
     L.push(`  ${inv.repos.length ? `No file changed in ${inv.repos.map((r) => r.name).join(', ')} since the start.` : 'No repository in scope.'}`);
     L.push(`  Second reading: ${quick && res.reader === 'not checked a second time' ? 'none (a quick review has none)' : readerSummary(res)}.`);
   } else {
@@ -526,10 +538,11 @@ export function renderCheck(inv: Investigation, res: CheckResult): string {
 }
 
 /** "a second reader with fresh context; 5 findings hold, 1 downgraded after the reading". */
-export function readerSummary(res: Pick<CheckResult, 'reader' | 'held' | 'downgraded' | 'removed'>): string {
+export function readerSummary(res: Pick<CheckResult, 'reader' | 'held' | 'downgraded' | 'removed' | 'moved'>): string {
   if (res.reader === 'not checked a second time') return res.reader;
   const parts = [`${plural(res.held, 'finding')} ${res.held === 1 ? 'holds' : 'hold'}`];
   if (res.downgraded) parts.push(`${res.downgraded} downgraded after the reading`);
   if (res.removed) parts.push(`${res.removed} removed after the reading`);
+  if (res.moved) parts.push(`${res.moved} moved to the line the reader named`);
   return `${res.reader}; ${parts.join(', ')}`;
 }

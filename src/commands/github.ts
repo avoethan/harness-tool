@@ -34,7 +34,7 @@ import { runsDir } from '../lib/paths';
 import { askHidden, isInteractive } from '../lib/prompt';
 import { getCurrentTask, validId } from '../intake/brief';
 import { mainWorktreeRoot } from '../land/gitops';
-import { configuredGithubHost, githubGet, headerSafeToken, parseGithubPrUrl, type GithubHost } from '../github/api';
+import { configuredGithubHost, daysUntil, githubGet, headerSafeToken, tokenExpiry, parseGithubPrUrl, type GithubHost } from '../github/api';
 import { cleanLine, prStatusJson, readPrStatus, renderPrStatus } from '../github/status';
 import { clearGithubCredentials, githubCredentialsPath, githubTokenEnvNames, loadGithubCredentials, resolveGithubToken, saveGithubCredentials } from '../github/token';
 
@@ -271,6 +271,9 @@ async function tokenMain(action: string | undefined, fromEnv: string | boolean |
     }
     const login = cleanLine((who.data as { login?: unknown } | null)?.login, 60);
     process.stdout.write(`Login: ${login || '(GitHub sent no login)'}\n`);
+    const ends = tokenExpiry(who.headers);
+    process.stdout.write(ends ? `Ends: ${ends.toISOString().slice(0, 10)} (in ${Math.max(0, daysUntil(ends))} days; then make a new one with the same settings and keep it with \`harness github token set\`)\n` : 'Ends: no end date reported by GitHub.\n');
+    if (typeof who.headers['x-oauth-scopes'] !== 'string') process.stdout.write('Scopes: none reported, so this is a fine-grained token. It must be owned by the organisation that owns the repositories (one owned by your own account can read what everyone in the company sees, and write nothing), with Pull requests: Read and write to send reviews.\n');
     if (typeof who.headers['x-oauth-scopes'] === 'string') process.stdout.write(`Scopes: ${cleanLine(who.headers['x-oauth-scopes'], 300) || 'none'} (the harness only reads pull requests, checks, reviews and comments; the one write is \`harness github review send\`, which needs write access to pull requests).\n`);
     return 0;
   }

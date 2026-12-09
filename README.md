@@ -289,7 +289,19 @@ the personal setting `harness land`. Around them:
   agent reads the whole diff and the code around it, runs the tests there,
   and writes findings on correctness, the acceptance criteria and the
   team's standards only, each with how it is known and the line it is
-  about; files that touch security, privacy, authentication, billing, data
+  about. Each finding is written as a comment a teammate can take: what
+  was seen with one real case, why it matters, how it was checked (a
+  command the author can run too, or that it was only read), and an idea
+  offered as an idea; a small point is short and says it can be left.
+  What holds for the whole review (which points need a change before it
+  merges, what was run) is said once, in the summary. The check sends
+  back a comment that gives orders, talks down, says more about testing
+  than was done, or repeats one sentence on every comment. A second
+  reader with fresh context then checks each comment against the code,
+  reads it as its author would, looks at the line it will be posted on,
+  and may doubt a single detail; whatever it names is settled before the
+  review is written. When the pull request names no ticket, `--jira <KEY>`
+  on the start names it. Files that touch security, privacy, authentication, billing, data
   or concurrency are listed for your own eyes; "no findings" is a legal
   result. `harness investigate finish` writes `review.md` for you to read
   and a draft, and posts nothing. The agent may then send it as comments

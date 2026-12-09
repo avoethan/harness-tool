@@ -3,6 +3,39 @@
 All notable changes to the harness. Versions follow semantic versioning; the
 version is in `package.json` and `harness version` prints it.
 
+## 0.16.1 (2026-12-09)
+
+The review release. Review comments are written for the person who reads
+them, and review mode was tested on 14 full reviews by fresh agents of three
+model sizes before it went out.
+
+- When GitHub refuses a review (403, 404 or 422), the error now quotes GitHub's own reason after the harness's hint, cleaned and with the token cut out: for example a token policy of the organisation, or "Can not request changes on your own pull request". Before, only the status and a general hint were shown.
+- When GitHub refuses a call for lack of a permission, the error names the permission GitHub asked for (from its `X-Accepted-GitHub-Permissions` header), for example "pull requests=write". The GitHub notes list what a fine-grained token needs, and that its resource owner must be the organisation.
+- `harness github token status` says when the token ends (GitHub's `GitHub-Authentication-Token-Expiration`) and, for a fine-grained token, that it must be owned by the organisation with Pull requests: Read and write. Any GitHub call notes a token that ends within 14 days, once per run.
+- A posted review comment is the finding's own words, as a person writes one: the label in front ("Correctness (traced through the code):") is gone from GitHub. `review.md` keeps it for you.
+- Nothing else is added to a posted review either: the report's markers (`[C3 traced]`, `[correctness]`) are taken out of the summary as well, a quick review no longer ends with a line saying the tests were not run, and findings outside the pull request's changes come under "Also noticed, in code this pull request does not change:".
+- A review GitHub refuses with 422 also names a review of your own started in the browser and not submitted.
+- Review comments are worded for the person who reads them. The start now tells the agent to write each finding as a comment to a teammate: what it saw with one case in real values, why it matters, how it knows (a command the author can run too, or that it was read and not run), and an idea offered as an idea. A long command sits in a block of its own with what it printed under it, and the sentence before it says in plain words what was tried. A point the author can leave is tagged `[small]`: two or three sentences that say it is fine to leave. Hard-to-follow code gets one worked example in a fenced block.
+- What holds for the whole review is said once, in the summary: which points need a change before it merges and which can wait, and what was run or only read. No comment has to repeat it, and a comment asks a question only where there is something to ask. A finding about what the code will do, with no command behind it, leaves the author room in its own words (that it was not run, what could not be checked, or a real question).
+- `harness investigate check` reads the words of a review and sends a comment back, with a way to say it instead, when it talks about the author ("You forgot"), gives an order ("Fix this"), talks down ("obviously", "just use"), asks a question that holds its answer ("Why didn't you"), uses shorthand ("nit", "LGTM"), or says something was run without a command behind it. The summary is held to the same tone. Text in backticks, quotes and fenced blocks is not read.
+- The check also sends back a review that reads as a form: the same question on two comments, the same opening words on three, a comment over 160 words, a sentence over 40, or a comment that points at "the comment above" (GitHub orders comments by file and line).
+- A suggested change must start as the line it replaces starts (its indentation) and must change it: GitHub puts the block in place of the line exactly as written.
+- The second reader of a review also reads each comment as its author would and names a sentence that would sting. That finding is reworded and read again. Word rules catch the stock phrase only; this catches the rest.
+- A finding keeps its paragraphs when it is posted, and may hold a fenced block. A one-line fix can go out as a GitHub suggested change (a fenced `suggestion` block) on a finding that cites one changed line; the comment says whether the line was tried.
+- A finding may name other places on the way; its last citation is where the comment is put. Before, a finding with two citations was refused.
+- A review can try a case no test covers: the start names the scratch folder for a small script or a plain copy of a file (never the PR worktree), and only a command shown under "## Checked" lets a comment say "I ran".
+- A command in a posted comment is shown without the "$ " the report marks it with.
+- Tested on 14 full reviews of realistic branches by three agent models (planted bugs, clean branches, branches built to look wrong, real changes from open-source projects), and tightened where they showed a gap:
+  - **The right line.** The check prints, for each comment, the line it will be posted on and what stands there. The second reader sees the same and can name another line; the comment is moved, and when nothing else changed it needs no new reading.
+  - **One doubtful detail.** The second reader can say a comment holds and still doubt one detail in it (a number, a consequence). That detail is checked and corrected or taken out before the review is written.
+  - **A finding the second reader did not confirm cannot stay by lowering its label.** The label is not posted, the comment is: the finding goes, or its comment is changed and read again.
+  - **A review can be told its ticket**: `--jira <KEY>` on `start --pr` and `start --branch`. A key the branch name spells in small letters (`feature/shop-101-...`) is read as a guess and said so. The steps say what to do when you give the criteria yourself and when the machine holds no team standards.
+  - A command shown with what it printed inside the comment needs no repeat under "## Checked". A fenced block in a comment has at most 25 lines; a longer script stays in the scratch folder and the comment says what it does.
+  - A small point may run to 85 words in as many short sentences as it needs, and may say it can wait in its own words. A finding has one class tag; a second one is named plainly.
+  - Rules that fired wrongly are fixed: the name of a thing ("lazy loading", "non-trivial") is not talking down, "see below" is not a pointer to another comment, and one cause gets one message.
+  - The steps say more where agents stumbled: installing and building in the review's checkout is expected, how to read and run the base, where a remark that is not a finding goes, which label fits a stand-in for the database, and how to show a script of your own.
+  - After a finished review of a local branch, the check names the `--branch` command that starts it again.
+
 ## 0.16.0 (2026-12-02)
 
 The no-stops release. Everything here is about a ticket running from intake

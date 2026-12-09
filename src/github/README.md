@@ -178,8 +178,10 @@ POST /repos/{owner}/{repo}/pulls/{n}/reviews
   "comments": [ { "path": "...", "line": 42, "side": "RIGHT", "body": "..." } ] }
 ```
 
-The body is the review's summary as written, with nothing added (a quick
-review ends with one line saying the tests were not run). Only findings on lines the pull request changes are comments;
+The body is the review's summary as written, with nothing added, not even for
+a quick review (`review.md` says what a quick review did not do). The report's
+markers (`[C3 traced]`, `[correctness]`, `[pre-existing]`) are taken out of
+everything posted: on GitHub the review reads as a person wrote it. Only findings on lines the pull request changes are comments;
 pre-existing findings are in the body, since GitHub takes a comment only on
 a changed line.
 
@@ -209,8 +211,9 @@ request changed since the review; review the new head". Then the `POST`,
 never retried. A 403 or 404 on it says in plain words that the token may
 read but not write (a classic token needs `repo`; a fine-grained one "Pull
 requests: read and write"); a 422 names the usual reasons (a line no longer
-in the diff; nobody can approve their own pull request). No address or text
-from GitHub's answer is printed.
+in the diff; nobody can approve their own pull request). Of GitHub's answer
+only its own reason is printed (its `message` and `errors`, one line, cleaned,
+the token cut out, quoted); never an address or anything else of it.
 
 To change a finished review, change the report and finish again (see
 `src/investigate/README.md`); a draft is never edited by hand.
@@ -262,6 +265,15 @@ gave and the commit id.
 - What it needs: read access to the repositories, their pull requests and
   checks; and, only if you want reviews sent, write access to pull requests
   (classic scope `repo`; fine-grained "Pull requests: read and write").
+  A fine-grained token's resource owner must be the organisation that owns
+  the repositories: one owned by your own account has access to none of
+  them, may still read what everyone in the company can see, and cannot
+  write. Fine-grained: Pull requests read and write; Issues (the
+  conversation of a pull request) and Commit statuses read-only; Checks
+  read-only where the list offers it. The code itself comes with `git
+  fetch`, under your own git login, not the token. When GitHub refuses a
+  call it names the permission it wanted (`X-Accepted-GitHub-Permissions`),
+  and the harness prints that line.
   `harness github token status` shows the scopes a classic token has. The
   harness sends GETs from this folder and one POST, the review send.
 

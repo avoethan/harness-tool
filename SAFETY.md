@@ -232,8 +232,8 @@ node --test dist/test/safety/**/*.test.js
   approval. What it can post is bounded: comments without a verdict (every
   other verdict is denied by the hook, not asked), on one pull request, and
   only the text of a report that passed the review check and was not changed
-  since (the hash binding), ending with the line that says an AI assistant
-  drafted it; never a merge, an approval, a reply or a resolved thread. The
+  since (the hash binding); never a merge, an approval, a reply or a resolved
+  thread. The
   user can delete a review comment on GitHub. The prompt shows the command,
   not the text: the text is in `review.md` and in the `--dry-run` output,
   and the steps tell the agent to show it. The rendered permission rules are

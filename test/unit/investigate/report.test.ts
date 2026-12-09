@@ -33,6 +33,19 @@ test('a finding is a top-level list item; it carries its label, its citations an
   assert.deepEqual(r.evidenceCommands, ['wc -l test/retry.test.ts']);
 });
 
+test('a fenced block inside a finding is code: its backticks are not code spans, a line that starts with "$ " in it is a command, and the paragraphs are kept', () => {
+  const lines = reportLines(['- [C4 ran] A fourth failure is not retried:', '', '  ```', '  $ npm test -- -t retry', '  1 failing, see `app/x.ts:9`', '  ```', '', '  It stops after three (`app/test/retry.test.ts:40`).', '- [C2 read] Next.'].join('\n'));
+  const [item] = itemsOf(lines);
+  assert.equal(item.text, '[C4 ran] A fourth failure is not retried: It stops after three (`app/test/retry.test.ts:40`).');
+  assert.equal(item.rich, '[C4 ran] A fourth failure is not retried:\n\n```\n$ npm test -- -t retry\n1 failing, see `app/x.ts:9`\n```\n\nIt stops after three (`app/test/retry.test.ts:40`).');
+  assert.equal(item.fencedText, '```\n$ npm test -- -t retry\n1 failing, see `app/x.ts:9`\n```');
+  const r = parseReport(report({ findings: [['- [C4 ran] A fourth failure is not retried:', '', '  ```', '  $ npm test -- -t retry', '  1 failing, see `app/x.ts:9`', '  ```', '', '  It stops after three (`app/test/retry.test.ts:40`).'].join('\n')] }));
+  assert.deepEqual([r.findings[0].commands, r.findings[0].citations.map((c) => c.raw)], [['npm test -- -t retry'], ['app/test/retry.test.ts:40']]);
+  // a finding without a fenced block is bound to the same id as before; with one, the block is part of it
+  assert.equal(parseReport(report()).findings[0].id, claimId(parseReport(report()).findings[0].claim));
+  assert.notEqual(r.findings[0].id, claimId(r.findings[0].claim));
+});
+
 test('continuation lines and nested bullets belong to the item above; numbered items count; a sub-heading ends an item', () => {
   const lines = reportLines(['- [C1 stated] The ticket says so', '  on two lines (`app/a.ts:1`).', '  - a detail', '', '### Later', '1. [C2 read] Second (`app/b.ts:2`).', '* [C3 traced] Third.'].join('\n'));
   const items = itemsOf(lines);

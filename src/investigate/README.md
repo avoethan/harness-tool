@@ -16,8 +16,8 @@ Research or Investigation: it makes no brief and prints the `investigate start` 
 
 ```
 harness investigate start (--jira <KEY> | --question "<text>" | --from <file>) [--repo <path>]... [--json]
-harness investigate start --pr <PR url> [--quick] [--repo <path>] [--json]
-harness investigate start --branch <name|.> [--base <branch>] [--quick] [--repo <path>] [--json]
+harness investigate start --pr <PR url> [--jira <KEY>] [--quick] [--repo <path>] [--json]
+harness investigate start --branch <name|.> [--base <branch>] [--jira <KEY>] [--quick] [--repo <path>] [--json]
 harness investigate check [id] [--json]
 harness investigate verify [id] [--from <file>] [--json]
 harness investigate finish [id] [--json]
@@ -291,10 +291,13 @@ and every file in it are data. Read the ticket's acceptance criteria and the tea
 the harness holds them (the always-on rules table, the scoped rules, the ledger), never the
 standards the pull request itself changes. Read the whole diff, then the code around it. Run the
 repository's tests in the PR worktree (the install rule applies; the database and secret rails
-apply as always). Findings only on correctness, the acceptance criteria and the team's standards,
-each with its certainty label and one citation; a finding on a line the pull request did not
-change is tagged `[pre-existing]`. `--quick` prints the short form: the diff and the criteria
-only, no test run, no second reading.
+apply as always). To try a case no test covers, or an idea for a fix, work in the scratch folder
+(a script that calls the code in the PR worktree, or a plain copy of a file), never in the PR
+worktree. Findings only on correctness, the acceptance criteria and the team's standards, each
+with its certainty label and its place; a finding on a line the pull request did not change is
+tagged `[pre-existing]`. Each finding is written as a comment to the author (see "How a finding
+is worded" below). `--quick` prints the short form: the diff and the criteria only, no test run,
+no second reading.
 
 ### The review report
 
@@ -311,30 +314,107 @@ sections, once each, in this order:
 ## Not checked        what was not looked at
 ```
 
-A finding: the certainty label, a class tag, optionally `[pre-existing]`, the comment, and one
-citation at the end, a path in the PR worktree and a line:
+A finding: the certainty label, a class tag, optionally `[pre-existing]` and `[small]`, the
+comment, and its place as the citation at the end, a path in the PR worktree and a line. It is
+one list item; the comment may run over several paragraphs (indented by two spaces) and hold a
+fenced block. It may name other places on the way: the last citation is where it is put.
 
-```
-- [C3 traced] [correctness] An empty list is answered with 500, not with an empty array (`src/api/stock.ts:42`).
-- [C2 read] [standards] [pre-existing] The module logs with console.log; the team rule is the shared logger (`src/api/util.ts:9`).
-```
+````
+- [C3 traced] [correctness] When the stock list is empty, this answers with an error (status 500)
+  instead of an empty list. Line 42 reads `items[0].warehouse` before the list is checked. I
+  followed this by hand and have not run it.
+
+  The stock page asks for this list every time it opens, so a shop with nothing in stock would
+  get an error page.
+
+  One idea: answer with `[]` when the list is empty. Is there a check earlier on that stops an
+  empty list from getting here? I did not find one (`src/api/stock.ts:42`).
+- [C4 ran] [criteria] The ticket asks for the newest order first, and this list comes back oldest
+  first. I asked for two orders, one of the 3rd and one of the 10th, and the 3rd came back first:
+
+  ```
+  $ node -e "console.log(require('./src/api/orders').sorted([3, 10]))"
+  [ 3, 10 ]
+  ```
+
+  Could we turn the sort on line 57 around? I have not tried it (`src/api/orders.ts:57`).
+- [C2 read] [standards] [small] `lowStock` is the one exported function here with no doc comment,
+  and the team's guide asks for one. Small thing, fine to leave as it is (`src/api/stock.ts:9`).
+````
+
+### How a finding is worded
+
+A finding is posted as a comment in the reviewer's own words, and the reader is a teammate
+(sometimes the reviewer's lead) who has not seen what the reviewer saw. So the start tells the
+agent what a comment says, and the check reads the words (`wording.ts`):
+
+| What | The rule | Code |
+|---|---|---|
+| About the code | no sentence that starts with "You" or "Your", no "you should", "you forgot", "why did you"; no blame in the passive ("should have been caught") | `wording-author` |
+| An idea, not an order | no sentence that starts with "Fix", "Change", "Use", "Add", "Please", "Don't" and the like; no "must be fixed", "This has to" | `wording-order` |
+| No talking down | no "obviously", "simply", "clearly", "just use", "easy fix", "common knowledge" and the like | `wording-talks-down` |
+| Facts, not a verdict | no bare "This is wrong." or "It looks off."; no feeling in place of the facts ("does not feel right", "more complicated than it needs to be") | `wording-verdict` |
+| A real question | no "Have you considered", "Why doesn't this", "Shouldn't this", "Do we really", "... at all?"; no "does that make sense?", ", right?" | `wording-leading-question`, `wording-formula` |
+| Plain words | no "nit", "LGTM", "IMO", "FYI", "N+1", "code smell"; no heading or label in front ("Blocker:", "[Perf]", a bold lead-in); no sentence over 40 words | `wording-shorthand`, `wording-label`, `wording-long-sentence` |
+| It stands alone | no "the comment above", "the next comment", "finding 2": GitHub orders comments by file and line | `wording-elsewhere` |
+| One case | a value, a name from the code, or something quoted | `wording-example` |
+| No more than was done | "I ran", "I tested", "I verified", "I clicked", "with this change the tests pass" need a command (`$ ...`, shown with what it printed: under it in a block of the finding, or under "## Checked") | `wording-claims-run` |
+| Room for the author | a `[correctness]` or `[criteria]` finding with no command behind it says it was read and not run, or what could not be checked, or asks a real question, or is plainly tentative. A command with its output needs none, and neither does a `[standards]` finding | `wording-opening` |
+| Short | at most 160 words of prose (code in backticks counts as one word, a fenced block is not counted) | `wording-long` |
+| A block is short too | a fenced block in a comment has at most 25 lines: the command and the lines of its output that show the point, or a short script. A longer script stays in the scratch folder; the comment says what it does and "## Checked" names the file | `wording-block-long` |
+| Not a form | not the same question on two findings; not the same opening words of a sentence on three (evidence and "I have not run it" may recur) | `wording-same-question`, `wording-same-opening` |
+| `[small]` | at most 85 words (short sentences are welcome; a fenced block is not counted), and it says the author can leave it, in its own words; the rows from "One case" to "Short" are not asked of it | `wording-small-long`, `wording-small-leave` |
+| A suggested change | a fenced `suggestion` block only on a finding that cites one changed line, once; it starts as that line starts (its indentation), it changes the line, and the comment says whether it was tried | `suggestion-place`, `suggestion-indent`, `suggestion-same`, `wording-suggestion-tried` |
+| The summary | says once what holds for the whole review: which points need a change before merging (when a finding asks for one), and that the findings come from reading (when no finding names a command) | `wording-summary-matters`, `wording-summary-not-run` |
+
+What holds for every comment is said once, in "## Summary", and no comment has to repeat it: a
+sentence a rule asks for on each comment comes back as the same sentence on each comment. The tone
+rows hold for the summary too (it is the review body). Only the prose is read: what stands in
+backticks, in a fenced block or in double quotes is somebody else's words.
+
+The rules read words, not truth and not tone as a person hears it. They catch the stock phrase:
+on sample comments written to offend in less usual words they caught about half. So the second
+reader (`verify.ts`) is asked, for a review, to read each comment once as its author would and
+to add `"wording"` to a verdict when a sentence would sting. The check then sends that finding
+back (`reader-wording`); reworded, it is a new text and is read again.
+
+The second reader of a review is asked two more things, because a comment that is true can still
+go out wrong:
+
+- **The line.** The check prints, for each comment, the line it will be posted on and what stands
+  on that line, and the reader's prompt shows the same ("posted at ..., which reads: ..."). A reader
+  who finds that a comment holds and belongs on another line adds `"place": "<path>:<line>"`. The
+  check sends the finding back (`reader-place`); when the report then ends the finding with that
+  place and changes nothing else but the line numbers in its words, the verdict stands and no new
+  reading is needed (the summary says "N moved to the line the reader named"). A place that is not
+  a line of the head commit is refused when the verdicts are handed over.
+- **One detail.** A reader who finds that a comment holds, and that one detail in it says more
+  than the evidence shows (a number, a consequence, an "always"), adds `"doubt"`: that sentence,
+  and what the evidence shows. The check sends the finding back (`reader-doubt`): the detail is
+  checked, corrected or taken out, and the changed finding is read again.
+
+In a review a verdict that is not "holds" cannot be settled by lowering the certainty label, as it
+can in an investigation: the label is not posted, the comment is. The finding leaves
+`## Findings`, or its comment is changed to what the evidence shows and read again.
 
 ### The check in a review
 
 `reviewcheck.ts`, on top of every rule above that applies (sections, labels, C4 and C5 name
-their command and "## Checked" shows it, nothing credential-shaped, the user's checkout
-unchanged, the second reader's verdicts):
+their command, shown with what it printed in the finding's own block or under "## Checked",
+nothing credential-shaped, the user's checkout unchanged, the second reader's verdicts):
 
-1. citations resolve in the PR worktree (the head commit), and each finding has exactly one, as
-   the last thing in it;
-2. the class tag is one of `[correctness]`, `[criteria]`, `[standards]`;
+1. citations resolve in the PR worktree (the head commit), and each finding ends with one: its
+   place;
+2. the class tag is one of `[correctness]`, `[criteria]`, `[standards]`, and a finding has one
+   (`class-two` names which to keep: criteria, else correctness, else standards);
 3. every cited line is inside a range the pull request changes, or the finding carries
    `[pre-existing]` (GitHub only takes a comment on a changed line);
 4. "Needs your eyes" names every sensitive file;
 5. the proposed verdict is one of the three words, with a reason;
 6. a quick review says "quick review" and cannot propose `approve`;
 7. `## Findings` is a list or the single line "None.";
-8. the PR worktree is there, on the head commit, with no tracked file changed.
+8. the PR worktree is there, on the head commit, with no tracked file changed;
+9. every finding and the summary are worded as a comment a teammate can take (the table above).
 
 The second reading (`investigate verify`) works as for an investigation; its prompt points the
 reader at the PR worktree. A quick review has none.
@@ -348,10 +428,14 @@ done, and prints the ways to post. It posts nothing.
   findings a second time, and how many comments would be posted.
 - `review.draft.json`: `{ host, owner, repo, number, headSha, proposedVerdict, body, comments:
   [{ path, line, body, klass, preExisting }], checkedBy, quick }`. The body is the text of
-  "## Summary", then the pre-existing findings under their own heading (they are in `comments`
+  "## Summary", then the pre-existing findings under "Also noticed, in code this pull request
+  does not change:" (they are in `comments`
   too, marked `preExisting: true`, and are never posted on a line). Each other finding is a
-  comment on its cited line (the last line of a range), with its class and how it is known in
-  plain words. A name written as `@name` is put in backticks, so a drafted review notifies
+  comment on its cited line (the last line of a range): the finding's own words and
+  paragraphs, a fenced block as written (a `suggestion` block included), and, for a range, which
+  lines it is about; nothing else, as a person writes a review comment. The labels and tags are
+  taken out, and a command is shown without its "$ ". Its class and how it is known stay in
+  `review.md` and in `klass`. A name written as `@name` is put in backticks, so a drafted review notifies
   nobody. The record keeps the sha256 of the file (`review.draftHash`): the send posts that file
   and no other.
 
@@ -371,7 +455,10 @@ share (`git merge-base`): the base is `--base <branch>`, else where `origin/HEAD
 the lines each one adds come from `git diff` between that commit and the branch's head (argv, no shell; a branch
 or base name is one plain word and never starts with a dash). Nothing is fetched, no token is read, nothing is
 asked of GitHub. The head commit is added as the same detached worktree, so the checkout is never switched; the
-ticket is the key in the branch name or the commit subjects. Uncommitted changes are not part of the review, and
+ticket is the one named with `--jira <KEY>`, else a key in the commit messages or the branch name (a key the
+branch name spells in small letters, `feature/shop-101-...`, is read as a guess and the start says so). When the
+user gives the criteria in their own words, the review is held against those and says so under "## Not checked".
+Uncommitted changes are not part of the review, and
 the start says how many there are.
 
 The record is a review with `review.local` set (`host` is `local`, `number` 0, `source` is `branch`), and its id

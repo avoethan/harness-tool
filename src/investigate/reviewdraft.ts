@@ -11,7 +11,9 @@
  * The body and the comments are built only from the checked report: the body
  * is the text of "## Summary", then the pre-existing findings under their own
  * heading (GitHub takes a comment only on a line the pull request changes);
- * each other finding is a comment on its cited line. A name written as
+ * each other finding is a comment on its cited line, in the reviewer's own
+ * words and paragraphs (a fenced block, a `suggestion` block included, goes
+ * out as written). A name written as
  * `@name` is put in backticks, so a drafted review notifies nobody. The
  * finish refuses a draft with anything credential-shaped in it.
  */
@@ -20,11 +22,40 @@ import { stripHiddenUnicode } from '../lib/unicode';
 import { MAX_REVIEW_BODY_CHARS, MAX_REVIEW_COMMENTS, type ReviewDraft, type ReviewDraftComment, type SendVerdict } from '../github/review';
 import { readerSummary, type CheckResult } from './check';
 import { reportLines, sectionOf, type ParsedReport } from './report';
-import { howKnown, type PlacedFinding } from './reviewcheck';
+import { type PlacedFinding } from './reviewcheck';
 import type { Investigation, ReviewFacts } from './store';
 
-const CLASS_WORDS: Record<PlacedFinding['klass'], string> = { correctness: 'Correctness', criteria: 'Acceptance criteria', standards: 'Team standards' };
-export const PRE_EXISTING_HEADING = '**Pre-existing (on lines this pull request does not change)**';
+export const PRE_EXISTING_HEADING = '**Also noticed, in code this pull request does not change:**';
+
+/**
+ * The report's own markers, which the harness reads to check a review ("[C3 traced]", "[correctness]",
+ * "[pre-existing]", "[small]", the "$ " that marks a command), taken out of text that is posted: on GitHub a
+ * review reads as a person wrote it. A fenced block is code and goes out as written.
+ */
+const MARKER = /[ \t]*\[(?:C[1-5](?:[ \t]+[A-Za-z-]+)?|correctness|criteria|standards|pre-existing|small)\]/gi;
+export function withoutMarkers(text: string): string {
+  let fence: string | null = null;
+  return text
+    .split('\n')
+    .map((line) => {
+      const m = /^\s*(`{3,}|~{3,})/.exec(line);
+      if (fence) {
+        if (m && m[1][0] === fence[0] && m[1].length >= fence.length && line.trim() === m[1]) fence = null;
+        return line;
+      }
+      if (m) {
+        fence = m[1];
+        return line;
+      }
+      const first = /^\[/.test(line);
+      const out = line
+        .replace(MARKER, '')
+        .replace(/`\$[ \t]+([^`\n]+)`/g, '`$1`')
+        .replace(/[ \t]+$/, '');
+      return first ? out.trimStart() : out;
+    })
+    .join('\n');
+}
 
 /**
  * `@name` outside code becomes `` `@name` ``: GitHub notifies every person or
@@ -54,10 +85,23 @@ function place(f: PlacedFinding): string {
   return `${f.path}:${f.from === f.to ? f.from : `${f.from}-${f.to}`}`;
 }
 
-/** One finding as a comment: its class and how it is known in plain words, then the text. */
+/**
+ * One finding as it is posted: the reviewer's own words and nothing added, as a person writes a review comment
+ * (the class and how it is known stay in review.md, which is the report itself, and in the draft's `klass`).
+ */
 function commentBody(f: PlacedFinding): string {
-  const range = f.from !== f.to ? ` Lines ${f.from} to ${f.to}.` : '';
-  return noMentions(`**${CLASS_WORDS[f.klass]}** (${howKnown(f.level)}): ${f.comment}${range}`);
+  const text = f.comment.trim();
+  // a comment sits on one line; when the finding is about several, it says which
+  const range = f.from === f.to ? '' : text.includes('\n') ? `\n\nThis is about lines ${f.from} to ${f.to}.` : ` (lines ${f.from} to ${f.to})`;
+  return noMentions(withoutMarkers(`${text}${range}`));
+}
+
+/** A comment as a list item: its further lines are indented, so its paragraphs stay in the item. */
+function asListItem(lead: string, body: string): string {
+  return `- ${lead} ${body}`
+    .split('\n')
+    .map((l, i) => (i && l ? `  ${l}` : l))
+    .join('\n');
 }
 
 /** The text of a section as it was written (fences kept), without leading and trailing blank lines. */
@@ -82,8 +126,8 @@ export function buildReview(inv: Investigation, report: string, res: CheckResult
   const rc = res.review;
   if (!rc) return { ok: false, problems: [{ message: 'The report was not checked as a review.', fix: `Run: harness investigate check ${inv.id}` }] };
   const pre = rc.findings.filter((f) => !f.inline);
-  const bodyParts = [noMentions(sectionBody(r, 'Summary'))];
-  if (pre.length) bodyParts.push([PRE_EXISTING_HEADING, ...pre.map((f) => `- \`${place(f)}\` ${commentBody(f)}`)].join('\n'));
+  const bodyParts = [noMentions(withoutMarkers(sectionBody(r, 'Summary')))];
+  if (pre.length) bodyParts.push([PRE_EXISTING_HEADING, ...pre.map((f) => asListItem(`\`${place(f)}\``, commentBody(f)))].join(pre.some((f) => f.comment.includes('\n')) ? '\n\n' : '\n'));
   const body = bodyParts.join('\n\n');
   const comments: ReviewDraftComment[] = rc.findings.map((f) => ({ path: f.path, line: f.to, body: commentBody(f), klass: f.klass, preExisting: !f.inline }));
   const problems: Array<{ message: string; fix: string }> = [];

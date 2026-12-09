@@ -12,7 +12,7 @@ import { main as github } from '../../../src/commands/github';
 import { defaultConfig, saveConfig } from '../../../src/lib/config';
 import { setHttpGet, setHttpPost } from '../../../src/lib/http';
 import { loadInvestigation, prWorktreeDir, pullRequestPath, reportPath, reviewDraftPath, reviewMdPath, reviewSubject } from '../../../src/investigate/store';
-import { defaultBaseRef, readLocalBranch } from '../../../src/investigate/review';
+import { branchKeyOf, defaultBaseRef, readLocalBranch } from '../../../src/investigate/review';
 import { capture } from '../commands/capture';
 import { git, gitRepo, tempHome, type TempHome } from '../lifecycle/helpers';
 import { BASE_FILES, HEAD_FILES, reviewReport } from './review-helpers';
@@ -117,6 +117,10 @@ test('finish writes the review for the user and no draft; nothing can be sent, a
   assert.equal(loadInvestigation(id)!.review!.draftHash, undefined);
   const show = await capture(() => main(['show', id]));
   assert.match(show.stdout, /A local branch: nothing was posted\. The review: .*review\.md\. After new commits, review again: harness investigate start --branch feature\/low-stock-count --base main/);
+  // checked again after the finish: the way back names the branch, as there is no pull request to name
+  const again = await capture(() => main(['check', id]));
+  assert.equal(again.code, 1);
+  assert.match(again.stdout, /This review is finished and its worktree was removed\. To check it again, start it again: harness investigate start --branch feature\/low-stock-count --base main --repo "/);
   // a send has no draft to read
   const sent = await capture(() => github(['review', 'send', '--draft', reviewDraftPath(id), '--verdict', 'comment', '--dry-run']));
   assert.notEqual(sent.code, 0);
@@ -177,4 +181,54 @@ test('the base when none is given: where origin points, else the usual names; a 
   assert.ok(!noBase.ok && /Name it: --base <branch>/.test(noBase.message));
   const named = readLocalBranch(lone, 'work', 'trunk');
   assert.ok(named.ok && named.local.files.length === 1 && named.local.files[0].path === 'b.txt' && named.local.commits.length === 1);
+});
+
+test('the ticket of a branch: a key in a commit message, one the branch name spells small (a guess), or the one named with --jira', async () => {
+  for (const [branch, key] of [['feature/shop-103-order-csv', 'SHOP-103'], ['feature/shop-107-109-112-notes', 'SHOP-107'], ['users/jane/abc-12_fix', 'ABC-12']] as const) assert.equal(branchKeyOf(branch), key);
+  for (const b of ['fix/node-18-upgrade', 'dependabot/npm_and_yarn/lodash-4.17.21', 'fix/utf-8', 'release/v2-1', 'issue-12', 'feature/low-stock-count', 'bugfix/retry-3times', 'fix/error-404-page', 'chore/drop-node-16']) assert.equal(branchKeyOf(b), undefined, b);
+
+  const shop = gitRepo(path.join(h.workspace, 'shop'), { 'a.txt': 'a\n' });
+  git(shop, ['branch', '-M', 'main']);
+  git(shop, ['checkout', '-q', '-b', 'feature/order-csv']);
+  write(shop, { 'b.txt': 'b\n' });
+  git(shop, ['add', '-A']);
+  assert.equal(git(shop, ['commit', '-q', '-m', 'Add the export', '-m', 'Refs: SHOP-103']).code, 0);
+  process.chdir(shop);
+  try {
+    // named in the body of a commit, as a trailer
+    const trailer = await capture(() => main(['start', '--branch', '.']));
+    assert.equal(trailer.code, 0, trailer.stderr);
+    assert.ok(trailer.stdout.includes('Ticket:                 SHOP-103 (named by the branch; not read from Jira)'), trailer.stdout);
+    assert.ok(trailer.stdout.includes('The branch names SHOP-103, and Jira is not set up on this machine: the acceptance criteria were not read.'));
+    assert.equal(loadInvestigation(idOf(trailer.stdout))!.review!.ticketHow, undefined);
+    assert.ok(trailer.stdout.includes('When the user gives you the ticket or its criteria in their own words, review against those, and say under "## Not checked" that they came from the user.'));
+    // spelled small in the branch name: a guess, and said to be one
+    git(shop, ['checkout', '-q', 'main']);
+    git(shop, ['checkout', '-q', '-b', 'feature/shop-104-low-stock']);
+    commit(shop, { 'c.txt': 'c\n' }, 'Add c');
+    const guessed = await capture(() => main(['start', '--branch', '.']));
+    assert.equal(guessed.code, 0, guessed.stderr);
+    assert.ok(guessed.stdout.includes('Ticket:                 SHOP-104 (a guess from the branch name; not read from Jira)'), guessed.stdout);
+    assert.ok(guessed.stdout.includes('The branch name reads like the ticket SHOP-104 (a guess from its first word and number), and Jira is not set up on this machine'));
+    assert.equal(loadInvestigation(idOf(guessed.stdout))!.review!.ticketHow, 'guessed');
+    // the user names it: that wins over what the branch says
+    const given = await capture(() => main(['start', '--branch', '.', '--jira', 'shop-200']));
+    assert.equal(given.code, 0, given.stderr);
+    assert.ok(given.stdout.includes('Ticket:                 SHOP-200 (named with --jira; not read from Jira)'), given.stdout);
+    assert.ok(given.stdout.includes('The ticket SHOP-200 was named with --jira, and Jira is not set up on this machine'));
+    assert.deepEqual([loadInvestigation(idOf(given.stdout))!.review!.ticketKey, loadInvestigation(idOf(given.stdout))!.review!.ticketHow], ['SHOP-200', 'given']);
+    const bad = await capture(() => main(['start', '--branch', '.', '--jira', 'not a key']));
+    assert.equal(bad.code, 2);
+    assert.match(bad.stderr, /--jira names the ticket this change is for, as an issue key, for example: --jira SHOP-140/);
+    assert.match((await capture(() => main(['start', '--branch', '.', '--jira', 'SHOP-1', '--question', 'why']))).stderr, /use one of/);
+    // no key anywhere: the steps say how to name one
+    git(shop, ['checkout', '-q', 'main']);
+    git(shop, ['checkout', '-q', '-b', 'feature/plain']);
+    commit(shop, { 'd.txt': 'd\n' }, 'Add d');
+    const none = await capture(() => main(['start', '--branch', '.']));
+    assert.ok(none.stdout.includes('Ticket:                 none named in the branch or its commits'), none.stdout);
+    assert.ok(none.stdout.includes('- no ticket is named. Ask the user which ticket this is for (the same start command with --jira <KEY> reads it)'));
+  } finally {
+    process.chdir(app);
+  }
 });

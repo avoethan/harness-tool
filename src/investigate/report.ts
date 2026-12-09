@@ -23,8 +23,11 @@
  *   ## Checked | ## Not checked
  *
  *   a review finding   label, then a class tag [correctness] [criteria] or [standards], then
- *                      optionally [pre-existing], the comment, and one citation at the end:
+ *                      optionally [pre-existing] and [small], the comment, and its place as the
+ *                      citation at the end:
  *                      - [C3 traced] [correctness] The empty list returns 500 (`src/api/stock.ts:42`).
+ *                      The comment may run over several paragraphs inside the list item (and
+ *                      hold a fenced block); it is posted as written, so its paragraphs are kept.
  *   no findings        the single line "None." under ## Findings
  *   the commands       shown under ## Checked (a review has no ## Evidence)
  */
@@ -56,9 +59,13 @@ export interface ReviewFinding {
   klass: ReviewClass | null;
   /** What stands where the class tag should be (`[style]`), when it is not one of the three. */
   badTag?: string;
+  /** A second class tag after the first (`[standards]`): it is not part of the comment, and the check asks for one class. */
+  extraClass?: string;
   /** Tagged `[pre-existing]`: about code the pull request did not change (it goes into the review body, not onto a line). */
   preExisting: boolean;
-  /** The comment text: the finding without its label, its tags and its closing citation. */
+  /** Tagged `[small]`: a point the author can leave as it is (a short comment that says so). */
+  small: boolean;
+  /** The comment text as it is posted: the finding without its label, its tags and its closing citation, paragraphs and fenced blocks kept. */
   comment: string;
   /** The last citation is the last thing in the item (only closing punctuation after it). */
   citationLast: boolean;
@@ -84,6 +91,10 @@ export interface Item {
   line: number;
   /** The item's text on one line (continuation lines joined). */
   text: string;
+  /** The same text with its paragraphs kept (a blank line between them) and fenced blocks as written. */
+  rich: string;
+  /** The lines of the item's fenced blocks (they are not part of `text`). */
+  fencedText?: string;
 }
 
 export interface Citation {
@@ -106,8 +117,12 @@ export interface Finding extends Item {
   claim: string;
   /** Eight hex of the claim's hash: what a second reader's verdict is bound to (the label is not part of it). */
   id: string;
+  /** The same without the finding's place (its closing citation and the line numbers in its words). */
+  loose: string;
   citations: Citation[];
   commands: string[];
+  /** The commands the finding's own fenced blocks show with what they printed (a "$ " line with output under it). */
+  shownCommands: string[];
   /** A `path:line` written outside a code span (not counted as evidence; the check says so). */
   bareCitation?: string;
   /** A review report only. */
@@ -196,21 +211,90 @@ export function reportLines(text: string): Line[] {
 /** The top-level list items of a run of lines (indented and continuation lines belong to the item above; a heading ends it). */
 export function itemsOf(lines: Line[]): Item[] {
   const out: Item[] = [];
-  let cur: { line: number; parts: string[] } | null = null;
+  let cur: { line: number; parts: string[]; fenced: string[]; rich: RichLine[] } | null = null;
   const close = () => {
-    if (cur) out.push({ line: cur.line, text: normSpace(cur.parts.join(' ')) });
+    if (cur) out.push({ line: cur.line, text: normSpace(cur.parts.join(' ')), rich: richText(cur.rich), ...(cur.fenced.length ? { fencedText: cur.fenced.join('\n') } : {}) });
     cur = null;
   };
   for (const l of lines) {
     const m = l.fenced ? null : ITEM_RE.exec(l.text);
     if (m) {
       close();
-      cur = { line: l.n, parts: [m[1]] };
+      cur = { line: l.n, parts: [m[1]], fenced: [], rich: [{ text: m[1].trim(), fenced: false }] };
     } else if (!l.fenced && /^#{1,6}\s/.test(l.text)) close();
-    else if (cur && l.text.trim()) cur.parts.push(l.text.trim());
+    else if (cur) {
+      // the one-line text is the prose only: a fenced block is code, and its backticks are not code spans
+      if (l.fenced) cur.fenced.push(l.text.trim());
+      else if (l.text.trim()) cur.parts.push(l.text.trim());
+      cur.rich.push({ text: l.fenced ? l.text.replace(/\s+$/, '') : l.text.trim(), fenced: l.fenced });
+    }
   }
   close();
   return out;
+}
+
+interface RichLine {
+  text: string;
+  fenced: boolean;
+}
+
+/** An item's lines as paragraphs: a blank line ends one, a fenced block and a nested list line stand on their own lines. */
+function richText(parts: RichLine[]): string {
+  const blocks: string[] = [];
+  let para: string[] = [];
+  let fence: string[] | null = null;
+  // a fenced block is indented as far as its opening fence; that much is taken off each of its lines (code keeps the rest)
+  let indent = 0;
+  const flush = () => {
+    if (para.length) blocks.push(para.map(normSpace).join('\n'));
+    para = [];
+  };
+  for (const p of parts) {
+    if (p.fenced) {
+      if (!fence) {
+        flush();
+        fence = [];
+        indent = p.text.length - p.text.trimStart().length;
+      }
+      let i = 0;
+      while (i < indent && p.text[i] === ' ') i++;
+      fence.push(p.text.slice(i));
+      continue;
+    }
+    if (fence) {
+      blocks.push(fence.join('\n'));
+      fence = null;
+    }
+    if (!p.text) {
+      flush();
+      continue;
+    }
+    if (!para.length || /^(?:[-*+]\s|\d{1,3}[.)]\s|>|\|)/.test(p.text)) para.push(p.text);
+    else para[para.length - 1] += ` ${p.text}`;
+  }
+  if (fence) blocks.push(fence.join('\n'));
+  flush();
+  return blocks.join('\n\n');
+}
+
+/** A text with its fenced blocks blanked out (same length, same line breaks), for reading the prose around them. */
+export function maskFences(text: string): string {
+  let fence: string | null = null;
+  return text
+    .split('\n')
+    .map((line) => {
+      const m = FENCE_RE.exec(line);
+      if (fence) {
+        if (m && m[1][0] === fence[0] && m[1].length >= fence.length && line.trim() === m[1]) fence = null;
+        return ' '.repeat(line.length);
+      }
+      if (m) {
+        fence = m[1];
+        return ' '.repeat(line.length);
+      }
+      return line;
+    })
+    .join('\n');
 }
 
 /** The code spans of a line of text (single backticks). */
@@ -238,47 +322,100 @@ export function commandOf(span: string): string | null {
   return m ? normSpace(m[1]) : null;
 }
 
+/** The commands a finding's fenced blocks show with what they printed: a "$ " line with at least one line under it in the same block. */
+function shownInBlocks(fenced: string): string[] {
+  const out: string[] = [];
+  let pending: string | null = null;
+  for (const raw of fenced.split('\n')) {
+    const line = raw.trim();
+    if (FENCE_RE.test(line)) {
+      pending = null;
+      continue;
+    }
+    const cmd = commandOf(line);
+    if (cmd) pending = cmd;
+    else if (line && pending) {
+      if (!out.includes(pending)) out.push(pending);
+      pending = null;
+    }
+  }
+  return out;
+}
+
 export function claimId(claim: string): string {
   return sha256(normSpace(claim)).slice(0, 8);
 }
 
+/**
+ * The id of a finding with its place taken out: the closing citation, and every "line 12" in its words. When a second
+ * reader says a comment holds and belongs on another line, moving it there changes nothing else, and this id shows that.
+ */
+export function looseClaimId(claim: string, fenced = ''): string {
+  const spans = [...claim.matchAll(/`([^`\n]+)`/g)];
+  let text = claim;
+  for (let i = spans.length - 1; i >= 0; i--) {
+    if (!citationOf(spans[i][1].trim())) continue;
+    const at = spans[i].index ?? 0;
+    text = claim.slice(0, at) + claim.slice(at + spans[i][0].length);
+    break;
+  }
+  text = text.replace(/\blines? \d+(?:\s?(?:-|\u2013|to|and)\s?\d+)?/gi, 'line #');
+  return sha256(normSpace(fenced ? `${text}\n${fenced}` : text)).slice(0, 8);
+}
+
 const TAG_RE = /^\[([^\]\n]{1,40})\]\s*/;
 const PRE_EXISTING_RE = /^pre[-_ ]?existing$/i;
+/** `[small]`, and the words people write for the same thing. */
+const SMALL_RE = /^(?:small|minor|optional|nit|non[-_ ]?blocking)$/i;
 
-/** The review part of a finding: its class tag, `[pre-existing]`, and the comment without tags and closing citation. */
+/**
+ * The review part of a finding: its class tag, `[pre-existing]`, `[small]`, and the comment without tags and
+ * closing citation. `claim` is the finding after its label with its paragraphs kept (`Item.rich`).
+ */
 function reviewFindingOf(claim: string): ReviewFinding {
   let rest = claim;
   let klass: ReviewClass | null = null;
   let badTag: string | undefined;
+  let extraClass: string | undefined;
   let preExisting = false;
-  // up to two tags, in either order: one class tag, and optionally [pre-existing]
-  for (let i = 0; i < 2; i++) {
+  let small = false;
+  // the tags in front, in any order: one class tag, and optionally [pre-existing] and [small].
+  // A second class tag is read as a tag too (the check asks for one class), so that it is not posted as a word of the comment.
+  for (let i = 0; i < 4; i++) {
     const m = TAG_RE.exec(rest);
     if (!m) break;
     const word = normSpace(m[1]).toLowerCase();
+    const isClass = (REVIEW_CLASSES as readonly string[]).includes(word);
     if (PRE_EXISTING_RE.test(word) && !preExisting) preExisting = true;
-    else if ((REVIEW_CLASSES as readonly string[]).includes(word) && !klass && !badTag) klass = word as ReviewClass;
+    else if (SMALL_RE.test(word) && !small) small = true;
+    else if (isClass && !klass && !badTag) klass = word as ReviewClass;
+    else if (isClass && klass && !extraClass) extraClass = `[${word}]`;
     else if (!klass && !badTag) badTag = `[${m[1]}]`;
     else break;
     rest = rest.slice(m[0].length);
   }
   // the closing citation: the last code span that is a citation, with only closing punctuation after it
+  // (read in the prose only: nothing inside a fenced block is a citation)
   let comment = rest;
   let citationLast = false;
-  const spans = [...rest.matchAll(/`([^`\n]+)`/g)];
+  const prose = maskFences(rest);
+  const spans = [...prose.matchAll(/`([^`\n]+)`/g)];
   for (let i = spans.length - 1; i >= 0; i--) {
     if (!citationOf(spans[i][1].trim())) continue;
-    const after = rest.slice((spans[i].index ?? 0) + spans[i][0].length);
-    citationLast = /^[\s).,;:\]]*$/.test(after);
+    const after = prose.slice((spans[i].index ?? 0) + spans[i][0].length);
+    citationLast = /^[\s).,;:\]?!]*$/.test(after);
     if (citationLast) {
       comment = rest.slice(0, spans[i].index ?? 0).replace(/[\s(,;:[]+$/, '');
-      const open = (comment.match(/\(/g) ?? []).length - (comment.match(/\)/g) ?? []).length;
+      const shown = maskFences(comment);
+      const open = (shown.match(/\(/g) ?? []).length - (shown.match(/\)/g) ?? []).length;
       if (open > 0) comment += ')'.repeat(open);
-      if (comment && !/[.!?]$/.test(comment)) comment += '.';
+      // a sentence gets its closing mark (the one written after the citation, else a full stop);
+      // a comment that ends with a fenced block is left as it is
+      if (comment && /\S$/.test(shown) && !/[.!?]$/.test(comment)) comment += after.includes('?') ? '?' : '.';
     }
     break;
   }
-  return { klass, ...(badTag ? { badTag } : {}), preExisting, comment: normSpace(comment), citationLast };
+  return { klass, ...(badTag ? { badTag } : {}), ...(extraClass ? { extraClass } : {}), preExisting, small, comment: comment.replace(/\n{3,}/g, '\n\n').trim(), citationLast };
 }
 
 const VERDICT_RE = /^[\s*_`'"]*(approve|request[-\s]+changes|comment)(?![A-Za-z])[\s*_`'".:,;-]*/i;
@@ -308,6 +445,11 @@ function findingOf(item: Item, n: number, kind?: ReportKind): Finding {
     const c = citationOf(s);
     if (c) citations.push(c);
   }
+  // inside a fenced block of the finding, a line that starts with "$ " is a command too (as under "## Evidence")
+  for (const line of (item.fencedText ?? '').split('\n')) {
+    const cmd = commandOf(line);
+    if (cmd && !commands.includes(cmd)) commands.push(cmd);
+  }
   const bare = BARE_CITATION_RE.exec(item.text.replace(/`[^`\n]*`/g, ' '));
   const like = lm ? null : LABEL_LIKE_RE.exec(item.text);
   return {
@@ -316,11 +458,14 @@ function findingOf(item: Item, n: number, kind?: ReportKind): Finding {
     level: lm ? Number(lm[1]) : null,
     ...(like ? { badLabel: like[1] } : {}),
     claim,
-    id: claimId(claim),
+    // a fenced block is part of what a second reader's verdict is bound to
+    id: claimId(item.fencedText ? `${claim}\n${item.fencedText}` : claim),
+    loose: looseClaimId(claim, item.fencedText ?? ''),
     citations,
     commands,
+    shownCommands: shownInBlocks(item.fencedText ?? ''),
     ...(bare ? { bareCitation: bare[1] } : {}),
-    ...(kind === 'review' ? { review: reviewFindingOf(claim) } : {}),
+    ...(kind === 'review' ? { review: reviewFindingOf(lm ? item.rich.replace(LABEL_RE, '') : item.rich) } : {}),
   };
 }
 

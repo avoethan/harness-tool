@@ -139,6 +139,42 @@ export function fakeGithub(fx: PrFixture, over: Record<string, Answer> = {}, see
   };
 }
 
+/** The three findings of the default report, as their comments are posted (labels, tags and place taken out). */
+export const COMMENT_EMPTY =
+  'With an empty list, this now throws an error where it used to return `[]`. I followed this by hand and have not run it.\n\n' +
+  'The stock page asks for the low items every time it opens, so a shop with nothing in stock would get an error page.\n\n' +
+  'One idea: return `[]` for an empty list, as before. Is there a caller that relies on the error? I did not find one.';
+export const COMMENT_THRESHOLD =
+  'The ticket asks that the threshold decides what counts as low, and the list still compares with `10`. I ran `npm test -- -t threshold` and 1 test failed. ' +
+  'Did the same test fail when you ran it?';
+/** The default summary: what holds for the whole review, said once. */
+export const SUMMARY = 'The count works. Two things need a change before this can merge: the empty list, and the threshold. I ran the threshold test; the rest is from reading the code.';
+export const COMMENT_LOGGER = "This module logs with `console.log`, and the team's rule is the shared logger. It was there before this change, so it is fine to leave as it is.";
+
+export const DEFAULT_FINDINGS = [
+  [
+    '- [C3 traced] [correctness] With an empty list, this now throws an error where it used to return `[]`. I followed this',
+    '  by hand and have not run it.',
+    '',
+    '  The stock page asks for the low items every time it opens, so a shop with nothing in stock would get an error page.',
+    '',
+    '  One idea: return `[]` for an empty list, as before. Is there a caller that relies on the error? I did not find one (`src/api/stock.ts:2`).',
+  ].join('\n'),
+  '- [C4 ran] [criteria] The ticket asks that the threshold decides what counts as low, and the list still compares with `10`. I ran `$ npm test -- -t threshold` and 1 test failed. Did the same test fail when you ran it? (`src/api/stock.ts:6-7`)',
+  "- [C2 read] [standards] [pre-existing] [small] This module logs with `console.log`, and the team's rule is the shared logger. It was there before this change, so it is fine to leave as it is (`src/util.ts:2`).",
+];
+
+/**
+ * One finding written as the wording check takes it: the point, how it is known, and a question of its own.
+ * The tests of the other rules write their findings with it, so only the rule under test speaks.
+ * `head` is the label and the tags; `place` is the closing citation (empty: none).
+ */
+export function finding(head: string, point: string, place: string): string {
+  const ran = point.includes('`$ ');
+  const said = /[.!?]$/.test(point) ? point : `${point}.`;
+  return `- ${head} ${said} ${ran ? '' : 'I read this at `HEAD` and followed it by hand; I have not run it. '}Is there a case of "${point.replace(/[`"$.?!]/g, '').slice(0, 30).trim()}" that I did not see?${place ? ` (\`${place}\`)` : ''}`;
+}
+
 export interface ReviewParts {
   pullRequest?: string;
   verdict?: string;
@@ -152,13 +188,7 @@ export interface ReviewParts {
 
 /** A review report that passes for the fixture's pull request, with any part replaced. */
 export function reviewReport(parts: ReviewParts = {}): string {
-  const findings =
-    parts.findings ??
-    [
-      "- [C3 traced] [correctness] An empty list now throws instead of returning an empty array (`src/api/stock.ts:2`).",
-      '- [C4 ran] [criteria] The threshold of the second criterion is still ignored (`$ npm test -- -t threshold`, `src/api/stock.ts:6-7`).',
-      '- [C2 read] [standards] [pre-existing] The module logs with console.log; the team rule is the shared logger (`src/util.ts:2`).',
-    ];
+  const findings = parts.findings ?? DEFAULT_FINDINGS;
   const L = [
     '# Review',
     '',
@@ -169,7 +199,7 @@ export function reviewReport(parts: ReviewParts = {}): string {
     parts.verdict ?? 'Request changes: the empty list throws, and the threshold is still ignored.',
     '',
     '## Summary',
-    parts.summary ?? 'The count works. Two things need a change before this can merge: the empty list, and the threshold.',
+    parts.summary ?? SUMMARY,
     '',
     '## Findings',
     ...(Array.isArray(findings) ? findings : [findings]),

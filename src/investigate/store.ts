@@ -126,6 +126,8 @@ export interface ReviewFacts {
   installRisk: string[];
   /** The Jira key found in the title, the head branch or the body. */
   ticketKey?: string;
+  /** How the key was found when not read as Jira writes it: `given` with `--jira`, `guessed` from a branch name in small letters. */
+  ticketHow?: 'given' | 'guessed';
   /** `--quick`: the diff and the criteria only, no test run, no second reading. */
   quick: boolean;
   /** Absolute path of the local repository the head commit was fetched into. */

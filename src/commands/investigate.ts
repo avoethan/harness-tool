@@ -3,8 +3,8 @@
  * "where would Y go") without changing any repository, and end with a cited report.
  *
  *   harness investigate start (--jira <KEY> | --question "<text>" | --from <file>) [--repo <path>]... [--json]
- *   harness investigate start --pr <PR url> [--quick] [--repo <path>] [--json]
- *   harness investigate start --branch <name|.> [--base <branch>] [--quick] [--repo <path>] [--json]
+ *   harness investigate start --pr <PR url> [--jira <KEY>] [--quick] [--repo <path>] [--json]
+ *   harness investigate start --branch <name|.> [--base <branch>] [--jira <KEY>] [--quick] [--repo <path>] [--json]
  *   harness investigate check [id] [--json]
  *   harness investigate verify [id] [--from <file>] [--json]
  *   harness investigate finish [id] [--json]
@@ -57,7 +57,7 @@ import { checkInvestigation, readReport, readerSummary, renderCheck, type CheckR
 import { MAX_JIRA_BODY_CHARS, reportToJira } from '../investigate/jiratext';
 import { playbook, reviewPlaybook, sectionLines, summaryLines } from '../investigate/playbook';
 import { labelOf } from '../investigate/report';
-import { addWorktree, classifyFiles, ensureHeadCommit, localBranchText, pullRequestText, readLocalBranch, removeWorktree, reposWithOrigin, ticketKeyOf } from '../investigate/review';
+import { addWorktree, branchKeyOf, classifyFiles, ensureHeadCommit, localBranchText, pullRequestText, readLocalBranch, removeWorktree, reposWithOrigin, ticketKeyOf } from '../investigate/review';
 import { buildReview } from '../investigate/reviewdraft';
 import { recordRepo, repoRootOf } from '../investigate/scope';
 import {
@@ -97,7 +97,7 @@ export const meta: CommandMeta = {
   name: 'investigate',
   summary: 'Investigation mode (read-only, no gate): start, check the cited report, have it read a second time, finish with the Jira text; with --pr, a peer review of a pull request',
   usage:
-    'harness investigate start (--jira <KEY> | --question "<text>" | --from <file>) [--repo <path>]... [--json] | start --pr <PR url> [--quick] [--repo <path>] [--json] | start --branch <name|.> [--base <branch>] [--quick] [--repo <path>] [--json] | check [id] [--json] | verify [id] [--from <file>] [--json] | finish [id] [--json] | close [id] [--json] | show [id] [--json] | list [--json]',
+    'harness investigate start (--jira <KEY> | --question "<text>" | --from <file>) [--repo <path>]... [--json] | start --pr <PR url> [--jira <KEY>] [--quick] [--repo <path>] [--json] | start --branch <name|.> [--base <branch>] [--jira <KEY>] [--quick] [--repo <path>] [--json] | check [id] [--json] | verify [id] [--from <file>] [--json] | finish [id] [--json] | close [id] [--json] | show [id] [--json] | list [--json]',
   examples: [
     'harness investigate start --jira SHOP-140',
     'harness investigate start --pr https://github.com/acme/app/pull/7',
@@ -160,6 +160,27 @@ function resumable(inv: Investigation | null): inv is Investigation {
 // start --pr: review mode
 // ---------------------------------------------------------------------------
 
+/** The ticket of a review: the one the user names with `--jira`, else the key the change names, else the one its branch name spells in small letters. */
+function reviewTicket(p: ReturnType<typeof parseArgv>, title: string, headRef: string, body: string): { ok: true; key?: string; how?: 'given' | 'guessed' } | { ok: false; message: string } {
+  if (p.flags.jira !== undefined) {
+    const key = (flagStr(p, 'jira') ?? '').trim().toUpperCase();
+    if (!/^[A-Z][A-Z0-9]{1,19}-\d{1,7}$/.test(key)) return { ok: false, message: '--jira names the ticket this change is for, as an issue key, for example: --jira SHOP-140' };
+    return { ok: true, key, how: 'given' };
+  }
+  const named = ticketKeyOf(title, headRef, body);
+  if (named) return { ok: true, key: named };
+  const guessed = branchKeyOf(headRef);
+  return guessed ? { ok: true, key: guessed, how: 'guessed' } : { ok: true };
+}
+
+/** What to tell the agent when the ticket's text was not read. */
+function ticketNote(key: string, how: 'given' | 'guessed' | undefined, subject: 'pull request' | 'branch', problem: string | null): string {
+  const says = subject === 'pull request' ? 'what the pull request says it does' : 'what the commits say the change does';
+  const named = how === 'given' ? `The ticket ${key} was named with --jira` : how === 'guessed' ? `The branch name reads like the ticket ${key} (a guess from its first word and number)` : `The ${subject} names ${key}`;
+  if (problem === null) return `${named}, and Jira is not set up on this machine: the acceptance criteria were not read. Ask the user for them, or say so under "## Not checked".`;
+  return `${named}, and it could not be read from Jira (${problem}). ${how === 'guessed' ? 'If that is not a ticket, leave it; otherwise ask the user for the criteria. ' : ''}Review against ${says}, and say under "## Not checked" that the acceptance criteria were not read.`;
+}
+
 async function startReview(p: ReturnType<typeof parseArgv>, json: boolean): Promise<number> {
   const fail = (code: number, message: string): number => {
     if (json) process.stdout.write(JSON.stringify({ ok: false, exitCode: code, message }, null, 2) + '\n');
@@ -218,7 +239,9 @@ async function startReview(p: ReturnType<typeof parseArgv>, json: boolean): Prom
 
   // The ticket: the key the pull request names, read with the GET of `investigate start --jira` when Jira is set up.
   const notes: string[] = [];
-  const ticketKey = ticketKeyOf(s.title, s.head, s.body);
+  const tk = reviewTicket(p, s.title, s.head, s.body);
+  if (!tk.ok) return usage(tk.message);
+  const ticketKey = tk.key;
   let jira: InvestigationJira | undefined;
   let ticketText = '';
   const jcfg = loadConfig()?.jira;
@@ -228,8 +251,8 @@ async function startReview(p: ReturnType<typeof parseArgv>, json: boolean): Prom
     if (got.ok && 'text' in got) {
       ticketText = cleanText(got.text);
       jira = { key: got.key, type: got.meta.type, status: got.meta.status, ...(got.meta.epic ? { epic: got.meta.epic.key } : {}) };
-    } else if (!got.ok) notes.push(`The ticket ${ticketKey} could not be read from Jira (${redactText(got.message).split('\n')[0].slice(0, 200)}). Review against what the pull request says it does, and say under "## Not checked" that the acceptance criteria were not read.`);
-  } else if (ticketKey) notes.push(`The pull request names ${ticketKey}, and Jira is not set up on this machine: the acceptance criteria were not read. Ask the user for them, or say so under "## Not checked".`);
+    } else if (!got.ok) notes.push(ticketNote(ticketKey, tk.how, 'pull request', redactText(got.message).split('\n')[0].slice(0, 200)));
+  } else if (ticketKey) notes.push(ticketNote(ticketKey, tk.how, 'pull request', null));
 
   // The head commit and its worktree.
   const name = path.basename(local);
@@ -258,6 +281,7 @@ async function startReview(p: ReturnType<typeof parseArgv>, json: boolean): Prom
     sensitive: cls.sensitive,
     installRisk: cls.installRisk,
     ...(ticketKey ? { ticketKey } : {}),
+    ...(ticketKey && tk.how ? { ticketHow: tk.how } : {}),
     quick,
     localRepo: local,
     worktree,
@@ -358,7 +382,9 @@ async function startLocalReview(p: ReturnType<typeof parseArgv>, json: boolean):
   const repos: ScopeRepo[] = resumed ? previous.repos : [recordRepo(local, now)];
 
   const notes: string[] = [];
-  const ticketKey = ticketKeyOf(l.branch, l.branch, l.commits.join('\n'));
+  const tk = reviewTicket(p, l.branch, l.branch, `${l.commits.join('\n')}\n${l.messages}`);
+  if (!tk.ok) return usage(tk.message);
+  const ticketKey = tk.key;
   let jira: InvestigationJira | undefined;
   let ticketText = '';
   const jcfg = loadConfig()?.jira;
@@ -368,8 +394,8 @@ async function startLocalReview(p: ReturnType<typeof parseArgv>, json: boolean):
     if (got.ok && 'text' in got) {
       ticketText = cleanText(got.text);
       jira = { key: got.key, type: got.meta.type, status: got.meta.status, ...(got.meta.epic ? { epic: got.meta.epic.key } : {}) };
-    } else if (!got.ok) notes.push(`The ticket ${ticketKey} could not be read from Jira (${redactText(got.message).split('\n')[0].slice(0, 200)}). Review against what the commits say the change does, and say under "## Not checked" that the acceptance criteria were not read.`);
-  } else if (ticketKey) notes.push(`The branch names ${ticketKey}, and Jira is not set up on this machine: the acceptance criteria were not read. Ask the user for them, or say so under "## Not checked".`);
+    } else if (!got.ok) notes.push(ticketNote(ticketKey, tk.how, 'branch', redactText(got.message).split('\n')[0].slice(0, 200)));
+  } else if (ticketKey) notes.push(ticketNote(ticketKey, tk.how, 'branch', null));
   if (l.uncommitted) notes.push(`The checkout has ${l.uncommitted} change${l.uncommitted === 1 ? '' : 's'} that ${l.uncommitted === 1 ? 'is' : 'are'} not committed: a review reads commits, so ${l.uncommitted === 1 ? 'it is' : 'they are'} NOT part of this review. Tell the user; after a commit, start the review again.`);
 
   let worktree: ScopeRepo | null = null;
@@ -393,6 +419,7 @@ async function startLocalReview(p: ReturnType<typeof parseArgv>, json: boolean):
     sensitive: cls.sensitive,
     installRisk: cls.installRisk,
     ...(ticketKey ? { ticketKey } : {}),
+    ...(ticketKey && tk.how ? { ticketHow: tk.how } : {}),
     quick,
     localRepo: local,
     worktree,
@@ -448,7 +475,10 @@ async function start(p: ReturnType<typeof parseArgv>, json: boolean): Promise<nu
   const jiraKey = flagStr(p, 'jira');
   const questionFlag = flagStr(p, 'question');
   const fromFlag = flagStr(p, 'from');
-  const given = ['jira', 'question', 'from', 'pr', 'branch'].filter((f) => p.flags[f] !== undefined);
+  const all = ['jira', 'question', 'from', 'pr', 'branch'].filter((f) => p.flags[f] !== undefined);
+  // a review may name its ticket: --pr <url> --jira <KEY>
+  const review = all.includes('pr') !== all.includes('branch') && all.length === 2 && all.includes('jira');
+  const given = review ? all.filter((f) => f !== 'jira') : all;
   if (given.length > 1) return usage(`use one of --jira <KEY>, --question "<text>", --from <file>, --pr <PR url>, --branch <name>, not ${given.map((g) => `--${g}`).join(' and ')}`);
   if (given[0] === 'pr') return startReview(p, json);
   if (given[0] === 'branch') return startLocalReview(p, json);
@@ -461,7 +491,8 @@ async function start(p: ReturnType<typeof parseArgv>, json: boolean): Promise<nu
         '  harness investigate start --jira <KEY>           a Jira issue (a Spike, or any ticket that asks a question)',
         '  harness investigate start --question "<text>"    a question in plain words',
         `  harness investigate start --from <file>          a longer question saved in a file, for example ${path.join(inboxHome(), 'question.txt')}`,
-        '  harness investigate start --pr <PR url>          a peer review of a pull request (add --quick only when the user asks for a quick one)',
+        '  harness investigate start --pr <PR url>          a peer review of a pull request (add --quick only when the user asks for a quick one;',
+        '                                                   --jira <KEY> names its ticket when the pull request does not)',
         '  harness investigate start --branch <name|.>      a review of a local branch before it is put up (. is the branch checked out)',
         'A question with a backtick or a $ in it goes in a file: the guard refuses a harness command with a word the shell could compute.',
         'Add --repo <path> for each repository to read (default: the repositories of this workspace).',
@@ -603,7 +634,8 @@ function verify(inv: Investigation, p: ReturnType<typeof parseArgv>, json: boole
       say(json, { id: inv.id, findings: [], next: `harness investigate finish ${inv.id}` }, `${inv.kind === 'review' ? 'Review' : 'Investigation'} ${inv.id} has no findings to read a second time (${inv.kind === 'review' ? 'the review found none' : 'the short answer is inconclusive'}).\n\nNext: harness investigate finish ${inv.id}\n`);
       return 0;
     }
-    const prompt = verifyPrompt(inv, res.parsed);
+    const posted = (res.review?.findings ?? []).map((f) => ({ n: f.n, path: f.path, from: f.from, to: f.to, body: !f.inline, lineText: f.lineText }));
+    const prompt = verifyPrompt(inv, res.parsed, posted);
     instrument({ event: 'investigate.verify', ids: { investigation: inv.id, step: 'prompt' }, counts: { findings: res.parsed.findings.length } });
     say(json, { id: inv.id, prompt, findings: res.parsed.findings.map((f) => ({ n: f.n, id: f.id, label: f.level ? labelOf(f.level) : null, claim: f.claim })), verdictsFile: readerDraftPath(inv.id) }, prompt);
     return 0;
@@ -622,6 +654,9 @@ function verify(inv: Investigation, p: ReturnType<typeof parseArgv>, json: boole
   const L = [`Recorded the second reading of ${inv.id}: holds ${n('holds')}, does not hold ${n('does not hold')}, cannot tell ${n('cannot tell')}.`];
   const byId = new Map(res.parsed.findings.map((f) => [f.id, f]));
   for (const v of acc.file.verdicts.filter((x) => x.verdict !== 'holds')) L.push(`  Finding ${byId.get(v.id)?.n} ${v.verdict === 'cannot tell' ? 'cannot be told' : 'does not hold'}: ${v.why}`);
+  for (const v of acc.file.verdicts.filter((x) => x.wording)) L.push(`  Finding ${byId.get(v.id)?.n} may sting its author: ${v.wording}`);
+  for (const v of acc.file.verdicts.filter((x) => x.doubt)) L.push(`  Finding ${byId.get(v.id)?.n} holds, with a doubt about one detail: ${v.doubt}`);
+  for (const v of acc.file.verdicts.filter((x) => x.place)) L.push(`  Finding ${byId.get(v.id)?.n} holds, and its comment belongs on ${v.place}: ${v.why}`);
   L.push('', 'If you are the second reader, you are done: stop here.', `Next (the session that wrote the report): harness investigate check ${inv.id}`);
   say(json, { id: inv.id, accepted: true, verdicts: acc.file.verdicts, next: `harness investigate check ${inv.id}` }, L.join('\n') + '\n');
   return 0;

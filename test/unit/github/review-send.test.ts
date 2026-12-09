@@ -15,7 +15,7 @@ import { main as investigate } from '../../../src/commands/investigate';
 import { setHttpGet, setHttpPost, type HttpGet, type HttpPost } from '../../../src/lib/http';
 import { githubHostOf, githubPost } from '../../../src/github/api';
 import { patchRanges, readPrFiles, safeRepoPath } from '../../../src/github/files';
-import { MAX_DRAFT_BYTES, QUICK_LINE, parseDraft, reviewPayload, type ReviewDraft } from '../../../src/github/review';
+import { MAX_DRAFT_BYTES, parseDraft, reviewPayload, type ReviewDraft } from '../../../src/github/review';
 import { saveGithubCredentials } from '../../../src/github/token';
 import { loadInvestigation, reportPath, reviewDraftPath, reviewId, saveInvestigation } from '../../../src/investigate/store';
 import { defaultConfig, saveConfig } from '../../../src/lib/config';
@@ -24,7 +24,7 @@ import { inboxHome } from '../../../src/lib/paths';
 import { capture } from '../commands/capture';
 import { recordAsk } from '../../../src/lib/askrecord';
 import { tempHome, type TempHome } from '../lifecycle/helpers';
-import { API, GH_TOKEN, HOST, PR_URL, fakeGithub, prFixture, pullJson, reviewReport, type PrFixture } from '../investigate/review-helpers';
+import { API, COMMENT_EMPTY, COMMENT_THRESHOLD, GH_TOKEN, HOST, PR_URL, SUMMARY, fakeGithub, prFixture, pullJson, reviewReport, type PrFixture } from '../investigate/review-helpers';
 
 let h: TempHome;
 let fx: PrFixture;
@@ -116,9 +116,10 @@ test('--dry-run prints exactly what would be posted, for every verdict, and post
   assert.equal(r.code, 0, r.stderr);
   const out = r.stdout;
   assert.ok(out.startsWith(`Dry run: this is exactly what would be posted as ONE review on acme/app#7 on ${HOST}. Nothing was posted.\n\nPOST ${REVIEWS_URL}\n  commit_id: ${fx.headSha}\n  event:     COMMENT   (--verdict comment; the report proposed: request-changes)\n`));
-  assert.ok(out.includes('    | The count works. Two things need a change before this can merge: the empty list, and the threshold.\n'));
+  assert.ok(out.includes(`    | ${SUMMARY}\n`));
   assert.doesNotMatch(out, /AI assistant/);
-  assert.ok(out.includes(`\n  comments on changed lines: 2\n    1. src/api/stock.ts:2 (side RIGHT)\n       | **Correctness** (traced through the code): An empty list now throws instead of returning an empty array.\n    2. src/api/stock.ts:7 (side RIGHT)\n`));
+  // a comment of several paragraphs is shown as it will be posted, line by line
+  assert.ok(out.includes(`\n  comments on changed lines: 2\n    1. src/api/stock.ts:2 (side RIGHT)\n${COMMENT_EMPTY.split('\n').map((l) => `       | ${l}`.trimEnd()).join('\n')}\n    2. src/api/stock.ts:7 (side RIGHT)\n`));
   assert.ok(out.includes('  pre-existing findings: 1 (in the body above, not posted on a line)\n'));
   assert.match(out, /To send it \(the user approves the prompt\): the same command without --dry-run\.\n$/);
   assert.ok(!out.includes(GH_TOKEN));
@@ -272,10 +273,20 @@ test('the pull request must be open and still at the reviewed commit; a token th
   const forbidden = await send(args, { post: fakePost(posts, 403) });
   assert.equal(forbidden.code, 1);
   assert.match(forbidden.stderr, /GitHub answered 403 for the review \(the token may read this repository but not write to it: a review needs a token with write access to pull requests/);
-  assert.ok(!forbidden.stderr.includes(GH_TOKEN) && !forbidden.stderr.includes('echo'), 'the response body is never shown');
+  assert.ok(!forbidden.stderr.includes(GH_TOKEN), 'the token is never shown, not even inside what GitHub said');
+  assert.match(forbidden.stderr, / GitHub said: "echo [^"]*"/, 'GitHub\'s own reason, cleaned and quoted');
+  assert.ok(!forbidden.stderr.includes('evil.example.test'), 'nothing of the body but its message');
+  const perm = await send(args, { post: fakePost(posts, 403, { 'x-accepted-github-permissions': 'pull_requests=write; x=$(evil)' }) });
+  assert.match(perm.stderr, /For this call GitHub accepts a token with: pull requests=write\./, 'the permission GitHub names, and nothing that is not a permission name');
   const unprocessable = await send(args, { post: fakePost(posts, 422) });
   assert.equal(unprocessable.code, 1);
-  assert.match(unprocessable.stderr, /GitHub did not accept the review \(422\)\. The usual reasons: a comment on a line that is no longer in the diff, or a verdict GitHub does not allow here/);
+  assert.match(unprocessable.stderr, /GitHub did not accept the review \(422\)\. The usual reasons: a comment on a line that is no longer in the diff, a verdict GitHub does not allow here .*, or a review of your own on this pull request that was started in the browser and not submitted/);
+  const own = await send(args, {
+    post: async () => {
+      return { status: 422, headers: {}, body: JSON.stringify({ message: 'Unprocessable Entity', errors: ['Can not request changes on your own pull request'] }) };
+    },
+  });
+  assert.match(own.stderr, /GitHub said: "Unprocessable Entity: Can not request changes on your own pull request"/);
   const redirect = await send(args, { post: fakePost(posts, 302, { location: 'https://evil.example.test/' }) });
   assert.equal(redirect.code, 1);
   assert.match(redirect.stderr, /a redirect is never followed, and nothing was posted/);
@@ -316,10 +327,11 @@ test('the send posts ONE review to the configured host: the commit, the event, t
     assert.equal(p.body.commit_id, fx.headSha);
     assert.equal(p.body.event, 'COMMENT');
     assert.deepEqual(p.body.comments, [
-      { path: 'src/api/stock.ts', line: 2, side: 'RIGHT', body: '**Correctness** (traced through the code): An empty list now throws instead of returning an empty array.' },
-      { path: 'src/api/stock.ts', line: 7, side: 'RIGHT', body: '**Acceptance criteria** (ran it): The threshold of the second criterion is still ignored (`$ npm test -- -t threshold`). Lines 6 to 7.' },
+      { path: 'src/api/stock.ts', line: 2, side: 'RIGHT', body: COMMENT_EMPTY },
+      { path: 'src/api/stock.ts', line: 7, side: 'RIGHT', body: `${COMMENT_THRESHOLD} (lines 6 to 7)` },
     ]);
-    assert.ok(p.body.body.startsWith('The count works. Two things need a change before this can merge: the empty list, and the threshold.\n\n**Pre-existing (on lines this pull request does not change)**\n- `src/util.ts:2` **Team standards**'));
+    assert.ok(p.body.body.startsWith(`${SUMMARY}\n\n**Also noticed, in code this pull request does not change:**\n- \`src/util.ts:2\` `));
+    assert.ok(!/\*\*(Correctness|Acceptance criteria|Team standards)\*\*|traced through the code|\(ran it\)/.test(JSON.stringify(p.body)), 'nothing but the reviewer\'s own words is posted');
     assert.doesNotMatch(p.body.body, /AI assistant|drafted with/i, 'nothing is added to the sender\'s text');
     // the one read before the POST: the pull request itself, on the same host
     assert.deepEqual(seen.map((s) => s.url), [`${API}/pulls/7`]);
@@ -346,13 +358,13 @@ test('the send posts ONE review to the configured host: the commit, the event, t
   }
 });
 
-test('a verdict is the sender\'s: approve and request-changes post that event (the user\'s own run), and a quick review says so in the body', async () => {
+test('a verdict is the sender\'s: approve and request-changes post that event (the user\'s own run), and a quick review adds nothing to the body', async () => {
   const base = JSON.parse(fs.readFileSync(draft, 'utf8')) as ReviewDraft;
   assert.equal(reviewPayload(base, 'approve').event, 'APPROVE');
   assert.equal(reviewPayload(base, 'request-changes').event, 'REQUEST_CHANGES');
   assert.equal(reviewPayload(base, 'comment').comments.length, 2, 'a pre-existing finding is never posted on a line');
   const quick = reviewPayload({ ...base, quick: true }, 'comment');
-  assert.ok(quick.body.endsWith(`\n\n${QUICK_LINE}`));
+  assert.equal(quick.body, base.body.trim(), 'a quick review adds nothing to the sender\'s text');
   // through the command: a finished review of the same commit, sent with a verdict
   const inv = loadInvestigation(id)!;
   saveInvestigation({ ...inv, review: { ...inv.review!, sent: undefined } });

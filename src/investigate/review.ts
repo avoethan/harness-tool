@@ -55,6 +55,24 @@ export function ticketKeyOf(title: string, headRef: string, body: string): strin
   return undefined;
 }
 
+/** Words that start a branch name and are followed by a number without being a project (`node-18-upgrade`, `issue-12`). */
+const NOT_A_BRANCH_PROJECT = new Set(
+  'NODE PYTHON JAVA JDK NET GO PY TS JS VUE REACT ANGULAR WEBPACK ESLINT JEST JUNIT OPENSSL ISSUE ISSUES BUG BUGFIX FIX HOTFIX FEATURE FEAT TASK TICKET STORY EPIC RELEASE VERSION ALPHA BETA RC STEP PART PHASE SPRINT TEST TRY ATTEMPT WIP DRAFT PATCH GH MR BUMP UPGRADE UPDATE REVERT BACKPORT DAY WEEK ROUND TAKE ERROR ERR STATUS CODE TOP PAGE TYPE LEVEL TIER LAYER STAGE ITEM CASE API PORT LINE ROW COL VER DOC TEMP TMP OLD NEW'.split(' '),
+);
+const BRANCH_KEY_RE = /(?:^|\/)([A-Za-z]{2,10})-(\d{1,7})(?![A-Za-z0-9.])/g;
+
+/**
+ * The key a branch name spells in small letters (`feature/shop-103-order-csv` is SHOP-103): the word and number a
+ * path segment starts with. A guess: asked only when nothing names a key as Jira writes it.
+ */
+export function branchKeyOf(headRef: string): string | undefined {
+  for (const m of headRef.matchAll(BRANCH_KEY_RE)) {
+    const project = m[1].toUpperCase();
+    if (!NOT_A_PROJECT.has(project) && !NOT_A_BRANCH_PROJECT.has(project)) return `${project}-${m[2]}`;
+  }
+  return undefined;
+}
+
 // ---------------------------------------------------------------------------
 // The local repository
 // ---------------------------------------------------------------------------
@@ -220,6 +238,8 @@ export interface LocalBranch {
   skipped: number;
   /** `<short sha> <subject>` of each commit on the branch, newest first (at most 50). */
   commits: string[];
+  /** The messages of those commits in full (a ticket is often named in a trailer). Read for the key only; never stored. */
+  messages: string;
   /** The branch is the one checked out, and the checkout has changes that are not committed: they are not reviewed. */
   uncommitted: number;
 }
@@ -302,12 +322,14 @@ export function readLocalBranch(repo: string, branchArg: string, baseArg?: strin
   }
   const log = git(repo, ['log', '--no-color', '--format=%h %s', '-n', '50', `${baseSha}..${headSha}`], 30_000);
   const commits = log.code === 0 ? log.stdout.split('\n').map((l) => l.trim()).filter(Boolean) : [];
+  const full = git(repo, ['log', '--no-color', '--format=%B', '-n', '50', `${baseSha}..${headSha}`], 30_000);
+  const messages = full.code === 0 ? full.stdout.slice(0, 200_000) : '';
   let uncommitted = 0;
   if (currentName && currentName === branch) {
     const st = git(repo, ['status', '--porcelain'], 30_000);
     if (st.code === 0) uncommitted = st.stdout.split('\n').filter((l) => l.trim()).length;
   }
-  return { ok: true, local: { branch, headSha, baseRef, baseSha, files, truncated, skipped, commits, uncommitted } };
+  return { ok: true, local: { branch, headSha, baseRef, baseSha, files, truncated, skipped, commits, messages, uncommitted } };
 }
 
 /** `pull-request.txt` of a local review: the branch as it was read. Commit subjects are what a person typed: data. */

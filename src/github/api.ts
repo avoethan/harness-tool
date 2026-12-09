@@ -213,14 +213,57 @@ export function githubStatusHint(status: number, headers: Record<string, string>
 export function githubSaid(body: string | undefined, scrub: (s: string) => string): string {
   let msg = '';
   try {
-    const j = JSON.parse(body ?? '') as { message?: unknown };
+    const j = JSON.parse(body ?? '') as { message?: unknown; errors?: unknown };
     if (typeof j?.message === 'string') msg = j.message;
+    // a 422 says why in its errors ("Can not request changes on your own pull request"), strings or { message }
+    const errs = Array.isArray(j?.errors) ? j.errors.map((e) => (typeof e === 'string' ? e : typeof (e as { message?: unknown })?.message === 'string' ? (e as { message: string }).message : '')).filter(Boolean) : [];
+    if (errs.length) msg = `${msg}${msg ? ': ' : ''}${errs.slice(0, 3).join('; ')}`;
   } catch {
     return '';
   }
   // eslint-disable-next-line no-control-regex
   const clean = scrub(stripHiddenUnicode(msg)).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 240);
   return clean ? ` GitHub said: "${clean.replace(/"/g, "'")}"` : '';
+}
+
+/**
+ * The permissions GitHub says the call needs, from its `X-Accepted-GitHub-Permissions` header (sent with a
+ * fine-grained token): `pull_requests=write` or alternatives such as `issues=read; pull_requests=read`. Only
+ * permission names survive the cleaning; empty when the header is absent.
+ */
+/**
+ * When the token expires, from GitHub's `GitHub-Authentication-Token-Expiration` header (sent for personal access
+ * tokens that have an end date, e.g. "2027-03-01 00:00:00 UTC"); null without one or when it cannot be read.
+ */
+export function tokenExpiry(headers: Record<string, string> = {}): Date | null {
+  const raw = headers['github-authentication-token-expiration'];
+  if (typeof raw !== 'string' || !/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?( ?(UTC|[+-]\d{2}:?\d{2}))?$/.test(raw.trim())) return null;
+  const d = new Date(raw.trim().replace(' ', 'T').replace(/ ?UTC$/, 'Z').replace(/ ([+-])/, '$1'));
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+/** Days from now to a date, rounded down (negative once it has passed). */
+export function daysUntil(d: Date, now: Date = new Date()): number {
+  return Math.floor((d.getTime() - now.getTime()) / 86_400_000);
+}
+
+let expiryWarned = false;
+/** Once per run: a token that ends within 14 days is said on stderr, with what to do (a fine-grained token cannot be extended). */
+function warnExpiry(headers: Record<string, string>): void {
+  if (expiryWarned) return;
+  const d = tokenExpiry(headers);
+  if (!d) return;
+  const days = daysUntil(d);
+  if (days > 14) return;
+  expiryWarned = true;
+  process.stderr.write(`Note: the GitHub token ends on ${d.toISOString().slice(0, 10)}${days >= 0 ? ` (in ${days} day${days === 1 ? '' : 's'})` : ''}. Make a new one with the same settings before then and keep it with: harness github token set\n`);
+}
+
+export function neededPermissions(headers: Record<string, string> = {}): string {
+  const raw = headers['x-accepted-github-permissions'];
+  if (typeof raw !== 'string') return '';
+  const alts = raw.split(';').map((a) => a.split(',').map((p) => p.trim()).filter((p) => /^[a-z_]{1,40}=(read|write|admin)$/.test(p)).join(' and ')).filter(Boolean).slice(0, 4);
+  return alts.length ? ` For this call GitHub accepts a token with: ${alts.join(', or ').replace(/_/g, ' ')}.` : '';
 }
 
 function failure(kind: GithubFailureKind, status: number, message: string, extra: Partial<GithubFailure> = {}): GithubFailure {
@@ -257,6 +300,7 @@ async function getUrl(host: GithubHost, token: string, url: string, what: string
   let res;
   try {
     res = await httpGetOnce(url, headers, o.timeoutMs ?? GITHUB_TIMEOUT_MS);
+    warnExpiry(res.headers ?? {});
   } catch (e) {
     const detail = scrub(String((e as Error)?.message ?? e));
     const cert = isCertChainError(e);
@@ -271,7 +315,7 @@ async function getUrl(host: GithubHost, token: string, url: string, what: string
     }
     return failure('redirect', res.status, same ? `GitHub answered ${res.status} (a redirect) for ${what}; a redirect is never followed. Check github.baseUrl.` : `GitHub answered ${res.status} for ${what} with a redirect to another host; refused. Check github.baseUrl.`);
   }
-  if (res.status !== 200) return failure('http', res.status, `GitHub answered ${res.status} for ${what}${githubStatusHint(res.status, res.headers)}.${res.status === 403 && res.headers['x-ratelimit-remaining'] !== '0' ? githubSaid(res.body, scrub) : ''}`);
+  if (res.status !== 200) return failure('http', res.status, `GitHub answered ${res.status} for ${what}${githubStatusHint(res.status, res.headers)}.${res.status === 403 && res.headers['x-ratelimit-remaining'] !== '0' ? githubSaid(res.body, scrub) : ''}${res.status === 403 || res.status === 404 ? neededPermissions(res.headers) : ''}`);
   try {
     return { ok: true, status: res.status, data: JSON.parse(res.body), headers: res.headers };
   } catch {
@@ -380,7 +424,9 @@ export async function githubPost(host: GithubHost, token: string, apiPath: strin
   if (res.status >= 300 && res.status < 400) return failure('redirect', res.status, `GitHub answered ${res.status} (a redirect) for ${what}; a redirect is never followed, and nothing was posted. Check github.baseUrl.`);
   if (res.status !== 200 && res.status !== 201) {
     const hint = o.writeHint && (res.status === 403 || res.status === 404) && res.headers['x-ratelimit-remaining'] !== '0' ? o.writeHint : githubStatusHint(res.status, res.headers);
-    return failure('http', res.status, `GitHub answered ${res.status} for ${what}${hint}.`);
+    // GitHub's own reason names what the status cannot (a token policy, SSO, a verdict not allowed here): cleaned and quoted
+    const said = `${res.status === 403 || res.status === 404 || res.status === 422 ? githubSaid(res.body, scrub) : ''}${res.status === 403 || res.status === 404 ? neededPermissions(res.headers) : ''}`;
+    return failure('http', res.status, `GitHub answered ${res.status} for ${what}${hint}.${said}`, said ? { detail: said } : {});
   }
   try {
     return { ok: true, status: res.status, data: res.body.trim() ? JSON.parse(res.body) : null, headers: res.headers };

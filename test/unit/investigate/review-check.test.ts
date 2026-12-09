@@ -1,9 +1,10 @@
 /**
  * Review mode, the report: the grammar of a review report, what `harness investigate check` adds
- * for a record with `kind: 'review'` (class tags, one citation at the end resolved in the PR
- * worktree, changed lines or `[pre-existing]`, "Needs your eyes", the proposed verdict, a quick
- * review), the second reading, and `finish`: the review and the draft it writes, the worktree it
- * removes, and that it posts nothing.
+ * for a record with `kind: 'review'` (class tags, the citation at the end resolved in the PR
+ * worktree, changed lines or `[pre-existing]`, how a comment is worded, "Needs your eyes", the
+ * proposed verdict, a quick review), the second reading, and `finish`: the review and the draft
+ * it writes (each comment in the reviewer's own words and paragraphs), the worktree it removes,
+ * and that it posts nothing.
  */
 import { test, before, after } from 'node:test';
 import * as assert from 'node:assert/strict';
@@ -14,13 +15,13 @@ import { setHttpGet, setHttpPost, type HttpGet } from '../../../src/lib/http';
 import { saveGithubCredentials } from '../../../src/github/token';
 import { parseDraft } from '../../../src/github/review';
 import { parseReport } from '../../../src/investigate/report';
-import { noMentions } from '../../../src/investigate/reviewdraft';
+import { noMentions, withoutMarkers } from '../../../src/investigate/reviewdraft';
 import { loadInvestigation, prWorktreeDir, readerDraftPath, reportPath, reviewDraftPath, reviewId, reviewMdPath, saveInvestigation } from '../../../src/investigate/store';
 import { defaultConfig, saveConfig } from '../../../src/lib/config';
 import { sha256 } from '../../../src/lib/hash';
 import { capture } from '../commands/capture';
 import { git, tempHome, type TempHome } from '../lifecycle/helpers';
-import { GH_TOKEN, HOST, PR_URL, fakeGithub, prFixture, reviewReport, type PrFixture, type ReviewParts } from './review-helpers';
+import { COMMENT_EMPTY, COMMENT_LOGGER, COMMENT_THRESHOLD, DEFAULT_FINDINGS, GH_TOKEN, HOST, PR_URL, fakeGithub, finding, prFixture, reviewReport, type PrFixture, type ReviewParts } from './review-helpers';
 
 let h: TempHome;
 let fx: PrFixture;
@@ -82,11 +83,13 @@ async function codes(parts: ReviewParts): Promise<{ codes: string[]; text: strin
 test('the grammar of a review report: sections, class tags, [pre-existing], the comment without its citation, the verdict, "None."', () => {
   const r = parseReport(reviewReport(), 'review');
   assert.deepEqual(r.sections.map((s) => [s.name, s.known]), [['Pull request', true], ['Proposed verdict', true], ['Summary', true], ['Findings', true], ['Needs your eyes', true], ['Checked', true], ['Not checked', true]]);
-  assert.deepEqual(r.findings.map((f) => [f.level, f.review?.klass, f.review?.preExisting, f.review?.citationLast, f.review?.comment]), [
-    [3, 'correctness', false, true, 'An empty list now throws instead of returning an empty array.'],
-    [4, 'criteria', false, true, 'The threshold of the second criterion is still ignored (`$ npm test -- -t threshold`).'],
-    [2, 'standards', true, true, 'The module logs with console.log; the team rule is the shared logger.'],
+  // the comment keeps its paragraphs; the label, the tags and the closing citation are not part of it
+  assert.deepEqual(r.findings.map((f) => [f.level, f.review?.klass, f.review?.preExisting, f.review?.small, f.review?.citationLast, f.review?.comment]), [
+    [3, 'correctness', false, false, true, COMMENT_EMPTY],
+    [4, 'criteria', false, false, true, COMMENT_THRESHOLD.replace('`npm test', '`$ npm test')],
+    [2, 'standards', true, true, true, COMMENT_LOGGER],
   ]);
+  assert.deepEqual(r.findings.map((f) => f.citations.map((c) => c.raw)), [['src/api/stock.ts:2'], ['src/api/stock.ts:6-7'], ['src/util.ts:2']]);
   assert.deepEqual(r.evidenceCommands, ['npm test -- -t threshold'], 'the commands are shown under "## Checked"');
   assert.deepEqual([r.review?.verdict, r.review?.verdictWhy, r.review?.findingsNone], ['request changes', 'the empty list throws, and the threshold is still ignored.', false]);
   assert.equal(r.review?.eyes.length, 1);
@@ -103,15 +106,104 @@ test('the grammar of a review report: sections, class tags, [pre-existing], the 
   assert.deepEqual(plain.sections.filter((s) => s.known).map((s) => s.name), ['Findings', 'Not checked']);
 });
 
+test('a finding is a comment of several paragraphs: they are kept, a fenced block is code as written, and [small] marks a point that can be left', () => {
+  const findings = [
+    // a fenced block: its backticks are not code spans, its indentation past the fence is kept, and the place comes after it
+    ['- [C2 read] [correctness] The lifetime is `3600` now.', '', '    ```suggestion', '    export const TTL = 600;', '      // see `src/other.ts:9`', '    ```', '', '  (`src/auth/session.ts:1`)'].join('\n'),
+    // the closing mark of the last sentence may stand after the place
+    '- [C2 read] [nit] [standards] Is `items` ever empty here (`src/api/stock.ts:2`)?',
+    '- [C1 stated] [criteria] [optional] [pre-existing] A lazy line\nthat goes on,\n  - with a list line\n\n  and a second paragraph (`src/util.ts:2`).',
+  ];
+  const r = parseReport(reviewReport({ findings }), 'review');
+  assert.deepEqual(r.findings.map((f) => [f.review?.klass, f.review?.small, f.review?.preExisting, f.review?.citationLast, f.review?.comment]), [
+    ['correctness', false, false, true, 'The lifetime is `3600` now.\n\n```suggestion\nexport const TTL = 600;\n  // see `src/other.ts:9`\n```'],
+    ['standards', true, false, true, 'Is `items` ever empty here?'],
+    ['criteria', true, true, true, 'A lazy line that goes on,\n- with a list line\n\nand a second paragraph.'],
+  ]);
+  assert.deepEqual(r.findings.map((f) => f.citations.map((c) => c.raw)), [['src/auth/session.ts:1'], ['src/api/stock.ts:2'], ['src/util.ts:2']], 'nothing inside a fenced block is a citation');
+  // what a second reader's verdict is bound to covers the fenced block too
+  const other = parseReport(reviewReport({ findings: [findings[0].replace('TTL = 600', 'TTL = 900')] }), 'review');
+  assert.notEqual(other.findings[0].id, r.findings[0].id);
+  assert.equal(parseReport(reviewReport({ findings: [findings[0]] }), 'review').findings[0].id, r.findings[0].id);
+});
+
+test('how a comment is worded is checked: about the code, an idea and not an order, one case, room for the author; the summary says once what holds for all', async () => {
+  const bossy = await codes({ findings: ['- [C2 read] [correctness] You forgot the empty list. Fix it (`src/api/stock.ts:2`).'], summary: 'The count works. One thing needs a change before this merges. All of this is from reading the code.' });
+  assert.deepEqual(bossy.codes, ['wording-author', 'wording-order', 'wording-example', 'wording-opening']);
+  assert.match(bossy.text, /Finding 1 \(line \d+\): "You forgot the empty list\." is about the author, not about the code\.\n {3}Fix: Say what the code does: "This returns \.\.\."/);
+  assert.match(bossy.text, /Finding 1 \(line \d+\): "Fix it\." reads as an order\.\n {3}Fix: Offer it as an idea, with its reason/);
+  assert.match(bossy.text, /Finding 1 \(line \d+\) is from reading the code and states it as settled: it asks nothing, and does not say what was not run or not checked\.\n {3}Fix: Leave the author room, in your own words and about this finding/);
+  // a line that breaks a rule of the team is what it is: no room has to be left
+  assert.deepEqual((await codes({ findings: ['- [C2 read] [standards] This module logs with `console.log`, and the rule of the team is the shared logger (`src/api/stock.ts:2`).'], summary: 'The count works. One thing needs a change before this merges. All of this is from reading the code.' })).codes, []);
+  // what holds for the whole review is said once, in the summary: how much the findings matter, and that nothing was run
+  const bare = await codes({ summary: 'The count works.' });
+  assert.deepEqual(bare.codes, ['wording-summary-matters']);
+  assert.match(bare.text, /"## Summary" does not say how much the findings matter\.\n {3}Fix: Say it once here, so that no comment has to/);
+  const readOnly = await codes({ findings: [DEFAULT_FINDINGS[0]], summary: 'The count works. One thing needs a change before this merges.' });
+  assert.deepEqual(readOnly.codes, ['wording-summary-not-run']);
+  assert.match(readOnly.text, /"## Summary" does not say that the findings come from reading the code \(no finding names a command that was run\)\./);
+  // the same sentence on three comments is a form
+  const form = await codes({
+    findings: [2, 6, 7].map((line, i) => finding('[C2 read] [correctness]', `Case ${i + 1} gives \`${i}\`. I think this needs fixing before it merges`, `src/api/stock.ts:${line}`)),
+    summary: 'The count works. Three things need a change before this merges. All of this is from reading the code.',
+  });
+  assert.deepEqual(form.codes, ['wording-same-opening']);
+  assert.match(form.text, /Findings 1, 2 and 3 each have a sentence that starts "I think this needs fixing before \.\.\."\.\n {3}Fix: Said once it is your judgement; said on every comment it reads as a form\./);
+  // it says it was run, and no command stands behind that
+  const claims = await codes({ findings: [finding('[C3 traced] [correctness]', 'With `[]` this throws; I ran the tests and one failed', 'src/api/stock.ts:2')] });
+  assert.deepEqual(claims.codes, ['wording-claims-run']);
+  // a [small] point is short and says it can be left
+  const small = await codes({ findings: ['- [C2 read] [standards] [small] The guard has no message for the user (`src/api/stock.ts:2`).'] });
+  assert.deepEqual(small.codes, ['wording-small-leave']);
+  assert.deepEqual((await codes({ findings: ['- [C2 read] [standards] [small] The guard has no message for the user. Up to you (`src/api/stock.ts:2`).'] })).codes, []);
+  // two findings that close with the same question
+  const twice = await codes({ findings: [DEFAULT_FINDINGS[0], DEFAULT_FINDINGS[0].replace('With an empty list', 'With a list of none').replace('src/api/stock.ts:2', 'src/api/stock.ts:6')] });
+  assert.deepEqual(twice.codes, ['wording-same-question']);
+  assert.match(twice.text, /Findings 1 and 2 ask the same question \("is there a caller that relies on the error\?"\)\./);
+  // the summary is the review body: the same tone
+  const summary = await codes({ summary: 'You should fix the empty list before this merges. LGTM otherwise.' });
+  assert.deepEqual(summary.codes, ['wording-author', 'wording-shorthand']);
+  assert.match(summary.text, /"## Summary": "You should fix the empty list before this merges\." is about the author, not about the code\./);
+  // a suggested change replaces one changed line: not a range, not code the pull request leaves alone
+  const block = '\n\n  ```suggestion\n    x\n  ```\n\n  ';
+  const onRange = await codes({ findings: [finding('[C2 read] [correctness]', 'The count is of all items', 'src/api/stock.ts:6-7').replace(' (`', `${block}(\``)] });
+  assert.deepEqual(onRange.codes, ['suggestion-place']);
+  assert.match(onRange.text, /holds a suggested change, and it is not a comment on one changed line \(it cites lines 6-7\)\.\n {3}Fix: GitHub replaces the one line the comment sits on/);
+  const onOld = await codes({ findings: [finding('[C2 read] [correctness] [pre-existing]', 'The filter still compares with 10', 'src/api/stock.ts:3').replace(' (`', `${block}(\``)] });
+  assert.deepEqual(onOld.codes, ['suggestion-place']);
+  const guard = finding('[C2 read] [correctness]', 'The guard throws for `[]`', 'src/api/stock.ts:2');
+  assert.deepEqual((await codes({ findings: [guard.replace(' (`', `${block}(\``)] })).codes, []);
+  // GitHub puts the block in place of the line as written: it starts as the line does, and it changes something
+  const flush = await codes({ findings: [guard.replace(' (`', `${block.replace('    x', '  x')}(\``)] });
+  assert.deepEqual(flush.codes, ['suggestion-indent']);
+  assert.match(flush.text, /the suggested line starts with no indentation, and the line it replaces \(src\/api\/stock\.ts:2\) starts with 2 spaces\.\n {3}Fix: GitHub puts the block in place of the line exactly as written, so one click would commit the wrong indentation\./);
+  const same = await codes({ findings: [guard.replace(' (`', `${block.replace('    x', "    if (!items.length) throw new Error('empty');")}(\``)] });
+  assert.deepEqual(same.codes, ['suggestion-same']);
+  assert.match(same.text, /the suggested change is the line as it stands \(src\/api\/stock\.ts:2\)\./);
+});
+
 test('a good review report passes: citations resolve in the PR worktree, commands are shown under "## Checked", and the counts say what would be posted', async () => {
   const ok = await codes({});
   assert.deepEqual(ok.codes, []);
   assert.equal(ok.json.ok, true);
   assert.deepEqual(ok.json.review, { proposedVerdict: 'request changes', commentsOnChangedLines: 2, preExisting: 1, byClass: { correctness: 1, criteria: 1, standards: 1 }, quick: false });
-  assert.match(ok.text, new RegExp(`^Review ${id}: report check PASSED\\n  3 findings \\(C2: 1, C3: 1, C4: 1\\), 3 citations, 1 command\\.\\n  Proposed verdict: request changes \\(the user decides\\)\\. 2 comments on changed lines, 1 pre-existing \\(they go into the review body\\)\\.\\n  No file changed in app since the start\\.`));
+  assert.match(ok.text, new RegExp(`^Review ${id}: report check PASSED\\n  3 findings \\(C2: 1, C3: 1, C4: 1\\), 3 citations, 1 command shown under "## Checked" \\(1 named in a comment\\)\\.\\n  Proposed verdict: request changes \\(the user decides\\)\\. 2 comments on changed lines, 1 pre-existing \\(they go into the review body\\)\\.\\n`));
+  // the line each comment lands on is shown back, so a wrong place is seen before anyone else reads it
+  assert.ok(
+    ok.text.includes(
+      [
+        '  Where each comment is posted, and what stands on that line. If a line is not the one its comment is about, correct the citation:',
+        "    1. src/api/stock.ts:2   if (!items.length) throw new Error('empty');",
+        '    2. src/api/stock.ts:6-7   export function count(items: number[]): number {',
+        '    3. src/util.ts:2 (review body)   console.log(m);',
+        '  No file changed in app since the start.',
+      ].join('\n'),
+    ),
+    ok.text,
+  );
   assert.match(ok.text, new RegExp(`Next: harness investigate verify ${id} .*then: harness investigate finish ${id}\\n$`));
   // a file that exists only in the pull request's head is cited from the worktree, with or without the repository's name
-  const added = await codes({ findings: ['- [C2 read] [standards] The title is not translated (`src/api/report.ts:1`).', '- [C2 read] [correctness] The lifetime is an hour now (`app/src/auth/session.ts:1`).'] });
+  const added = await codes({ findings: [finding('[C2 read] [standards]', 'The title is not translated', 'src/api/report.ts:1'), finding('[C2 read] [correctness]', 'The lifetime is an hour now', 'app/src/auth/session.ts:1')] });
   assert.deepEqual(added.codes, []);
   assert.equal(fs.existsSync(path.join(fx.app, 'src/api/report.ts')), false, 'the file is not in the user\'s checkout');
 });
@@ -119,58 +211,78 @@ test('a good review report passes: citations resolve in the PR worktree, command
 test('"no findings" is a legal result: the single line "None." passes, with any verdict', async () => {
   const none = await codes({ findings: 'None.', verdict: 'Approve: the change does what the ticket asks and the tests pass.', checked: 'Read every changed file. No commands were run.' });
   assert.deepEqual(none.codes, []);
-  assert.match(none.text, /No findings \(a legal result\)\. 0 findings, 0 citations, 0 commands\./);
+  assert.match(none.text, /No findings \(a legal result\)\. 0 findings, 0 citations, 0 commands shown under "## Checked" \(0 named in a comment\)\./);
+  assert.equal(none.text.includes('Where each comment is posted'), false);
   assert.match(none.text, new RegExp(`Next: harness investigate finish ${id}\\n$`), 'nothing to read a second time');
   const prose = await codes({ findings: 'Nothing stood out.' });
   assert.deepEqual(prose.codes, ['findings-none']);
-  const both = await codes({ findings: ['None.', '- [C2 read] [correctness] The lifetime is an hour now (`src/auth/session.ts:1`).'] });
+  const both = await codes({ findings: ['None.', finding('[C2 read] [correctness]', 'The lifetime is an hour now', 'src/auth/session.ts:1')] });
   assert.deepEqual(both.codes, ['findings-none']);
 });
 
 test('the review rules, each with its fix: class tag, one citation at the end, a changed line or [pre-existing], Needs your eyes, the verdict', async () => {
-  const noClass = await codes({ findings: ['- [C2 read] The lifetime is an hour now (`src/auth/session.ts:1`).', '- [C2 read] [style] Odd spacing (`src/api/stock.ts:2`).'] });
+  const noClass = await codes({ findings: [finding('[C2 read]', 'The lifetime is an hour now', 'src/auth/session.ts:1'), finding('[C2 read] [style]', 'Odd spacing', 'src/api/stock.ts:2')] });
   assert.deepEqual(noClass.codes, ['class', 'class']);
   assert.match(noClass.text, /Finding 1 \(line \d+\) has no class tag\.\n {3}Fix: Right after the certainty label write one of \[correctness\], \[criteria\], \[standards\]/);
   assert.match(noClass.text, /Finding 2 \(line \d+\) has the tag \[style\], which is not one of the three classes\./);
 
-  const noLabel = await codes({ findings: ['- [correctness] The lifetime is an hour now (`src/auth/session.ts:1`).'] });
+  const noLabel = await codes({ findings: [finding('[correctness]', 'The lifetime is an hour now', 'src/auth/session.ts:1')] });
   assert.ok(noLabel.codes.includes('label'), 'the certainty label is required as in an investigation');
 
   // a line the pull request did not change needs [pre-existing]
-  const untouched = await codes({ findings: ['- [C2 read] [standards] The module logs with console.log (`src/util.ts:2`).'] });
+  const untouched = await codes({ findings: [finding('[C2 read] [standards]', 'The module logs with console.log', 'src/util.ts:2')] });
   assert.deepEqual(untouched.codes, ['not-changed']);
   assert.match(untouched.text, /cites `src\/util\.ts:2`, and src\/util\.ts is not a file this pull request changes\.\n {3}Fix: GitHub only takes a comment on a line the pull request changes\. Cite the changed line you mean, or tag the finding \[pre-existing\] right after its class tag/);
-  const context = await codes({ findings: ['- [C2 read] [correctness] The filter still compares with 10 (`src/api/stock.ts:3`).'] });
+  const context = await codes({ findings: [finding('[C2 read] [correctness]', 'The filter still compares with 10', 'src/api/stock.ts:3')] });
   assert.deepEqual(context.codes, ['not-changed']);
   assert.match(context.text, /this pull request does not change line 3 of src\/api\/stock\.ts \(it changes: 2, 5-8\)/);
-  const partly = await codes({ findings: ['- [C2 read] [correctness] The guard and the filter (`src/api/stock.ts:2-3`).'] });
+  const partly = await codes({ findings: [finding('[C2 read] [correctness]', 'The guard and the filter', 'src/api/stock.ts:2-3')] });
   assert.deepEqual(partly.codes, ['not-changed']);
   assert.match(partly.text, /does not change every line of 2-3 of src\/api\/stock\.ts/);
-  const tagged = await codes({ findings: ['- [C2 read] [correctness] [pre-existing] The filter still compares with 10 (`src/api/stock.ts:3`).'] });
+  const tagged = await codes({ findings: [finding('[C2 read] [correctness] [pre-existing]', 'The filter still compares with 10', 'src/api/stock.ts:3')] });
   assert.deepEqual(tagged.codes, []);
   assert.deepEqual([tagged.json.review.commentsOnChangedLines, tagged.json.review.preExisting], [0, 1]);
 
-  // exactly one citation, and it closes the finding
-  const none = await codes({ findings: ['- [C4 ran] [criteria] The threshold is ignored (`$ npm test -- -t threshold`).'] });
+  // a citation closes the finding: it is the place of the comment
+  const none = await codes({ findings: [finding('[C4 ran] [criteria]', 'The threshold is ignored, as `$ npm test -- -t threshold` shows', '')] });
   assert.deepEqual(none.codes, ['review-citation']);
   assert.match(none.text, /Finding 1 \(line \d+\) carries no citation\./);
-  const two = await codes({ findings: ['- [C2 read] [correctness] Both places (`src/api/stock.ts:2`, `src/api/stock.ts:6`).'] });
-  assert.deepEqual(two.codes, ['review-citation']);
-  assert.match(two.text, /carries 2 citations; a review finding is a comment on one place\./);
-  const middle = await codes({ findings: ['- [C2 read] [correctness] At `src/api/stock.ts:2` an empty list throws.'] });
+  // a comment may name another place on the way; the last citation is where it is put
+  const two = await codes({ findings: [finding('[C2 read] [correctness]', 'The guard here and the count at `src/api/stock.ts:6` disagree', 'src/api/stock.ts:2')] });
+  assert.deepEqual(two.codes, []);
+  assert.deepEqual([two.json.review.commentsOnChangedLines, two.json.counts.citations], [1, 2]);
+  const otherGone = await codes({ findings: [finding('[C2 read] [correctness]', 'The guard here and the count at `src/api/nowhere.ts:6` disagree', 'src/api/stock.ts:2')] });
+  assert.deepEqual(otherGone.codes, ['citation-file'], 'every place a comment names must be there');
+  const middle = await codes({ findings: [`${finding('[C2 read] [correctness]', 'At `src/api/stock.ts:2` an empty list throws', '')} I looked twice.`] });
   assert.deepEqual(middle.codes, ['citation-last']);
   assert.match(middle.text, /Fix: Move `src\/api\/stock\.ts:2` to the end of the finding/);
   // a citation that names no file or no line of the head commit, as in an investigation
-  const missing = await codes({ findings: ['- [C2 read] [correctness] Gone (`src/api/nowhere.ts:2`).', '- [C2 read] [correctness] Too far (`src/api/stock.ts:99`).'] });
+  const missing = await codes({ findings: [finding('[C2 read] [correctness]', 'Gone', 'src/api/nowhere.ts:2'), finding('[C2 read] [correctness]', 'Too far', 'src/api/stock.ts:99')] });
   assert.deepEqual(missing.codes, ['citation-file', 'citation-line']);
   assert.match(missing.text, /Check the path: it is relative to the root of the PR worktree/);
   // C4 needs its command, shown under "## Checked"
-  const ran = await codes({ findings: ['- [C4 ran] [correctness] An empty list throws (`src/api/stock.ts:2`).'] });
+  const ran = await codes({ findings: [finding('[C4 ran] [correctness]', 'An empty list throws', 'src/api/stock.ts:2').replace('I read this at `HEAD` and followed it by hand; I have not run it. ', '')] });
   assert.deepEqual(ran.codes, ['command']);
-  assert.match(ran.text, /show what it printed under "## Checked"/);
+  assert.match(ran.text, /show what it printed under it in a fenced block of the finding, or under "## Checked"/);
   const notShown = await codes({ checked: 'Read every changed file.' });
   assert.deepEqual(notShown.codes, ['command-evidence']);
-  assert.match(notShown.text, /but "## Checked" does not show it/);
+  assert.match(notShown.text, /names the command `\$ npm test -- -t threshold`, and neither the finding nor "## Checked" shows what it printed\.\n {3}Fix: Show what it printed \(a few lines\) right under the command in a fenced block of the finding, or under "## Checked" add the line/);
+  // a comment that shows its command with what it printed has shown it: "## Checked" need not repeat it
+  const inBlock = (under: string[]): string => ['- [C4 ran] [criteria] The ticket asks that the threshold decides what counts as low, and the list still compares with `10`. I ran the threshold test and 1 test failed:', '', '  ```', '  $ npm test -- -t threshold', ...under.map((l) => `  ${l}`), '  ```', '', '  Did the same test fail when you ran it? (`src/api/stock.ts:6-7`)'].join('\n');
+  const shownThere = await codes({ findings: [inBlock(['1 failed, 2 passed'])], checked: 'Read every changed file.' });
+  assert.deepEqual(shownThere.codes, [], shownThere.text);
+  assert.deepEqual(parseReport(reviewReport({ findings: [inBlock(['1 failed, 2 passed'])] }), 'review').findings[0].shownCommands, ['npm test -- -t threshold']);
+  // the command alone shows nothing, and neither does a suggested change after it
+  const alone = await codes({ findings: [inBlock([])], checked: 'Read every changed file.' });
+  assert.deepEqual(alone.codes, ['command-evidence']);
+  assert.deepEqual(parseReport(reviewReport({ findings: [inBlock([]).replace("  Did the same", '  ```ts\n  const low = items.filter((n) => n < threshold);\n  ```\n\n  Did the same')] }), 'review').findings[0].shownCommands, []);
+
+  // one class for a finding: a second class tag is not posted as a word of the comment, and the check says which to keep
+  const twoTags = await codes({ findings: [finding('[C2 read] [criteria] [standards]', 'The ticket asks for a guard, and line 2 throws', 'src/api/stock.ts:2')] });
+  assert.deepEqual(twoTags.codes, ['class-two']);
+  assert.match(twoTags.text, /Finding 1 \(line \d+\) has two class tags, \[criteria\] and \[standards\]\.\n {3}Fix: A finding has one class\. Keep \[criteria\] when the ticket asks for it; else \[correctness\] when the result is wrong; else \[standards\]\./);
+  const twoParsed = parseReport(reviewReport({ findings: [finding('[C2 read] [criteria] [standards] [small]', 'The ticket asks for a guard, and line 2 throws', 'src/api/stock.ts:2')] }), 'review').findings[0].review!;
+  assert.deepEqual([twoParsed.klass, twoParsed.extraClass, twoParsed.small, twoParsed.comment.startsWith('The ticket asks')], ['criteria', '[standards]', true, true]);
 
   // every sensitive file is named under "Needs your eyes"
   const noEyes = await codes({ eyes: null });
@@ -244,7 +356,7 @@ test('the second reading works as for an investigation: the prompt points at the
   assert.equal(p.code, 0, p.stderr);
   assert.match(p.stdout, new RegExp(`^Second reading of review ${id}: Review of acme/app#7\\n`));
   assert.ok(p.stdout.includes(`The code the findings cite (the pull request's head commit; read only, never edit it): ${prWorktreeDir(id)}`));
-  assert.match(p.stdout, /read what the report's "## Checked" shows for it/);
+  assert.match(p.stdout, /read what the finding's own block or the report's "## Checked" shows for it/);
   assert.match(p.stdout, /"holds" for every finding is a fine result when it is true\. Do not look for something to fault\./);
   const ids = parseReport(reviewReport(), 'review').findings.map((f) => f.id);
   fs.writeFileSync(readerDraftPath(id), JSON.stringify({ version: 1, investigation: id, verdicts: [{ id: ids[0], verdict: 'holds', why: 'line 2 throws on an empty list' }, { id: ids[1], verdict: 'does not hold', why: 'the test output shows no threshold case' }, { id: ids[2], verdict: 'holds', why: 'console.log on line 2' }] }));
@@ -253,13 +365,142 @@ test('the second reading works as for an investigation: the prompt points at the
   const blocked = await run('check', id);
   assert.equal(blocked.code, 1);
   assert.match(blocked.stdout, /Finding 2 \(line \d+\): the second reader says it does not hold/);
-  assert.match(blocked.stdout, /or move it to "## Not checked"\. If you fix the evidence instead/);
+  assert.match(blocked.stdout, /Fix: Open what the reader names\. If the reader is right, take the finding out of "## Findings" \(a sentence under "## Not checked" can keep what is still worth knowing\), or change the comment so that it says only what the evidence shows\. A lower label alone changes nothing: the label is not posted, the comment is\. A changed comment is read again: harness investigate verify /);
+  // a lower label posts the same words: in a review it does not settle a verdict that is not "holds"
+  fs.writeFileSync(reportPath(id), reviewReport({ findings: [DEFAULT_FINDINGS[0], DEFAULT_FINDINGS[1].replace('[C4 ran]', '[C2 read]'), DEFAULT_FINDINGS[2]] }));
+  const lowered = JSON.parse((await run('check', id, '--json')).stdout);
+  assert.ok((lowered.problems as Array<{ code: string }>).some((x) => x.code === 'verdict-not-holds'), JSON.stringify(lowered.problems));
+  assert.equal(lowered.secondReading.downgraded, 0);
   // the finding leaves the report: the check passes, and the reading is counted
-  const kept = reviewReport().split('\n').filter((l) => !l.includes('threshold of the second criterion')).join('\n').replace('```\n$ npm test -- -t threshold\n1 failing\n```', 'No commands were run.');
+  const kept = reviewReport({ findings: [DEFAULT_FINDINGS[0], DEFAULT_FINDINGS[2]], checked: 'Read every changed file and the tests of the stock module. No commands were run.' });
   fs.writeFileSync(reportPath(id), kept);
   const pass = await run('check', id);
   assert.equal(pass.code, 0, pass.stdout);
   assert.match(pass.stdout, /Second reading: a second reader \(the harness has no record of which session\); 2 findings hold, 1 removed after the reading\./);
+});
+
+test('the second reader also reads each comment as its author would: a sentence that would sting is reworded, and the reworded finding is read again', async () => {
+  // a comment the word rules let through: no stock phrase in it
+  const sting = DEFAULT_FINDINGS[0].replace('With an empty list,', 'A little thought about empty lists would have gone a long way here: with one,');
+  fs.writeFileSync(reportPath(id), reviewReport({ findings: [sting, DEFAULT_FINDINGS[1]] }));
+  // the words alone pass (what is left comes from the reading of the test before: verdicts for other texts)
+  assert.deepEqual(JSON.parse((await run('check', id, '--json')).stdout).problems.map((x: { code: string }) => x.code).filter((c: string) => !c.startsWith('verdict-')), []);
+  const p = await run('verify', id);
+  assert.match(p.stdout, / {2}4\. Then read the comment once as the person who wrote the code would read it\. If a sentence would sting \(it blames the author,\n/);
+  assert.match(p.stdout, / {5}gives an order, talks down, calls the code a name such as "ugly" or "a hack", asks a question that is really a criticism,\n/);
+  assert.match(p.stdout, /add "wording" to its entry: that sentence, and a\n {5}few words why\. Leave it out when the comment reads fine, which is the usual case\.\n/);
+  assert.match(p.stdout, /An entry carries "wording": "<the sentence, and why>" as well only when a sentence would sting \(step 4\)\. Most do not\./);
+  assert.doesNotMatch(p.stdout, /Do not judge style/);
+  const ids = parseReport(reviewReport({ findings: [sting, DEFAULT_FINDINGS[1]] }), 'review').findings.map((f) => f.id);
+  const said = '"A little thought about empty lists would have gone a long way here": tells the author they did not think';
+  fs.writeFileSync(readerDraftPath(id), JSON.stringify({ version: 1, investigation: id, verdicts: [{ id: ids[0], verdict: 'holds', why: 'line 2 throws on an empty list', wording: said }, { id: ids[1], verdict: 'holds', why: 'the test output shows it' }] }));
+  const acc = await run('verify', id, '--from', readerDraftPath(id));
+  assert.equal(acc.code, 0, acc.stderr + acc.stdout);
+  assert.ok(acc.stdout.includes(`  Finding 1 may sting its author: ${said}\n`));
+  // true, and still not ready to post
+  const blocked = await run('check', id);
+  assert.equal(blocked.code, 1);
+  assert.ok(blocked.stdout.replace(/\(line \d+\)/, '(line 14)').includes(`Finding 1 (line 14): the second reader found that it may sting its author (${said}).\n   Fix: Say that sentence another way: what the code does, the facts behind the judgement, the idea as an idea. The reworded finding is then read again: harness investigate verify ${id}\n`), blocked.stdout);
+  // reworded, it is a new text: it has no verdict until it is read again
+  fs.writeFileSync(reportPath(id), reviewReport({ findings: [DEFAULT_FINDINGS[0], DEFAULT_FINDINGS[1]] }));
+  const reworded = await run('check', id);
+  assert.equal(reworded.code, 1);
+  assert.match(reworded.stdout, /Finding 1 \(line \d+\) has no verdict from the second reader: it is new, or its wording changed after the reading\./);
+  assert.doesNotMatch(reworded.stdout, /may sting/);
+});
+
+test('the second reader may doubt one detail of a finding that holds: it is settled before the finish, and the changed finding is read again', async () => {
+  // true in its point, and one sentence says more than anyone saw
+  const far = DEFAULT_FINDINGS[0].replace('would get an error page.', 'would get an error page, and so would every other page of the shop.');
+  const parts = { findings: [far, DEFAULT_FINDINGS[1]] };
+  fs.writeFileSync(reportPath(id), reviewReport(parts));
+  const p = await run('verify', id);
+  assert.match(p.stdout, / {5}If the finding holds and one detail in it says more than the evidence shows \(a number, a consequence, an "always"\), say "holds"\n/);
+  assert.match(p.stdout, / {5}and add "doubt" to its entry: that sentence, and what the evidence shows\. Only with a concrete reason; most findings have none\.\n/);
+  assert.match(p.stdout, /An entry carries "doubt": "<the sentence, and what the evidence shows>" as well only when the finding holds and one detail in it goes too far \(step 1\)\./);
+  assert.match(p.stdout, /A "wording" or a "doubt" is at most 500 characters: quote the sentence, then say why in a few words\./);
+  const ids = parseReport(reviewReport(parts), 'review').findings.map((f) => f.id);
+  const said = '"and so would every other page of the shop": only the stock page calls this list';
+  const draft = (verdict: string): string => JSON.stringify({ version: 1, investigation: id, verdicts: [{ id: ids[0], verdict, why: 'line 2 throws on an empty list', doubt: said }, { id: ids[1], verdict: 'holds', why: 'the test output shows it' }] });
+  fs.writeFileSync(readerDraftPath(id), draft('holds'));
+  const acc = await run('verify', id, '--from', readerDraftPath(id));
+  assert.equal(acc.code, 0, acc.stderr + acc.stdout);
+  assert.ok(acc.stdout.includes(`  Finding 1 holds, with a doubt about one detail: ${said}\n`), acc.stdout);
+  const blocked = await run('check', id);
+  assert.equal(blocked.code, 1);
+  assert.deepEqual(JSON.parse((await run('check', id, '--json')).stdout).problems.map((x: { code: string }) => x.code), ['reader-doubt']);
+  assert.ok(blocked.stdout.replace(/\(line \d+\)/, '(line 14)').includes(`Finding 1 (line 14): the second reader says it holds, and doubts one detail (${said}).\n   Fix: Check that detail: read the line again or run the case. Then say only what you saw, or take the sentence out. If the detail is right, show in the comment how you know. The changed finding is read again: harness investigate verify ${id}\n`), blocked.stdout);
+  // a finding that does not hold is dealt with as a whole: no doubt is kept for it
+  fs.writeFileSync(readerDraftPath(id), draft('does not hold'));
+  assert.equal((await run('verify', id, '--from', readerDraftPath(id))).code, 0);
+  assert.deepEqual(JSON.parse((await run('check', id, '--json')).stdout).problems.map((x: { code: string }) => x.code), ['verdict-not-holds']);
+  // the sentence taken out: a new text, which is read again
+  fs.writeFileSync(readerDraftPath(id), draft('holds'));
+  assert.equal((await run('verify', id, '--from', readerDraftPath(id))).code, 0);
+  fs.writeFileSync(reportPath(id), reviewReport({ findings: [DEFAULT_FINDINGS[0], DEFAULT_FINDINGS[1]] }));
+  assert.deepEqual(JSON.parse((await run('check', id, '--json')).stdout).problems.map((x: { code: string }) => x.code), ['verdict-missing']);
+});
+
+test('the second reader sees the line each comment is posted on and may name another: the comment is moved there, and when nothing else changed it needs no new reading', async () => {
+  // true, and on the wrong line: the comment is about the `return` on line 7 and cites the line above it
+  const wrong = finding('[C2 read] [correctness]', 'On line 6 `count` returns the length of the whole list, and the ticket asks for the low items only', 'src/api/stock.ts:6');
+  const parts = { findings: [wrong, DEFAULT_FINDINGS[0]] };
+  fs.writeFileSync(reportPath(id), reviewReport(parts));
+  const p = await run('verify', id);
+  assert.equal(p.code, 0, p.stdout + p.stderr);
+  assert.match(p.stdout, / {5}The comment is posted on the line of its last citation \("posted at" below shows that line as it is in the code\)\.\n/);
+  assert.match(p.stdout, / {5}and add "place": "<path>:<line>" to its entry, the line it belongs on\.\n/);
+  assert.ok(p.stdout.includes('     posted at src/api/stock.ts:6, which reads: export function count(items: number[]): number {\n'), p.stdout);
+  assert.ok(p.stdout.includes("     posted at src/api/stock.ts:2, which reads: if (!items.length) throw new Error('empty');\n"), p.stdout);
+  assert.match(p.stdout, /An entry carries "place": "<path>:<line>" as well only when the finding holds and belongs on another line than the one it is posted at \(step 1\)\./);
+  const ids = parseReport(reviewReport(parts), 'review').findings.map((f) => f.id);
+  const draft = (place: unknown, verdict = 'holds') => JSON.stringify({ version: 1, investigation: id, verdicts: [{ id: ids[0], verdict, why: 'the return is on line 7; line 6 is the signature', place }, { id: ids[1], verdict: 'holds', why: 'line 2 throws on an empty list' }] });
+  // a place is a line that is there
+  for (const [place, said] of [['src/api/nowhere.ts:7', /Entry 1 \(finding 1\): "place" names src\/api\/nowhere\.ts, and there is no such file in the PR worktree\./], ['src/api/stock.ts:99', /Entry 1 \(finding 1\): "place" names line 99 of src\/api\/stock\.ts, which has 8 lines\./], ['line 7', /Entry 1 \(finding 1\): "place" is a path in the pull request and a line, for example "src\/orders\.ts:35"/], ['../app/src/api/stock.ts:7', /there is no such file in the PR worktree/]] as const) {
+    fs.writeFileSync(readerDraftPath(id), draft(place));
+    const refused = await run('verify', id, '--from', readerDraftPath(id));
+    assert.equal(refused.code, 1, String(place));
+    assert.match(refused.stdout, said);
+  }
+  // the place the finding already has is no correction, and neither is one on a finding that does not hold
+  fs.writeFileSync(readerDraftPath(id), draft('app/src/api/stock.ts:6'));
+  assert.equal((await run('verify', id, '--from', readerDraftPath(id))).code, 0);
+  assert.equal((await run('check', id)).code, 0);
+  fs.writeFileSync(readerDraftPath(id), draft('src/api/stock.ts:7', 'does not hold'));
+  assert.equal((await run('verify', id, '--from', readerDraftPath(id))).code, 0);
+  assert.deepEqual(JSON.parse((await run('check', id, '--json')).stdout).problems.map((x: { code: string }) => x.code), ['verdict-not-holds']);
+
+  fs.writeFileSync(readerDraftPath(id), draft('`src/api/stock.ts:7`'));
+  const acc = await run('verify', id, '--from', readerDraftPath(id));
+  assert.equal(acc.code, 0, acc.stdout + acc.stderr);
+  assert.ok(acc.stdout.includes('  Finding 1 holds, and its comment belongs on src/api/stock.ts:7: the return is on line 7; line 6 is the signature\n'), acc.stdout);
+  const blocked = await run('check', id);
+  assert.equal(blocked.code, 1);
+  assert.ok(
+    blocked.stdout.replace(/\(line \d+\)/, '(line 14)').includes(
+      'Finding 1 (line 14): the second reader says it holds and that the comment belongs on `src/api/stock.ts:7`, not on `src/api/stock.ts:6` ("the return is on line 7; line 6 is the signature").\n' +
+        `   Fix: Open both lines. If the reader is right, end the finding with \`src/api/stock.ts:7\` and correct any "line 6" in its words; when nothing else changes, it needs no new reading. If you change more, or you think the reader is wrong, have it read again: harness investigate verify ${id}\n`,
+    ),
+    blocked.stdout,
+  );
+  assert.deepEqual(JSON.parse((await run('check', id, '--json')).stdout).problems.map((x: { code: string }) => x.code), ['reader-place']);
+  // moved to another line than the reader named: still not where it belongs
+  fs.writeFileSync(reportPath(id), reviewReport({ findings: [wrong.replace('src/api/stock.ts:6', 'src/api/stock.ts:8'), DEFAULT_FINDINGS[0]] }));
+  const elsewhere = await run('check', id);
+  assert.match(elsewhere.stdout, /Finding 1 \(line \d+\): the second reader says the comment belongs on `src\/api\/stock\.ts:7`, and it now ends with `src\/api\/stock\.ts:8`\./);
+  // moved there with other words changed too: a new text, read again
+  fs.writeFileSync(reportPath(id), reviewReport({ findings: [wrong.replace('src/api/stock.ts:6', 'src/api/stock.ts:7').replace('the low items only', 'something else'), DEFAULT_FINDINGS[0]] }));
+  assert.deepEqual(JSON.parse((await run('check', id, '--json')).stdout).problems.map((x: { code: string }) => x.code), ['verdict-missing']);
+  // moved there, the line number in its words corrected, nothing else: the verdict stands
+  const moved = wrong.replace('src/api/stock.ts:6', 'src/api/stock.ts:7').replace('On line 6', 'On line 7');
+  fs.writeFileSync(reportPath(id), reviewReport({ findings: [moved, DEFAULT_FINDINGS[0]] }));
+  const pass = await run('check', id);
+  assert.equal(pass.code, 0, pass.stdout);
+  assert.match(pass.stdout, /Second reading: a second reader \(the harness has no record of which session\); 2 findings hold, 1 moved to the line the reader named\./);
+  assert.ok(pass.stdout.includes('    1. src/api/stock.ts:7   return items.length;\n'), pass.stdout);
+  // the label still cannot be raised on the way
+  fs.writeFileSync(reportPath(id), reviewReport({ findings: [moved.replace('[C2 read]', '[C3 traced]'), DEFAULT_FINDINGS[0]] }));
+  assert.deepEqual(JSON.parse((await run('check', id, '--json')).stdout).problems.map((x: { code: string }) => x.code), ['label-raised']);
 });
 
 test('finish writes the review and the draft from the checked report, removes the worktree and posts nothing', async () => {
@@ -284,12 +525,13 @@ test('finish writes the review and the draft from the checked report, removes th
   // the body: the summary, then the pre-existing finding under its own heading; a mention notifies nobody
   assert.equal(
     d.body,
-    'The count works; thanks `@alice` and `@acme/backend`. Two things need a change: the empty list, and the threshold.\n\n**Pre-existing (on lines this pull request does not change)**\n- `src/util.ts:2` **Team standards** (read in the code): The module logs with console.log; the team rule is the shared logger.',
+    `The count works; thanks \`@alice\` and \`@acme/backend\`. Two things need a change: the empty list, and the threshold.\n\n**Also noticed, in code this pull request does not change:**\n- \`src/util.ts:2\` ${COMMENT_LOGGER}`,
   );
+  // each comment is the finding in the reviewer's own words and paragraphs: no label, no tag, and a command without its "$ "
   assert.deepEqual(d.comments, [
-    { path: 'src/api/stock.ts', line: 2, body: '**Correctness** (traced through the code): An empty list now throws instead of returning an empty array.', klass: 'correctness', preExisting: false },
-    { path: 'src/api/stock.ts', line: 7, body: '**Acceptance criteria** (ran it): The threshold of the second criterion is still ignored (`$ npm test -- -t threshold`). Lines 6 to 7.', klass: 'criteria', preExisting: false },
-    { path: 'src/util.ts', line: 2, body: '**Team standards** (read in the code): The module logs with console.log; the team rule is the shared logger.', klass: 'standards', preExisting: true },
+    { path: 'src/api/stock.ts', line: 2, body: COMMENT_EMPTY, klass: 'correctness', preExisting: false },
+    { path: 'src/api/stock.ts', line: 7, body: `${COMMENT_THRESHOLD} (lines 6 to 7)`, klass: 'criteria', preExisting: false },
+    { path: 'src/util.ts', line: 2, body: COMMENT_LOGGER, klass: 'standards', preExisting: true },
   ]);
   assert.ok(parseDraft(text).ok, 'the draft has exactly the shape the send takes');
   const md = fs.readFileSync(reviewMdPath(id), 'utf8');
@@ -347,4 +589,46 @@ test('a mention outside code is put in backticks; code, addresses and file paths
   assert.equal(noMentions('ping @alice and @acme/team-a.'), 'ping `@alice` and `@acme/team-a`.');
   assert.equal(noMentions('`@Injectable()` stays, mail a@example.test stays, see src/@types/x.d.ts'), '`@Injectable()` stays, mail a@example.test stays, see src/@types/x.d.ts');
   assert.equal(noMentions('```\n@alice\n```\n@bob'), '```\n@alice\n```\n`@bob`');
+});
+
+test('what is posted reads as a person wrote it: the report\'s markers are taken out of the summary and every comment', () => {
+  assert.equal(withoutMarkers('[C3 traced] [correctness] The list throws when empty.'), 'The list throws when empty.');
+  assert.equal(withoutMarkers('Two problems [C4 ran], one [pre-existing] [standards] note.'), 'Two problems, one note.');
+  assert.equal(withoutMarkers('- [C2 read] The log line'), '- The log line');
+  assert.equal(withoutMarkers('An array like [1, 2] and a link [docs](https://example.test) stay.'), 'An array like [1, 2] and a link [docs](https://example.test) stay.');
+  assert.ok(!/\[C\d|\[(correctness|criteria|standards|pre-existing)\]/i.test(withoutMarkers('[C1 stated][criteria] a\n[C5 reproduced] [Standards] b')));
+  // [small] and the "$ " that marks a command are the report's too; a fenced block is code and goes out as written
+  assert.equal(withoutMarkers('[small] I ran `$ npm test -- -t stock` and `$x` stayed.'), 'I ran `npm test -- -t stock` and `$x` stayed.');
+  assert.equal(withoutMarkers('a [small] b\n```sh\n$ echo "[small] [C2 read]"\n```\n[criteria] c'), 'a b\n```sh\n$ echo "[small] [C2 read]"\n```\nc');
+});
+
+test('what is posted keeps the comment\'s paragraphs: a range is named in its own sentence, a suggested change goes out as written, a finding outside the change is one list item', async () => {
+  const again = await run('start', '--pr', PR_URL);
+  assert.equal(again.code, 0, again.stderr);
+  const block = ['  ```suggestion', '  export const TTL = 600;', '  ```'].join('\n');
+  fs.writeFileSync(
+    reportPath(id),
+    reviewReport({
+      verdict: 'Request changes: the count and the session lifetime.',
+      findings: [
+        ['- [C3 traced] [correctness] For a list of `[3, 12]` the count says `2` and the low list holds one item. I read this and followed it by hand; I have not run it.', '', '  I think this needs fixing before it merges. Is the count meant to be of all items? (`src/api/stock.ts:6-7`)'].join('\n'),
+        ['- [C2 read] [criteria] The session now lasts `3600` seconds, and the ticket asks for `600`. I read this in the diff; I have not run it. Could we set it back? I think this needs fixing before it merges. Is one hour wanted somewhere else?', '', block, '', '  (`src/auth/session.ts:1`)'].join('\n'),
+        ["- [C2 read] [standards] [pre-existing] This module logs with `console.log`, and the team's rule is the shared logger. I read this in the file; I have not run it.", '', '  It was there before this change, so it can wait for a follow-up. Is this module left out of the rule on purpose? (`src/util.ts:2`)'].join('\n'),
+      ],
+      checked: 'Read every changed file. No commands were run.',
+    }),
+  );
+  const r = await run('finish', id);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  const d = JSON.parse(fs.readFileSync(reviewDraftPath(id), 'utf8'));
+  const old = "This module logs with `console.log`, and the team's rule is the shared logger. I read this in the file; I have not run it.\n\nIt was there before this change, so it can wait for a follow-up. Is this module left out of the rule on purpose?";
+  assert.deepEqual(d.comments, [
+    { path: 'src/api/stock.ts', line: 7, body: 'For a list of `[3, 12]` the count says `2` and the low list holds one item. I read this and followed it by hand; I have not run it.\n\nI think this needs fixing before it merges. Is the count meant to be of all items?\n\nThis is about lines 6 to 7.', klass: 'correctness', preExisting: false },
+    { path: 'src/auth/session.ts', line: 1, body: 'The session now lasts `3600` seconds, and the ticket asks for `600`. I read this in the diff; I have not run it. Could we set it back? I think this needs fixing before it merges. Is one hour wanted somewhere else?\n\n```suggestion\nexport const TTL = 600;\n```', klass: 'criteria', preExisting: false },
+    { path: 'src/util.ts', line: 2, body: old, klass: 'standards', preExisting: true },
+  ]);
+  // in the body the finding is one list item: its second paragraph is indented, so it stays in the item
+  assert.ok(d.body.endsWith(`\n\n**Also noticed, in code this pull request does not change:**\n\n- \`src/util.ts:2\` ${old.replace('\n\n', '\n\n  ')}`), d.body);
+  assert.ok(parseDraft(JSON.stringify(d)).ok);
+  assert.deepEqual(posted, []);
 });

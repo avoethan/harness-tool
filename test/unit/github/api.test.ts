@@ -12,7 +12,7 @@ import * as path from 'node:path';
 import { tempHome, gitRepo } from '../lifecycle/helpers';
 import { setHttpGet, type HttpGet } from '../../../src/lib/http';
 import { defaultConfig, saveConfig } from '../../../src/lib/config';
-import { checkGithubBaseUrl, configuredGithubHost, GITHUB_COM, githubGet, githubGetPaged, githubHostOf, githubNextLink, githubStatusHint, headerSafeToken, parseGithubPrUrl, type GithubHost } from '../../../src/github/api';
+import { checkGithubBaseUrl, configuredGithubHost, GITHUB_COM, githubGet, githubGetPaged, githubHostOf, githubNextLink, githubStatusHint, headerSafeToken, neededPermissions, parseGithubPrUrl, tokenExpiry, daysUntil, type GithubHost } from '../../../src/github/api';
 
 // Any HTTP call not mocked by a test fails here instead of reaching the network.
 setHttpGet(async () => {
@@ -317,4 +317,21 @@ test("a refusal carries GitHub's own reason, cleaned: one line, short, quoted, n
   } finally {
     setHttpGet(restore);
   }
+});
+
+test('the token\'s end date is read from GitHub\'s header, and nothing else is taken for one', () => {
+  const now = new Date('2026-12-07T12:00:00Z');
+  const d = tokenExpiry({ 'github-authentication-token-expiration': '2026-12-15 00:00:00 UTC' });
+  assert.equal(d?.toISOString(), '2026-12-15T00:00:00.000Z');
+  assert.equal(daysUntil(d!, now), 7);
+  assert.equal(tokenExpiry({ 'github-authentication-token-expiration': '2027-03-01 08:30:00 +0100' })?.toISOString(), '2027-03-01T07:30:00.000Z');
+  assert.equal(tokenExpiry({}), null);
+  assert.equal(tokenExpiry({ 'github-authentication-token-expiration': 'soon; rm -rf /' }), null);
+});
+
+test('a refusal names the permission GitHub asked for, and only permission names', () => {
+  assert.equal(neededPermissions({ 'x-accepted-github-permissions': 'issues=read; pull_requests=read' }), ' For this call GitHub accepts a token with: issues=read, or pull requests=read.');
+  assert.equal(neededPermissions({ 'x-accepted-github-permissions': 'contents=read,pull_requests=write' }), ' For this call GitHub accepts a token with: contents=read and pull requests=write.');
+  assert.equal(neededPermissions({ 'x-accepted-github-permissions': '$(evil)' }), '');
+  assert.equal(neededPermissions({}), '');
 });
