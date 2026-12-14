@@ -53,7 +53,7 @@ export async function main(argv: string[]): Promise<number> {
   const repoId = repoIdFor(root);
   const task = flagStr(p, 'task') ?? getCurrentTask(repoId);
   if (!task) {
-    process.stderr.write('No current task for this repo. Run `harness intake --from <file|->` (team) or `harness task claim <id>` (personal), or pass --task <id>.\n');
+    process.stderr.write('No current task for this repo. Run `harness intake --from <file|->` (team) or `harness task claim <id>` (personal), or pass --task <id>. For a change that belongs to no task (the gate runs it as "adhoc"): --task adhoc.\n');
     return 1;
   }
   if (!validId(task)) {

@@ -369,7 +369,9 @@ const LEARN_TASK_TIME: string[] = ['learn cycle', 'learn retro', 'learn gc', 'le
 /**
  * Investigation mode: every verb reads, or writes only the investigation's own record and its inbox folder (never a
  * bare `investigate`). A review (`start --pr`) also fetches one commit into the local repository and adds a detached
- * worktree in that folder, which `finish` and `close` remove; nothing here posts anything.
+ * worktree in that folder, which `finish` and `close` remove; nothing here posts anything. `verify --run` starts one
+ * headless session of the agent's own command line as the second reader (src/investigate/readerrun.ts): it uses the
+ * user's plan for one short reading, and what that session may do is what the user's own permissions and hooks allow.
  */
 const INVESTIGATE_TASK_TIME: string[] = ['investigate start', 'investigate check', 'investigate verify', 'investigate finish', 'investigate close', 'investigate show', 'investigate list'];
 export const TASK_TIME_HARNESS: readonly string[] = [...CORE_TASK_TIME, ...JIRA_TASK_TIME, ...GITHUB_TASK_TIME, ...STANDARDS_TASK_TIME, ...LEARN_TASK_TIME, ...INVESTIGATE_TASK_TIME];

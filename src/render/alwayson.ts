@@ -224,8 +224,11 @@ function assemble(sections: Section[], counts: Map<string, number>): string {
   return out.join('\n');
 }
 
-/** How pull request feedback is handled: read it with the harness, act in the working tree, leave GitHub to the user. */
-export const PR_FEEDBACK_LINE = '- PR feedback: `harness github status <PR url>`, then fix, gate, hand over; never push, merge or reply.';
+/**
+ * How pull request feedback is handled: read it with the harness, do what its own "Next" lines say (failing checks:
+ * fix, gate, hand over; comments: `harness investigate start --replies`, which drafts the replies), leave GitHub to the user.
+ */
+export const PR_FEEDBACK_LINE = '- PR feedback: `harness github status <PR url>`, then follow its Next lines; never push, merge or reply yourself.';
 /** The one always-on line of the investigation mode (there is no skill: `harness investigate start` prints the steps). */
 export const INVESTIGATE_POINTER = '- Spike or investigation (no code change): run `harness investigate start` (read-only; it prints the steps).';
 

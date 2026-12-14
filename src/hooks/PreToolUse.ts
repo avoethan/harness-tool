@@ -29,7 +29,8 @@ import { instrument } from '../lib/log';
 import { agentHome, harnessHome, manifestPath, packageRoot, sharedSkillsHome, subPath, userHome } from '../lib/paths';
 import { getPhase } from '../lib/session';
 import { phaseForRepo } from '../intake/phase';
-import { argvToCommand, evaluate, type GuardDecision, type GuardInput } from '../guard';
+import { argvToCommand, evaluate, patchPaths, type GuardDecision, type GuardInput } from '../guard';
+import { WRITE_TOOL_RE } from '../guard/rails';
 import { recordSubmit, submittedBundleId } from '../judgment/submits';
 import { noteInvestigateCall } from '../investigate/who';
 
@@ -140,7 +141,7 @@ export async function handle(input: HookInput, ctx: HookContext): Promise<HookRe
   if (decision.decision === 'deny') return { exitCode: 2, stderr: decision.reason };
   noteSubmit(input, ctx);
   // who checked an investigation report and who handed its second reading over (src/investigate/who.ts)
-  noteInvestigateCall(commandOf(input), { sessionId: ctx.sessionId, agent: ctx.agent, tool: String(input.tool_name ?? ''), transcriptPath: typeof input.transcript_path === 'string' ? input.transcript_path : undefined, agentId: typeof input.agent_id === 'string' ? input.agent_id : undefined });
+  noteInvestigateCall(commandOf(input), { sessionId: ctx.sessionId, agent: ctx.agent, tool: String(input.tool_name ?? ''), transcriptPath: typeof input.transcript_path === 'string' ? input.transcript_path : undefined, agentId: typeof input.agent_id === 'string' ? input.agent_id : undefined }, filesOf(input), typeof input.cwd === 'string' && input.cwd ? input.cwd : null);
   // `ask`: the agent's own permission prompt puts this one call to the user (the PreToolUse
   // `permissionDecision: ask` every agent reads in the Claude shape); exit 0 carries the JSON.
   if (decision.decision === 'ask') {
@@ -176,6 +177,16 @@ function machineAgentWrites(): 'prompt' | 'user' | null {
 /** The PreToolUse JSON that asks the user to approve the call, in the shape Claude, Devin and Codex read. */
 export function askOutput(reason: string): Record<string, unknown> {
   return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: reason } };
+}
+
+/** The files a write or edit tool names (its path fields, the paths of a patch); none for any other tool: reading a file is not writing it. */
+function filesOf(input: HookInput): string[] {
+  if (!WRITE_TOOL_RE.test(String(input.tool_name ?? ''))) return [];
+  const ti = (input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {}) as Record<string, unknown>;
+  const out: string[] = [];
+  for (const k of ['file_path', 'path', 'notebook_path', 'target_file', 'TargetFile', 'filename']) if (typeof ti[k] === 'string' && ti[k]) out.push(ti[k] as string);
+  for (const k of ['patch', 'input', 'content']) if (typeof ti[k] === 'string' && /^\*\*\* (?:Begin Patch|Add File|Update File)|^diff --git /m.test(ti[k] as string)) out.push(...patchPaths(ti[k] as string));
+  return out.slice(0, 50);
 }
 
 /** The command line of a shell tool call: a `command` string, an argv array (Codex), or `cmd`/`script` (Devin). */

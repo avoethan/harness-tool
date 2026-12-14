@@ -3,8 +3,12 @@
  * PUT over `node:https`, with the company certificate authorities of
  * `./tlsca`, a timeout, and a body cap. A redirect is never followed (node
  * does not follow one, and every caller reports it instead). Each has a test
- * seam (`setHttpGet`, `setHttpPost`, `setHttpPut`), so the test suite never
- * reaches the network.
+ * seam (`setHttpGet`, `setHttpPost`, `setHttpPut`, `setHttpQuery`), so the
+ * test suite never reaches the network.
+ *
+ * A read that has to travel as a POST (GitHub's GraphQL API takes a query in
+ * a JSON body) goes through `httpQueryOnce`, a seam of its own: what a test
+ * or a stand-in sees on `httpPostOnce` is then only ever a write.
  *
  * Callers pin the host themselves (src/intake/jira.ts `jiraGet`,
  * src/github/api.ts `githubGet`); nothing here knows a token from any other
@@ -105,4 +109,17 @@ export function setHttpPost(fn: HttpPost): HttpPost {
 /** One POST through the current HTTP layer. */
 export function httpPostOnce(url: string, headers: Record<string, string>, body: string, timeoutMs: number): Promise<HttpResponse> {
   return httpPost(url, headers, body, timeoutMs);
+}
+
+let httpQuery: HttpPost = defaultHttpPost;
+/** Tests replace the layer for reads that travel as a POST; returns the previous one. */
+export function setHttpQuery(fn: HttpPost): HttpPost {
+  const prev = httpQuery;
+  httpQuery = fn;
+  return prev;
+}
+
+/** One read that travels as a JSON POST (a GraphQL query). Never used for a write: see src/github/api.ts `githubGraphqlRead`. */
+export function httpQueryOnce(url: string, headers: Record<string, string>, body: string, timeoutMs: number): Promise<HttpResponse> {
+  return httpQuery(url, headers, body, timeoutMs);
 }

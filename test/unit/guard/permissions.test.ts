@@ -55,8 +55,8 @@ test('harness github token is denied in the rendered rules of all three agents, 
     assert.ok(!p.claude.deny.includes('Bash(harness github)') && !p.claude.deny.includes('Bash(harness github *)') && !p.devin.deny.includes('Exec(harness github)'), `the whole github command is not denied (${setting})`);
     // Workstream R: `github review` asks (the review send); `github status` is still neither denied nor asked
     assert.ok(!p.claude.deny.some((d) => d.includes('harness github status')) && !p.claude.ask.some((a) => a.includes('harness github status')) && !p.devin.ask.some((a) => a.includes('harness github status')), `github status neither denied nor asked (${setting})`);
-    assert.deepEqual(p.claude.ask.filter((a) => a.includes('harness github')), ['Bash(harness github review)', 'Bash(harness github review *)'], `the only github ask is the review send (${setting})`);
-    assert.deepEqual(p.devin.ask.filter((a) => a.includes('harness github')), ['Exec(harness github review)'], `devin: the only github ask is the review send (${setting})`);
+    assert.deepEqual(p.claude.ask.filter((a) => a.includes('harness github')), ['Bash(harness github review)', 'Bash(harness github review *)', 'Bash(harness github replies)', 'Bash(harness github replies *)'], `the only github asks are the two sends: a review, the replies (${setting})`);
+    assert.deepEqual(p.devin.ask.filter((a) => a.includes('harness github')), ['Exec(harness github review)', 'Exec(harness github replies)'], `devin: the only github asks are the two sends (${setting})`);
     assert.ok(!p.claude.allow.includes('Bash(harness github *)') && !p.claude.allow.includes('Bash(harness github)'), `never the whole github command (${setting})`);
   }
 });

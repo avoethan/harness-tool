@@ -54,6 +54,8 @@ test('phase command: current task, --task, --session writes the session state to
   let r = await capture(() => phaseMain(['tests', '--repo', other]));
   assert.equal(r.code, 1);
   assert.match(r.stderr, /No current task/);
+  // a change that belongs to no task is gated as "adhoc", and the message says how to name it
+  assert.match(r.stderr, /For a change that belongs to no task \(the gate runs it as "adhoc"\): --task adhoc\./);
   r = await capture(() => phaseMain(['tests', '--repo', repo, '--session', 'sess-9']));
   assert.equal(r.code, 0, r.stderr);
   assert.match(r.stdout, /Task t-2: phase tests \(entry 1\)/);

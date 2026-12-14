@@ -6,6 +6,10 @@
  * refuses wrong use on its own as well: a draft outside the inbox, a link, a draft that is not the checked
  * one, another host, a closed or merged pull request, a head that moved.
  *
+ * `harness github replies send [<id>] [--dry-run] [--json]`: post the replies of a finished round of replies
+ * on the user's own pull request, each into its own thread (src/github/replies.ts). The guard asks the user for
+ * it when an agent runs it and allows `--dry-run`, which posts nothing. What cannot go out yet is held and said.
+ *
  * `harness github status [<PR url>] [--task <id>] [--json] [--no-comments]`: one pull request
  * read-only: its state, the checks on its head commit, its reviews and its comments, with what to do
  * next. The agent's (allowed without a prompt): it only reads, and only the configured GitHub host.
@@ -14,9 +18,10 @@
  * See src/github/README.md.
  *
  * Exit codes: 0 printed, posted, or the token kept, shown or removed; 1 GitHub could not be read or did
- * not take the review (unreachable, 401, 403, 404, 422, a redirect), or the draft is not the checked one, or
- * the pull request changed; 2 usage or not set up (no address and no linked pull request, an address or a
- * draft on another host, a draft outside the inbox, no token, a github.baseUrl that is not valid).
+ * not take the review or a reply (unreachable, 401, 403, 404, 422, a redirect), or the draft is not the checked
+ * one, or the pull request changed; 2 usage or not set up (no address and no linked pull request, an address or a
+ * draft on another host, a draft outside the inbox, no token, a github.baseUrl that is not valid); 4 a send that
+ * nobody approved (not in a terminal, and not through the approval prompt).
  */
 import { takeAsk } from '../lib/askrecord';
 import * as fs from 'node:fs';
@@ -25,7 +30,11 @@ import type { CommandMeta } from '../cli';
 import { flagStr, parseArgv, type Parsed } from '../lib/argv';
 import { GITHUB_BOOLEANS } from '../guard/rails';
 import { checkStillCurrent, loadDraft, payloadSecrets, postReview, renderPayload, reviewPayload, SEND_VERDICTS, type SendVerdict } from '../github/review';
-import { loadInvestigation, saveInvestigation } from '../investigate/store';
+import { checkInvestigation } from '../investigate/check';
+import { loadInvestigation, pickInvestigation, saveInvestigation, type Investigation, type RepliesFacts } from '../investigate/store';
+import { conversationSince, loadRepliesDraft, planSend, postReply, postedBody, renderPlan, repliesSecrets, weighConversation, type SendStep } from '../github/replies';
+import { readPrThreads } from '../github/threads';
+import { sha256 } from '../lib/hash';
 import { repoIdFor } from '../lib/config';
 import { readJsonOr } from '../lib/fsx';
 import { nearestRepoRoot } from '../lib/git';
@@ -39,17 +48,20 @@ import { cleanLine, prStatusJson, readPrStatus, renderPrStatus } from '../github
 import { clearGithubCredentials, githubCredentialsPath, githubTokenEnvNames, loadGithubCredentials, resolveGithubToken, saveGithubCredentials } from '../github/token';
 
 const REVIEW_USAGE = 'harness github review send --draft <file> --verdict comment|approve|request-changes [--dry-run] [--json]';
-const USAGE = ['harness github status [<PR url>] [--task <id>] [--json] [--no-comments]', 'harness github token set [--from-env <NAME>]', 'harness github token status', 'harness github token clear', REVIEW_USAGE];
+const REPLIES_USAGE = 'harness github replies send [<id>] [--dry-run] [--json]';
+const USAGE = ['harness github status [<PR url>] [--task <id>] [--json] [--no-comments]', 'harness github token set [--from-env <NAME>]', 'harness github token status', 'harness github token clear', REVIEW_USAGE, REPLIES_USAGE];
 
 export const meta: CommandMeta = {
   name: 'github',
-  summary: 'GitHub: read a pull request, its checks, reviews and comments (agent); send a finished peer review (asks you; a verdict is yours); keep the token (yours)',
+  summary: 'GitHub: read a pull request, its checks, reviews and comments (agent); send a finished peer review, or post the finished replies to the comments on your own pull request (each asks you; a verdict is yours); keep the token (yours)',
   usage: USAGE.join(' | '),
   examples: [
     'harness github status https://github.com/acme/app/pull/7',
     'harness github status',
     'harness github status --task t-1a2b3c4d5e --no-comments',
     'harness github review send --draft ~/.harness-inbox/investigations/i-1a2b3c4d5e/review.draft.json --verdict comment --dry-run',
+    'harness github replies send i-1a2b3c4d5e --dry-run',
+    'harness github replies send i-1a2b3c4d5e',
     'harness github review send --draft ~/.harness-inbox/investigations/i-1a2b3c4d5e/review.draft.json --verdict comment',
     'harness github token set',
     'harness github token set --from-env GH_ENTERPRISE_TOKEN',
@@ -66,6 +78,7 @@ export async function main(argv: string[]): Promise<number> {
   if (sub === 'token') return tokenMain(p.positional[1], p.flags['from-env']);
   if (sub === 'status') return statusMain(p);
   if (sub === 'review') return reviewMain(p, argv);
+  if (sub === 'replies') return repliesMain(p, argv);
   process.stderr.write(`github: ${sub ? `unknown subcommand ${sub}` : 'a subcommand is required'}\nUsage: ${meta.usage}\n`);
   return 2;
 }
@@ -210,6 +223,170 @@ async function reviewMain(p: Parsed, argv: string[]): Promise<number> {
   const text = [`Posted one review on ${where}: ${verdict === 'comment' ? 'comments only, no verdict' : `verdict "${verdict}"`}, ${payload.comments.length} comment${payload.comments.length === 1 ? '' : 's'} on changed lines.`, `  ${url}`, 'A review never authorizes merging: merging, replying and resolving threads stay with the user.'].join('\n');
   process.stdout.write(json ? JSON.stringify({ ok: true, posted: true, verdict, comments: payload.comments.length, pullRequest: url }, null, 2) + '\n' : text + '\n');
   return 0;
+}
+
+// ---------------------------------------------------------------------------
+// replies send
+// ---------------------------------------------------------------------------
+
+/**
+ * `harness github replies send [<id>] [--dry-run]`: post the replies of a finished round into their threads
+ * (src/github/replies.ts). The preview reads GitHub and posts nothing. A send needs the user's approval, like a
+ * review; what cannot be posted now (a change that is not pushed, a thread that changed) is held and said, and the
+ * same command posts it later. Exit 0 when nothing failed (held replies are no failure), 1 when GitHub or the
+ * round's own check refused, 2 for a usage or configuration error, 4 when nobody approved.
+ */
+async function repliesMain(p: Parsed, argv: string[]): Promise<number> {
+  // The hook's record that it asked about this command is taken first, whatever happens next (src/lib/askrecord.ts).
+  const approved = p.flags['dry-run'] === true || isInteractive() || takeAsk(['github', ...argv]);
+  const json = p.flags.json === true;
+  let investigation = '';
+  const fail = (exitCode: number, message: string, outcome: string, status = 0): number => {
+    instrument({ event: 'replies.send', ids: { outcome, ...(investigation ? { investigation } : {}) }, counts: { exitCode, status } });
+    if (json) process.stdout.write(JSON.stringify({ ok: false, exitCode, message }, null, 2) + '\n');
+    else process.stderr.write(`github replies: ${message}\n${exitCode === 2 && outcome === 'usage' ? `Usage: ${REPLIES_USAGE}\n` : ''}`);
+    return exitCode;
+  };
+  if (p.positional[1] !== 'send' || p.positional.length > 3) return fail(2, p.positional.length > 3 ? `unexpected word ${JSON.stringify(String(p.positional[3]).slice(0, 40))}` : 'the only replies command is: send', 'usage');
+  const dryFlag = p.flags['dry-run'];
+  if (dryFlag !== undefined && dryFlag !== true) return fail(2, 'write --dry-run without a value; nothing was posted', 'usage');
+  const dry = dryFlag === true;
+  const idArg = p.positional[2];
+  // The approval prompt shows the command's words. Without an id the round is whichever was worked on last, which
+  // another session can move in the meantime: outside a terminal a send names its round.
+  if (!dry && idArg === undefined && !isInteractive()) return fail(2, 'name the round to send: harness github replies send <id> (the id `harness investigate finish` printed). Without an id only the preview (--dry-run) and a run in your own terminal work; nothing was posted', 'usage');
+  const picked = pickInvestigation(idArg);
+  if (!picked.ok) {
+    return fail(2, idArg === undefined ? 'no round of replies to send. A round is started with: harness investigate start --replies <PR url>' : `${JSON.stringify(idArg.slice(0, 40))} is not a round of replies on this machine. The id is the one \`harness investigate finish\` printed (it looks like i-1a2b3c4d5e)`, 'usage');
+  }
+  const inv: Investigation = picked.inv;
+  investigation = inv.id;
+
+  const hostR = configuredGithubHost();
+  if (!hostR.ok) return fail(2, hostR.message, 'bad-config');
+  const host = hostR.host;
+  const loaded = loadRepliesDraft(inv, inv.id, host);
+  if (!loaded.ok) return fail(loaded.exit, `${loaded.message}. Nothing was posted`, 'bad-draft');
+  const d = loaded.draft;
+  const rf = inv.replies as RepliesFacts;
+  const secrets = repliesSecrets(d);
+  if (secrets.length) return fail(1, `a reply looks like it holds a credential (${secrets[0].name}, in ${secrets[0].where}${secrets.length > 1 ? `, and ${secrets.length - 1} more` : ''}); nothing was posted. Remove the value from the report and finish the round again`, 'secret');
+  const where = `${d.owner}/${d.repo}#${d.number} on ${host.host}`;
+  const sendLine = `harness github replies send ${inv.id}`;
+
+  // The round as it stands: a reply is posted only while the report, the second reading and the code are what was
+  // checked (code that changed after the reading makes every reply about it unread).
+  const res = checkInvestigation(inv);
+  if (!res.ok) {
+    const first = res.problems[0]?.message ?? 'the report does not pass';
+    return fail(1, `the round no longer passes its check (${res.problems.length} problem${res.problems.length === 1 ? '' : 's'}; the first: ${first.split('\n')[0].slice(0, 300)}). Nothing was posted. See all of it with: harness investigate check ${inv.id}; when it passes again, finish the round again and send`, 'not-current');
+  }
+
+  const tok = resolveGithubToken(host);
+  if (!tok) return fail(2, `no GitHub token for ${host.host}. The user runs \`harness github token set\` in a terminal; an agent cannot run that command. Nothing was posted`, 'no-token');
+  // The replies are written in the author's name: they go out only under the author's login (or, for a round started
+  // with --mine, the login the user said is theirs). Asked again here, since the start may not have been able to ask.
+  const who = await githubGet(host, tok.token, '/user', "the token's login");
+  const rawLogin = who.ok ? (who.data as { login?: unknown } | null)?.login : undefined;
+  const login = typeof rawLogin === 'string' ? cleanLine(rawLogin, 60) : '';
+  const sameLogin = (a: string, b: string): boolean => !!a && a.trim().toLowerCase() === b.trim().toLowerCase();
+  if (!login) return fail(1, `GitHub could not be asked whose token this is${who.ok ? '' : ` (${who.message})`}, so nobody can say under whose name the replies would be posted. Nothing was posted`, 'unreadable', who.ok ? 200 : who.status);
+  if (!sameLogin(login, rf.author) && !(rf.mine === 'said' && (!rf.tokenLogin || sameLogin(login, rf.tokenLogin)))) {
+    return fail(1, `the replies are written in the name of the pull request's author (${cleanLine(rf.author, 60)}), and the GitHub token on this machine belongs to ${login}: they would be posted under that name. Nothing was posted. If the pull request is yours under another login, start the round with --mine (harness investigate start --replies ${rf.url} --mine)`, 'not-author', 200);
+  }
+  const ref = { owner: d.owner, repo: d.repo, number: d.number };
+  const st = await readPrStatus(host, tok.token, ref, { comments: false });
+  if (!st.ok) return fail(1, `${st.message}\nNothing was posted`, 'unreadable', st.status);
+  if (st.status.state !== 'open') return fail(1, `the pull request is ${st.status.state}; replies are not posted to a ${st.status.state} pull request. Nothing was posted`, 'not-open', 200);
+  if (!st.status.headSha) return fail(1, 'GitHub sent no head commit for this pull request. Try again in a moment. Nothing was posted', 'unreadable', 200);
+  const authors = [...new Set(rf.mine === 'said' ? [rf.author, rf.tokenLogin || login] : [rf.author])];
+  const tr = await readPrThreads(host, tok.token, ref, authors);
+  if (!tr.ok) return fail(1, `${tr.message}\nNothing was posted`, 'unreadable', tr.status);
+  const repo = inv.repos[0]?.path ?? rf.localRepo;
+  let steps: SendStep[] = planSend(d, rf, { headSha: st.status.headSha, threads: tr.read }, repo);
+
+  // A reply that goes into the conversation has no thread to be told by: one whose words are there already was
+  // posted (by a send whose answer got lost, or by hand), and one whose comment the author answered by other means
+  // since is held (src/github/replies.ts weighConversation).
+  if (steps.some((s) => s.action === 'post' && s.item.kind !== 'inline')) {
+    const talk = await conversationSince(host, tok.token, d, inv.startedAt);
+    if (!talk.ok) return fail(1, `${talk.message}\nNothing was posted`, 'unreadable', talk.status);
+    const ours = Object.values(rf.posted ?? {}).map((x) => x.id).filter((n): n is number => typeof n === 'number');
+    steps = weighConversation(steps, talk.comments, { authors, ours, threads: tr.read, cut: talk.cut });
+  }
+  let record: Investigation = inv;
+  const remember = (thread: string, body: string, id?: number): void => {
+    const now: RepliesFacts = { ...(record.replies as RepliesFacts), posted: { ...((record.replies as RepliesFacts).posted ?? {}), [thread]: { at: new Date().toISOString(), body: sha256(body), ...(id ? { id } : {}) } } };
+    record = { ...record, replies: now };
+    saveInvestigation(record);
+  };
+  // what was found on the pull request goes on record only in a run the user approved: any other run writes nothing
+  if (!dry && approved) for (const s of steps) if (s.action === 'posted' && s.found) remember(s.item.thread, postedBody(s.item), s.id);
+
+  const toPost = steps.filter((s) => s.action === 'post');
+  const held = steps.filter((s): s is Extract<SendStep, { action: 'hold' }> => s.action === 'hold');
+  const before = steps.filter((s) => s.action === 'posted').length;
+  const lines = renderPlan(host, d, steps);
+  const url = `${host.web}/${d.owner}/${d.repo}/pull/${d.number}`;
+  const heldJson = held.map((s) => ({ thread: s.item.thread, why: s.why, next: s.next, code: s.code }));
+  const afterPush = held.some((s) => s.code === 'pushed');
+
+  if (dry) {
+    instrument({ event: 'replies.send', ids: { outcome: 'dry-run', investigation }, counts: { post: toPost.length, held: held.length, posted: before } });
+    const text = [
+      `Dry run: this is exactly what would be posted on ${where}, each reply in its own thread. Nothing was posted.`,
+      '',
+      ...lines,
+      '',
+      toPost.length ? `To post ${toPost.length === 1 ? 'it' : `these ${toPost.length}`} (the user approves the prompt): ${sendLine}` : held.length ? 'Nothing can be posted now.' : 'Everything was posted already.',
+      ...(afterPush ? [`After the user pushed, the same command posts what waits for the push: ${sendLine}`] : []),
+    ].join('\n');
+    process.stdout.write(json ? JSON.stringify({ ok: true, dryRun: true, posted: false, pullRequest: url, toPost: toPost.map((s) => ({ thread: s.item.thread, kind: s.item.kind, body: postedBody(s.item) })), held: heldJson, postedBefore: before }, null, 2) + '\n' : text + '\n');
+    return 0;
+  }
+  if (!toPost.length) {
+    instrument({ event: 'replies.send', ids: { outcome: 'nothing', investigation }, counts: { held: held.length, posted: before } });
+    const text = [held.length ? `Nothing was posted on ${where}: no reply can be posted now.` : `Nothing was posted on ${where}: every reply of this round was posted already.`, ...lines].join('\n');
+    process.stdout.write(json ? JSON.stringify({ ok: true, posted: 0, held: heldJson, postedBefore: before, pullRequest: url }, null, 2) + '\n' : text + '\n');
+    return 0;
+  }
+  // The command's own check under the guard's (src/lib/askrecord.ts), as for a review.
+  if (!approved) {
+    return fail(
+      4,
+      'replies are posted only with the user\'s approval: in a terminal, or from an agent as the plain command `harness github replies send ...` that the approval prompt shows. This run did not come through that prompt (or the approval is older than ten minutes). Run the plain command again and let the user approve it; do not wrap it in a script or another command. Nothing was posted',
+      'not-asked',
+    );
+  }
+
+  const done: string[] = [];
+  let failed: { thread: string; message: string; unknown: boolean; status: number } | null = null;
+  for (const s of toPost) {
+    const r = await postReply(host, tok.token, d, s.item);
+    if (!r.ok) {
+      // no answer, or a server error on the way back: the reply may have arrived all the same
+      failed = { thread: s.item.thread, message: r.message, unknown: r.kind === 'network' || r.status >= 500, status: r.status };
+      break;
+    }
+    // on record at once: a reply is posted once, whatever happens to the rest
+    remember(s.item.thread, postedBody(s.item), r.id);
+    done.push(s.item.thread);
+  }
+  const left = failed ? toPost.slice(done.length + 1).map((s) => s.item.thread) : [];
+  instrument({ event: 'replies.send', ids: { outcome: failed ? (failed.unknown ? 'unknown' : 'refused') : 'sent', investigation, source: tok.source }, counts: { posted: done.length, held: held.length, left: left.length + (failed ? 1 : 0), status: failed?.status ?? 201 } });
+  const L: string[] = [];
+  L.push(done.length ? `Posted ${done.length === 1 ? 'one reply' : `${done.length} replies`} on ${where}, each in its own thread: ${done.join(', ')}.` : failed?.unknown ? `No reply is known to have been posted on ${where}.` : `Nothing was posted on ${where}.`, `  ${url}`);
+  if (failed) {
+    L.push(failed.unknown ? `${failed.thread}: ${failed.message}` : `${failed.thread} was not posted: ${failed.message}`);
+    if (failed.unknown) L.push(`Whether ${failed.thread} arrived is not known. The next run looks at the pull request first and does not post a reply that is there already.`);
+    if (left.length) L.push(`Not tried after that: ${left.join(', ')}.`);
+    L.push(`Next: when the cause is cleared, run the same command again (the user approves it again): ${sendLine}`);
+  }
+  for (const s of held) L.push(`${s.item.thread}: not posted now: ${s.why}. Next: ${s.next}.`);
+  if (afterPush && !failed) L.push(`After the user pushed, post what waits for the push (the user approves it again): ${sendLine}`);
+  L.push('Pushing, merging and resolving a thread stay with the user.');
+  process.stdout.write(json ? JSON.stringify({ ok: !failed, posted: done, ...(failed ? { failed: { thread: failed.thread, message: failed.message, unknown: failed.unknown }, notTried: left } : {}), held: heldJson, postedBefore: before, pullRequest: url }, null, 2) + '\n' : L.join('\n') + '\n');
+  return failed ? 1 : 0;
 }
 
 // ---------------------------------------------------------------------------

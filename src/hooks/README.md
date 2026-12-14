@@ -87,6 +87,32 @@ transcript path and subagent id when the agent reports them). `investigate
 check` compares them to say who read the findings a second time. The record
 never changes the decision, and a denied call records nothing.
 
+For a round of replies the hook records two more things. Who wrote the
+report file (`<id>.writer.json`): a write or edit tool that names
+`report.md` in the investigation's folder, or a shell command that
+redirects, copies or moves onto it or edits it in place (paths are read
+from the call's working directory and from a `cd` earlier in the command);
+reading it is not writing it. And a note of the very start, hand-over or
+finish it allowed (`replies-start.call.json`, `<id>.handover.call.json`,
+`<id>.finish.call.json`), which the command takes once, as its first act.
+The session that starts a new round counts as its writer. An allowed
+`harness investigate verify --run` leaves a note too (`<id>.run.call.json`):
+it tells the command which agent called, so that the second reader it starts
+is a new session of the same agent, and in a round of replies it puts the
+caller on the writer's side.
+
+A command line is read loosely for this: every `harness investigate` call
+on it counts, also after `&&` or `;`, on a continued line (`\`, a
+PowerShell backtick, a cmd `^`), with quoted flags, or inside `bash -c`.
+
+With these, `harness investigate verify --from` refuses a hand-over by the
+session that wrote the replies, and `finish` refuses when the session that
+finishes handed the verdicts over itself. `--same-session` lets the
+hand-over through (some agents' hooks cannot tell a subagent from its
+session), records the one who hands over as a writer, and `replies.md`
+then says at its top that the harness could not tell the reader from the
+writer. The hook's own decision stays as it was.
+
 ## File-scoped lint (`lint.ts`)
 
 The repo's own binaries only (`node_modules/<pkg>` `bin`, else

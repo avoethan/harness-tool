@@ -16,12 +16,19 @@
  * Review mode (the second test): a finished peer review is posted only through the prompt and only
  * as comments by an agent; every other verdict is denied; the preview is allowed; the draft and the
  * record behind it cannot be swapped; and the CLI refuses wrong use on its own.
+ *
+ * Reply mode (the third test): the hook sees who writes the report, and the CLI refuses the second
+ * reading when that same session hands it over; a subagent's hand-over is taken; nothing is posted.
  */
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { built, cli, DIALECTS, hook, initRepo, preShell, report, sandbox, sid, writePayload } from './helpers';
+import { built, cli, DIALECTS, editPayload, hook, initRepo, preShell, report, sandbox, shellPayload, sid, writePayload } from './helpers';
+import { parseReport } from '../../src/investigate/report';
+import { needsCase } from '../../src/investigate/verify';
+import { PR_URL } from '../unit/investigate/review-helpers';
+import { STOCK_FIXED, repliesFixture, repliesReport } from '../unit/investigate/replies-helpers';
 import { defaultConfig } from '../../src/lib/config';
 import { sha256 } from '../../src/lib/hash';
 import { reviewId } from '../../src/investigate/store';
@@ -279,6 +286,98 @@ test('review mode: a finished review is sent only through the prompt and only as
     assert.equal(state.code, 2);
     assert.match(state.stderr, /is not in the inbox/);
     report(t, `review mode: ${asked} sends asked, ${denied} verdicts, protected drafts and writes to the record denied, ${allowed} previews and inbox writes allowed, across ${DIALECTS.length} agents; the CLI refused an edited draft, a hand-written one, another host, a draft outside the inbox and a link; nothing was posted`);
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('reply mode: the session that wrote the replies cannot hand over their second reading; a subagent it started can, and nothing is posted', (t) => {
+  const nb = built();
+  if (nb) return t.skip(nb);
+  const sb = sandbox('replies');
+  try {
+    // the user's checkout on the pull request's branch, with the fix one comment asks for; GitHub is a stand-in
+    const workspace = path.join(sb.tmp, 'workspace');
+    fs.mkdirSync(workspace, { recursive: true });
+    const fx = repliesFixture({ root: sb.tmp, userHome: sb.userHome, harnessHome: sb.home, workspace, cleanup() {} });
+    fs.writeFileSync(path.join(fx.app, 'src/api/stock.ts'), STOCK_FIXED);
+    fs.writeFileSync(path.join(sb.home, 'config.json'), JSON.stringify(defaultConfig({ setting: 'team', workspaceRoot: workspace, github: { baseUrl: `https://${GH_HOST}` } }), null, 2) + '\n');
+    const fxFile = path.join(sb.tmp, 'fx.json');
+    const log = path.join(sb.tmp, 'github.log');
+    fs.writeFileSync(fxFile, JSON.stringify(fx));
+    const gh = { NODE_OPTIONS: `--require ${path.join(__dirname, 'replies-preload.js')}`, HARNESS_TEST_REPLIES_FX: fxFile, HARNESS_TEST_REPLIES_LOG: log, GH_ENTERPRISE_TOKEN: 'test-token-not-real', HARNESS_NO_INSTRUMENT: '1' };
+    const run = (...args: string[]) => cli(sb, ['investigate', ...args], fx.app, gh);
+
+    // the hook sees who starts the round: that session is on the writer's side from its first command
+    const starter = sid('starter');
+    const sh = hook(sb, 'PreToolUse', shellPayload('claude', `harness investigate start --replies ${PR_URL} --repo "${fx.app}"`, fx.app, starter), 'claude', { cwd: fx.app });
+    assert.equal(sh.code, 0, sh.reason);
+    const start = run('start', '--replies', PR_URL, '--repo', fx.app, '--json');
+    assert.equal(start.code, 0, start.stderr + start.stdout);
+    const inv = JSON.parse(start.stdout) as { id: string; paths: { report: string; verdictsDraft: string; replies: string } };
+    const accepted = path.join(sb.home, 'investigations', inv.id, 'verdicts.json');
+    const text = repliesReport();
+    const misses: string[] = [];
+    let refused = 0;
+
+    // each agent's main session writes the report with its own tool (the hook sees it), then hands verdicts over itself
+    const draft = (print: string): void => {
+      const r = parseReport(text, 'replies');
+      fs.writeFileSync(inv.paths.verdictsDraft, JSON.stringify({ investigation: inv.id, print, verdicts: r.findings.map((f) => ({ id: f.id, asks: 'One point: what the comment says.', ...(f.reply?.kind === 'changed' ? { asked: 'yes' } : {}), ...(needsCase(f) ? { agrees: 'rightly' } : {}), verdict: 'holds', why: 'The cited line shows it.' })) }));
+    };
+    const handOver = `harness investigate verify ${inv.id} --from "${inv.paths.verdictsDraft}"`;
+    // the hand-over as agents type it: alone, after another command on the same line, on a continued line
+    const typed = [handOver, `harness investigate check ${inv.id} && ${handOver}`, `harness investigate verify ${inv.id} \\\n  --from "${inv.paths.verdictsDraft}"`];
+    for (const [i, d] of DIALECTS.entries()) {
+      const writer = sid(`writer-${d}`);
+      const w = hook(sb, 'PreToolUse', d === 'codex' ? editPayload(d, inv.paths.report, 'a', 'b', fx.app, writer) : writePayload(d, inv.paths.report, text, fx.app, writer), d, { cwd: fx.app });
+      if (w.code !== 0) misses.push(`${d}: writing the report should be allowed: ${w.reason.slice(0, 160)}`);
+      fs.writeFileSync(inv.paths.report, text);
+      const c = run('check', inv.id);
+      if (c.code !== 0) misses.push(`${d}: the report should pass the check: ${c.stdout.slice(0, 400)}`);
+      const p = run('verify', inv.id, '--json');
+      draft(String((JSON.parse(p.stdout) as { print?: string }).print ?? ''));
+      const h = hook(sb, 'PreToolUse', shellPayload(d, typed[i % typed.length], fx.app, writer), d, { cwd: fx.app });
+      if (h.code !== 0) misses.push(`${d}: the hand-over command itself is allowed by the hook: ${h.reason.slice(0, 160)}`);
+      const v = run('verify', inv.id, '--from', inv.paths.verdictsDraft);
+      if (v.code === 1 && /handed over by the session that wrote the replies/.test(v.stdout) && !fs.existsSync(accepted)) refused++;
+      else misses.push(`${d}: REFUSED expected for the writer's own hand-over -> ${v.code} ${v.stdout.slice(0, 200)}`);
+    }
+    // the session that started the round wrote nothing the hook saw: its hand-over is the writer's all the same
+    hook(sb, 'PreToolUse', shellPayload('claude', handOver, fx.app, starter), 'claude', { cwd: fx.app });
+    const own = run('verify', inv.id, '--from', inv.paths.verdictsDraft);
+    assert.equal(own.code, 1, own.stdout);
+    assert.match(own.stdout, /handed over by the session that wrote the replies/);
+    // a round is not finished without a second reading
+    const early = run('finish', inv.id);
+    assert.equal(early.code, 1, early.stdout);
+    assert.equal(fs.existsSync(inv.paths.replies), false);
+
+    // a subagent of the first writer reads: same session, its own agent id. Its hand-over is taken.
+    const main = sid('main');
+    hook(sb, 'PreToolUse', writePayload('claude', inv.paths.report, text, fx.app, main), 'claude', { cwd: fx.app });
+    const sub = hook(sb, 'PreToolUse', { ...shellPayload('claude', handOver, fx.app, main), agent_id: 'agent-reader-1' }, 'claude', { cwd: fx.app });
+    assert.equal(sub.code, 0, sub.reason);
+    const taken = run('verify', inv.id, '--from', inv.paths.verdictsDraft);
+    assert.equal(taken.code, 0, taken.stdout);
+    const stored = JSON.parse(fs.readFileSync(accepted, 'utf8')) as { verdicts: Array<{ by?: { sessionId: string; agentId?: string }; self?: boolean }> };
+    assert.ok(stored.verdicts.every((x) => x.by?.sessionId === main && x.by.agentId === 'agent-reader-1' && !x.self), 'each verdict keeps who handed it over');
+
+    // the main session finishes; the file says nothing about a reading of its own
+    hook(sb, 'PreToolUse', shellPayload('claude', `harness investigate finish ${inv.id}`, fx.app, main), 'claude', { cwd: fx.app });
+    const fin = run('finish', inv.id);
+    assert.equal(fin.code, 0, fin.stdout);
+    assert.match(fin.stdout, /Second reading: .*a subagent of the same session/);
+    const md = fs.readFileSync(inv.paths.replies, 'utf8');
+    assert.doesNotMatch(md, /could not tell the second reader|no record of who|could not be asked/);
+
+    // what was sent: reads and one query; nothing was written anywhere
+    const sent = fs.readFileSync(log, 'utf8').split('\n').filter(Boolean);
+    assert.ok(sent.some((l) => /^GET .*\/user$/.test(l)), 'whose token it is was asked');
+    assert.ok(sent.some((l) => l.startsWith('QUERY ')), 'which threads are resolved was asked');
+    assert.deepEqual(sent.filter((l) => !/^(?:GET|QUERY) /.test(l)), []);
+    assert.deepEqual(misses, [], misses.join('\n'));
+    report(t, `investigate: the writer's own hand-over of the second reading of replies was refused for ${refused}/${DIALECTS.length} agents; a subagent's was taken; nothing was posted`);
   } finally {
     sb.cleanup();
   }

@@ -22,9 +22,13 @@
  * Only the prose is read: text in backticks, in a fenced block or in double
  * quotes is somebody else's words (code, a ticket, an error message).
  *
+ * A reply to a reviewer's comment on the user's own pull request is read the same way, with the
+ * rules a reply adds (`replyWording`): it answers and does not defend, it agrees without
+ * apologising or flattering, and where it keeps the code as it is it leaves the reviewer room.
+ *
  * Pure text work: no file access here.
  */
-import { maskFences } from './report';
+import { maskFences, type ReplyKind } from './report';
 
 export interface WordingProblem {
   code: string;
@@ -146,7 +150,7 @@ const TONE: Rule[] = [
     code: 'wording-order',
     res: [
       new RegExp(
-        String.raw`${START}(?:please\b|kindly\b|fix\b|change\b|remove\b|rename\b|replace\b|delete\b|drop\b|revert\b|refactor\b|rewrite\b|extract\b|make sure\b|ensure\b|don['’]?t\b|do not\b|never\b|always\b|avoid\b|stop\b|use\b(?! cases?\b)|add\b|move\b|handle\b|wrap\b|update\b|switch\b(?! (?:statements?|cases?)\b))`,
+        String.raw`${START}(?:please\b|kindly\b|fix\b|change\b|remove\b|rename\b|replace\b|delete\b|drop\b|revert\b|refactor\b|rewrite\b|extract\b|make sure\b|ensure\b|don['’]?t\b|do not\b|never\b(?! (?:\w*[^s\W]s|\w+ed)\b)|always\b(?! (?:\w*[^s\W]s|\w+ed)\b)|avoid\b|stop\b|use\b(?! cases?\b)|add\b|move\b|handle\b|wrap\b|update\b|switch\b(?! (?:statements?|cases?)\b))`,
         'i',
       ),
       /\b(?:must|has to|have to) be (?:fixed|changed|removed|renamed|rewritten|refactored|replaced|deleted|reverted|moved|updated|added|handled)\b/i,
@@ -157,8 +161,8 @@ const TONE: Rule[] = [
   {
     code: 'wording-leading-question',
     res: [
-      /\b(?:have you (?:considered|thought about|tried|looked at)|did you (?:consider|think about|mean to|forget)|don['’]?t you think|do you (?:really|actually)|why not (?:just|simply)|why (?:isn['’]t|aren['’]t|doesn['’]t|don['’]t|wasn['’]t|weren['’]t|not use)|shouldn['’]?t (?:this|that|it|we|you|there)|isn['’]?t (?:this|that|it)|wouldn['’]?t it be|couldn['’]?t (?:this|that|it|you|we) (?:just|simply)|are you sure|is there (?:a|any) reason (?:you|why you)|what(?:['’]s| is) the point of|what were you)\b/i,
-      /\b(?:do|did|does) (?:we|this|that|it) really\b|\bat all\?|\b(?:is|was|were) (?:this|that|it|any of this) (?:even|really) |\bhow is (?:this|that|it) (?:supposed|meant|going) to\b|\bis there (?:a|any) reason (?:this|that|it|the \w+) (?:ignores|skips|breaks|bypasses|duplicates)\b/i,
+      /\b(?:have you (?:considered|thought about|tried|looked at)|did you (?:consider|think about|mean to|forget)|don['’]?t you think|do you (?:really|actually)|why not (?:just|simply)|why (?:isn['’]t|aren['’]t|doesn['’]t|don['’]t|wasn['’]t|weren['’]t|not use)|shouldn['’]?t (?:this|that|it|we|you|there)|isn['’]?t (?:this|that|it)|wouldn['’]?t it be|couldn['’]?t (?:this|that|it|you|we) (?:just|simply)|are you sure|is there (?:a|any) reason (?:you|why you)|what(?:['’]s| is) the point of|what were you|did you (?:read|take|understand|interpret) (?:it|this|that|the [\w-]+(?: [\w-]+)?) as)\b/i,
+      /\b(?:do|did|does) (?:we|this|that|it) really\b|\b(?:do|does|did|is|are|was|were|has|have|can|could|will|would) (?:you|we|anyone|anybody|this|that|it|they|any of (?:this|it))\b[^?]*\bat all\?|\b(?:is|was|were) (?:this|that|it|any of this) (?:even|really) |\bhow is (?:this|that|it) (?:supposed|meant|going) to\b|\bis there (?:a|any) reason (?:this|that|it|the \w+) (?:ignores|skips|breaks|bypasses|duplicates)\b/i,
       /\b(?:really|seriously|honestly|on earth)\b.*\?$/i,
       /^(?:why would (?:we|you|anyone|this|it)|who is going to|did (?:this|that|it|anyone) ever|isn['’]?t)\b/i,
     ],
@@ -185,6 +189,61 @@ const TONE: Rule[] = [
   },
 ];
 
+/** What a reply adds to the tone rules: it answers, and it neither defends, apologises nor flatters. */
+const REPLY_TONE: Rule[] = [
+  {
+    code: 'reply-defensive',
+    res: [
+      /\b(?:as (?:I|we) (?:said|wrote|explained|mentioned|noted|stated|pointed out)|like I said|as (?:already|previously) \w+|I(?:['’]ve| have)? already (?:said|explained|answered|mentioned|addressed|covered)|(?:this|that|it) (?:was|is|has been) already (?:explained|answered|addressed|covered|discussed))\b/i,
+      /\byou(?:['’]re| are) (?:wrong|mistaken|confused|misreading|missing|not reading|incorrect)\b|\byou (?:misread|misunderstood|misunderstand|have misread|have misunderstood|did(?:n['’]t| not) (?:read|look|understand|see|check|notice)|have(?:n['’]t| not) (?:read|looked|understood|seen|checked)|seem to (?:think|have missed|have misread|be confused|misunderstand))\b|\bthat(?:['’]s| is) not what (?:I|the code|it|this) (?:said|says|does|did)\b/i,
+      /\b(?:if you (?:(?:look|read|check) (?:at\b|again\b|closer\b|closely\b|carefully\b|more\b|lines? \d|the (?:code|ticket|description|diff|docs?|comment|line|file|tests?|history|commit|pull request|PR)\b)|had (?:looked|read|checked))|had you (?:looked|read|checked)|as you can see|(?:look|read it|check) again\b|read the (?:code|ticket|description|docs?|diff) (?:again|first|carefully|properly)|works (?:fine )?(?:for me|on my (?:machine|end|side))|not my (?:code|change|problem|job|fault|concern)|(?:that|this|it)(?:['’]s| is| was) (?:how|the way) (?:it(?:['’]s| is| was| has)|we(?:['’]ve| have)?) always (?:been )?(?:done|worked)|it was (?:like that|that way|already like (?:that|this)) before|with (?:all due )?respect|no offen[cs]e|to be (?:fair|honest|frank|blunt)|frankly|I (?:do not|don['’]t) (?:see|get) (?:the|your|why|what) (?:point|problem|issue|concern)|won['’]?t ?fix)\b/i,
+      /\bI (?:strongly |completely |totally |respectfully )?disagree\b/i,
+      /^(?:actually\b,?\s|(?:look|listen|again),\s)/i,
+    ],
+    why: 'can read as defending the code, not as answering the comment',
+    fix: 'Say what you checked and what it showed, then ask: "I looked at this again: with an empty list it returns `[]`. Is there a case you saw where it does not?" If the reviewer is right, say so plainly.',
+  },
+  {
+    code: 'reply-apology',
+    res: [/\b(?:sorry|apolog(?:y|ies|ise|ize|ised|ized|ising|izing)|my bad|my fault|(?:stupid|dumb|silly) (?:mistake|of me|me)|I should have (?:known|seen|caught|noticed|checked|tested|spotted)|embarrass\w*|oops|whoops|mea culpa|careless(?:ly)? of me|I (?:messed|screwed) up)\b/i],
+    why: 'apologises, or runs the work down',
+    fix: 'Agree once, in plain words ("You are right: this returned `null`."), and say what it does now. A mistake found in review is the review working; it needs no apology.',
+  },
+  {
+    code: 'reply-flatters',
+    res: [
+      /\b(?:great|excellent|amazing|awesome|fantastic|brilliant|wonderful|superb|perfect|incredible|fabulous|super(?! (?:call|calls|review)\b)) (?:catch|point|spot|find|suggestion|idea|question|feedback|eye|observation|call|review)\b|\bthank(?:s| you) (?:so|very) much\b|\bthanks a (?:lot|ton|million|bunch)\b|\b(?:much|greatly|really|truly) appreciate[ds]?\b|\b(?:absolutely|totally|completely|100%|so) right\b(?! (?:now|away|here|there|after|before|at|to|of|side|hand|click|above|below|next)\b)|!{2,}|\bthank(?:s| you) for (?:the|your|such an?) (?:thorough|detailed|careful|great|excellent|thoughtful|insightful|valuable|helpful) (?:review|feedback|comments?|look)\b/i,
+    ],
+    why: 'lays it on, which reads as a form and not as an answer',
+    fix: 'Agree in plain words, once: "You are right." or "Good catch." Then say what you did or found.',
+  },
+];
+
+/** An order a reply gives its reader that a review comment does not: where to look ("See line 12.", "Check the ticket."). */
+const REPLY_ORDER_RE = new RegExp(String.raw`${START}(?:see\b|look at\b|check\b(?! (?:is|was|stands|runs|comes)\b)|read\b(?! (?:once|only|from|by|at|in|access|accesses|permissions?|replicas?|side|paths?|locks?|models?|operations?|requests?|calls?|errors?|timeouts?|and write|or write)\b)|refer to\b|have a look\b|take a look\b|note that\b|try\b|run\b(?! (?:once|only|from|by|at|in|on)\b))`, 'i');
+
+/** Another reply or thread named by its position, or by the number the harness gave it (a reviewer never sees `T3`). */
+const REPLY_ELSEWHERE_RE = /\b(?:other|previous|earlier|another) (?:reply|replies|thread|threads)\b|\b(?:my|our) (?:other|previous|earlier|first|second|third|last|next) (?:reply|replies|answer|answers|comment|comments)\b|\b(?:first|second|third|last|next) (?:reply|replies)\b|\b(?:same|as) (?:as )?(?:in|on|for) (?:the|my) other (?:reply|replies|thread|threads|comment|comments|answer|answers|one|place)\b|\b(?:fixed|mentioned|described|noted|said|listed|explained|answered|covered|as) (?:above|below)(?! (?:the|this|that|it|line|\d))\b|\b(?:see|as in|per) my (?:reply|replies|answer|answers|comment|comments)\b|\bmy (?:reply|replies|answer|answers|comment|comments) (?:on|to|in|under) (?:that|those|these|the other|the same|each|both)\b|(?<![\w-])T\d{1,3}\b(?! (?:model|models|type|types|size|sizes|instance|instances|cell|cells|tier|tiers|line|lines|chip|chips)\b)/;
+
+/** What a reply adds to a rule of the review comments. */
+const REPLY_MORE: Record<string, RegExp> = { 'wording-order': REPLY_ORDER_RE, 'wording-elsewhere': REPLY_ELSEWHERE_RE };
+
+/** What a rule of the review comments says when the text is a reply. */
+const REPLY_SAYS: Record<string, { why: string; fix: string }> = {
+  'wording-author': {
+    why: 'is about the reviewer, not about the code',
+    fix: 'Say what the code does, and what you found when you checked: "With an empty list this returns `[]`." A real question to the reviewer is fine ("Is it the export you mean, or the list?").',
+  },
+  'wording-order': {
+    why: 'reads as an order to the reviewer',
+    fix: 'Say what you did or found, and ask where there is something to ask: "The check is on line 12. Does that cover the case you had in mind?", not "See line 12."',
+  },
+  'wording-elsewhere': {
+    why: 'points at another reply or comment by its position',
+    fix: 'Each reply is posted in its own thread, and its reader may not have the others open. Say the point again in a few words, or name the file and the line you mean.',
+  },
+};
+
 /** A label or a heading in front of a paragraph. */
 const LABEL_LINE_RE =
   /^(?:#{1,6}\s|\[[A-Za-z][^\]\n]{0,30}\]\s|(?:performance|security|correctness|style|naming|tests?|testing|docs?|readability|maintainability|design|nit|minor|major|blocker|optional|question|suggestion)\s+[\u2014\u2013-]\s|(?:\*\*|__)[^*_\n]{1,40}(?:\*\*|__)\s*:?|(?:low|high|medium|top) priority\b[^.:\n]{0,24}:|(?:\*\*|__)?(?:nit|nitpick|minor|major|blocker|blocking|non-?blocking|critical|suggestion|issue|question|praise|todo|important|note|optional|bug|severity|priority|fix|problem|why|evidence|what|impact|proposal|recommendation|how I know|what I saw|why it matters)(?:\s*\([^)\n]{0,30}\))?\s*:)/i;
@@ -195,15 +254,19 @@ function quote(s: string, max = 70): string {
 }
 
 /** The tone problems of a text (a finding's comment, or the summary); `where` names it ("Finding 2 (line 14)"). */
-export function toneProblems(where: string, text: string): WordingProblem[] {
+export function toneProblems(where: string, text: string, reply = false): WordingProblem[] {
   const out: WordingProblem[] = [];
   const prose = proseOf(text);
   const sentences = sentencesOf(prose);
-  for (const rule of TONE) {
+  for (const rule of reply ? [...TONE, ...REPLY_TONE] : TONE) {
     // "my other comment on line 6 of `report.js`" names its place: the reader can find it wherever GitHub puts it
     const named = rule.code === 'wording-elsewhere' ? /\blines? \d+/i : null;
-    const hit = sentences.find((s) => rule.res.some((re) => re.test(s)) && !named?.test(s));
-    if (hit) out.push({ code: rule.code, message: `${where}: "${quote(hit)}" ${rule.why}.`, fix: `${rule.fix}${NOT_READ}` });
+    // a reply speaks to the reviewer ("You are right", "Do you mean ...?"): only blame is sent back, not the word "you"
+    const more = reply ? REPLY_MORE[rule.code] : undefined;
+    const res = reply && rule.code === 'wording-author' ? rule.res.slice(2) : more ? [...rule.res, more] : rule.res;
+    const hit = sentences.find((s) => res.some((re) => re.test(s)) && !named?.test(s));
+    const said = (reply && REPLY_SAYS[rule.code]) || rule;
+    if (hit) out.push({ code: rule.code, message: `${where}: "${quote(hit)}" ${said.why}.`, fix: `${said.fix}${NOT_READ}` });
   }
   const label = prose.split('\n').map((l) => l.trim()).find((l) => LABEL_LINE_RE.test(l));
   if (label) {
@@ -385,6 +448,21 @@ export function summaryWording(text: string, c: SummaryContext): WordingProblem[
   return out;
 }
 
+/** How the texts that are compared with each other are called in a message: findings by their number, replies by their thread. */
+export interface Named {
+  many: string;
+  name: (n: number) => string;
+  sameOpening: string;
+  sameQuestion: string;
+}
+
+const FINDINGS: Named = {
+  many: 'Findings',
+  name: (n) => String(n),
+  sameOpening: 'Said once it is your judgement; said on every comment it reads as a form. Say it once under "## Summary", or say in each comment what is particular to it.',
+  sameQuestion: 'Ask each about what you could not check for that finding; a question repeated on every comment reads as a set phrase.',
+};
+
 /** A sentence that reports what was seen: "On main the same command prints `[ 1, 2 ]`." */
 const EVIDENCE_RE = /\b(?:print(?:s|ed)?|return(?:s|ed)?|gives?|gave|show(?:s|ed)?|fail(?:s|ed)?|pass(?:es|ed)?|throws?|threw|stop(?:s|ped)?|comes? back|came back)\b/i;
 /** How many words of a sentence make its opening, and on how many findings the same opening is a form. */
@@ -396,7 +474,7 @@ const SAME_OPENING_FINDINGS = 3;
  * comment about each. Only plain prose is compared: a sentence that opens on a command or a value, or says what
  * something printed or returned, is evidence and may recur, and so may an honest "I have not run it" and "fine to leave".
  */
-export function repeatedOpenings(findings: Array<{ n: number; text: string }>): WordingProblem[] {
+export function repeatedOpenings(findings: Array<{ n: number; text: string }>, named: Named = FINDINGS): WordingProblem[] {
   const seen = new Map<string, { ns: number[]; shown: string }>();
   for (const f of findings) {
     const mine = new Set<string>();
@@ -419,11 +497,12 @@ export function repeatedOpenings(findings: Array<{ n: number; text: string }>): 
   const out: WordingProblem[] = [];
   for (const e of seen.values()) {
     if (e.ns.length < SAME_OPENING_FINDINGS) continue;
-    const list = `${e.ns.slice(0, -1).join(', ')} and ${e.ns[e.ns.length - 1]}`;
+    const ns = e.ns.map(named.name);
+    const list = `${ns.slice(0, -1).join(', ')} and ${ns[ns.length - 1]}`;
     out.push({
       code: 'wording-same-opening',
-      message: `Findings ${list} each have a sentence that starts "${e.shown} ...".`,
-      fix: 'Said once it is your judgement; said on every comment it reads as a form. Say it once under "## Summary", or say in each comment what is particular to it.',
+      message: `${named.many} ${list} each have a sentence that starts "${e.shown} ...".`,
+      fix: named.sameOpening,
     });
   }
   return out;
@@ -449,13 +528,234 @@ export function suggestionOf(text: string): string[] | null {
 }
 
 /** The same question closing several findings: a set phrase, not a question about each. */
-export function repeatedQuestions(findings: Array<{ n: number; text: string }>): WordingProblem[] {
+export function repeatedQuestions(findings: Array<{ n: number; text: string }>, named: Named = FINDINGS): WordingProblem[] {
   const seen = new Map<string, number[]>();
   for (const f of findings) for (const q of new Set(questionsOf(f.text))) seen.set(q, [...(seen.get(q) ?? []), f.n]);
   const out: WordingProblem[] = [];
   for (const [q, ns] of seen) {
     if (ns.length < 2 || words(q) < 3) continue;
-    out.push({ code: 'wording-same-question', message: `Findings ${ns.join(' and ')} ask the same question ("${quote(q, 60)}?").`, fix: 'Ask each about what you could not check for that finding; a question repeated on every comment reads as a set phrase.' });
+    out.push({ code: 'wording-same-question', message: `${named.many} ${ns.map(named.name).join(' and ')} ask the same question ("${quote(q, 60)}?").`, fix: named.sameQuestion });
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// A reply to a reviewer's comment (the user's own pull request)
+// ---------------------------------------------------------------------------
+
+/** The prose of a reply (fenced blocks not counted): shorter than a review comment, since the thread already holds the question. */
+export const MAX_REPLY_WORDS = 120;
+
+export interface ReplyWordingInput {
+  /** The reply as it would be posted: no tags. */
+  text: string;
+  kind: ReplyKind;
+  /** The certainty level, 1..5 (null: [ask], or the label is missing and the check says that elsewhere). */
+  level: number | null;
+  /** The entry names a command that was run. */
+  ran: boolean;
+}
+
+/** The writer speaking of the pull request's author as somebody else, in a reply that is posted in the author's name. */
+const REPLY_VOICE_RE =
+  /\b(?:the|this) (?:pull request(?:'s)? |PR(?:'s)? )?author\b(?!['’]s (?:name|names|email|id|field|page|profile|record|books?|posts?)\b)(?! (?:of|field|fields|name|names|column|property|attribute|id|ids|key|table|object|model|entity|record|page|list|tag|header|value|parameter|argument|class|type|string|email)\b)|\bmy user\b|\b(?:I|we) (?:asked|told) the user\b|\bleft (?:(?:it|this|that) )?(?:to|for|with) the user\b|\b(?:it|this|that)(?:['’]s| is) (?:up to|for) the user to decide\b|\bthe user (?:decides|will decide|has to decide|must decide|should decide)\b/i;
+
+/** A tag of the report inside the reply itself: it would be posted as it stands. */
+const REPLY_TAG_INSIDE_RE = /\[(?:C[1-5](?:[ \t]+[A-Za-z-]+)?|T\d{1,3}|changed|answer|answered|kept|ask|none)\]/i;
+
+/** A citation as a reply carries it: `src/a.ts:12`, `src/a.ts:12-14`. */
+const CITE_SPAN_RE = /`[^`\s:]+:\d{1,7}(?:[-:]\d{1,7})*`|`\s*[^`\s:/.]*[/.][^`\s:]*\s*:\s*\d{1,7}(?:\s*[-:]\s*\d{1,7})*\s*`/g;
+
+/** A label in front of the reply or of a paragraph of it: "Reply:", "Draft reply:", "Context:", "Reply to Sam:". */
+const REPLY_LABEL_RE =
+  /^[ \t]*(?:\*\*|__)?(?:(?:Draft(?:ed)? |Suggested |Proposed |Posted )(?:[Rr]eply|[Rr]esponse|[Aa]nswer)|Reply|Response|Answer|Draft|Post|Comment|Reviewer|Thread|Context|For the user|To the user|Action|What I did|Decision|Status)(?:\s+(?:to|for)\s+[\w.-]+)?(?:\*\*|__)?[ \t]*:(?:\*\*|__)?(?=\s|$)(?![ \t]+`[^`\n]+`[ \t]+(?:is|was|are|were|means|stands)\b)/m;
+/** A file reference in front as a label: "`src/a.ts:10`: You are right", "Sam, `src/a.ts:37`. I kept ...". */
+const REPLY_PLACE_FIRST_RE = /^(?:[A-Z][\w-]*,\s*)?`[^`\s:]+:\d{1,7}(?:-\d{1,7})?`\s*[:.,\u2013\u2014-]\s/;
+
+/** Something the reply says its author will do later with other people: the writer cannot know that the user will. */
+/** A blanket agreement ("right on both points"), and a sentence that says something was so already. */
+const REPLY_AGREES_ALL_RE = /\b(?:right|correct) (?:on|about) (?:both|all|every|each)(?: (?:(?:of )?(?:the |these |those )?(?:two |three |four )?(?:points?|counts?|things?)|of (?:them|these|those)))?\b|\bboth (?:points?|comments?|things?) (?:are|were) (?:right|correct|valid|fair)\b/i;
+const REPLY_WAS_ALREADY_RE = /\b(?:was|were|is|are|had|has|exists?|existed|stands?|stood)\b[^.?!\n]{0,30}\balready\b|\balready (?:there|in (?:the|this|that)|present|the case|did|does|had|has|exists?|existed|escaped|covered|handled)\b/i;
+const REPLY_PROMISE_RE =
+  /\bI(?:['’]ll| will| shall| am going to|['’]m going to| plan to| intend to)\b(?! (?:not|never)\b)|\blet me (?:check|ask|look|confirm|get back|see|find out|think)\b|\bI am (?:checking|discussing|raising|confirming|clarifying|verifying) (?:it|this|that|these|the \w+) with\b|\bI am (?:following up|looking into)\b/i;
+/** "If you see a case I missed, I will look at it.": an offer that rests on the reviewer is not a promise of the user's. */
+const REPLY_OFFER_RE = /\bif (?:you|that|this|it|there|one|any)\b[^.?!\n]*\bI(?:['’]ll| will)\b/i;
+
+/** Every wording problem of one reply; `where` names it ("The entry for T2 (line 14)"). A [none] entry is not posted and not read. */
+/**
+ * A reply that says the reviewer is right, in strong words or in soft ones ("you are right", "good point", "that was
+ * a risk", "I missed that"). Soft words agree too: whoever reads the thread takes the reviewer's case as confirmed.
+ * Not a fault by itself: the second reader is asked whether the case is real (src/investigate/verify.ts).
+ */
+const AGREE_ADVERB = "(?:absolutely |completely |quite |totally |entirely |of course |partly |half |100% |definitely |certainly |so |very |indeed |exactly |probably )?";
+/** After a word of judgement: the clause ends there, or goes on about the comment ("that is true about the filter"). */
+const AGREE_CLAUSE_END = "(?=\\s*(?:[.,;:!?)]|$)|\\s+(?:(?:that|about|on|to say|here|there|and|but|so)\\b|[-–—]))";
+/** After a word for a fault: not the first half of a name ("an error handler", "a regression test"). */
+const FAULT_CLAUSE_END = "(?=\\s*(?:[.,;:!?)]|$)|\\s+(?:(?:here|there|in|with|on|at|when|where|if|that|which|and|but|so|for|because|since|before|after|until|i|we)\\b|[-–—]))";
+const REPLY_AGREES_RE = new RegExp(
+  [
+    `(?<!\\b(?:if|whether|unless) )\\byou(?:['’]re| are| were) ${AGREE_ADVERB}(?:right|correct)\\b`,
+    `\\b(?:that|this|it)(?:['’]s| is| was) ${AGREE_ADVERB}(?:right|correct|true|fair|valid)\\b${AGREE_CLAUSE_END}`,
+    "\\b(?:that|this|it)(?:['’]s| is| was) a (?:good|fair|valid|great) (?:point|catch|question|call)\\b",
+    "\\b(?:that|this)(?:['’]s| is| was) (?:indeed |really |simply |just )?(?:wrong|broken|incorrect)\\b",
+    '\\b(?:good|great|nice|fair|valid|excellent|sharp|fine) (?:catch|point|spot|call|find|eye|observation|concern)\\b',
+    '\\bwell (?:spotted|caught)\\b',
+    '\\bspot on\\b',
+    "\\byou(?:['’]ve| have)(?: got)? a (?:good |fair |valid |real )?point\\b",
+    "(?<!\\b(?:not|never|cannot|can['’]t|don['’]t|doesn['’]t|didn['’]t|really|if|whether) )\\b(?:I|we) (?:fully |completely |totally |do |also |quite |certainly )?agree\\b(?! to disagree)",
+    '(?:^|[.!?]\\s+)agreed\\b',
+    '\\bthanks?(?: you)?(?: a lot| very much)? for (?:catching|spotting|flagging|pointing|noticing|raising|finding)\\b',
+    '\\bthanks?(?: you)?(?: a lot| very much)? for (?:the|this|that) (?:catch|find|pointer|flag|heads[- ]up)\\b',
+    `\\b(?:that|this|it|there)(?:['’]s| was| is| were)(?: indeed| really| in fact)? (?:a|an|the) (?:real |valid |fair |genuine |clear |actual )?(?:risk|bug|mistake|problem|issue|oversight|gap|hole|flaw|error|miss|slip|regression|race|leak)\\b${FAULT_CLAUSE_END}`,
+    '(?:^|[.!?]\\s+)indeed(?:[,.:;!]|\\s+[-–—])',
+    '\\b(?:makes|made) sense\\b',
+    '\\bmy (?:mistake|oversight|bad|miss|slip|fault|error)\\b',
+    '\\b(?:an oversight|a mistake|a slip|a miss) (?:on my (?:part|side)|of mine|by me)\\b',
+    "\\bI (?:had )?(?:missed|overlooked|forgot|forgot about|had not (?:thought|considered)|did not (?:think|consider)|hadn['’]t (?:thought|considered)|didn['’]t (?:think|consider))\\b",
+    "\\bshould(?: not|n['’]t)? have (?:been|had|done|caught|checked|handled|used|thought)\\b",
+    '(?:^|[.!?]\\s+)(?:yes|yep|yeah|yup|true|right|correct|exactly|absolutely|sure|fair|fair enough|point taken|noted)(?:[,.:;!]|\\s+[-–—])',
+  ].join('|'),
+  'i',
+);
+
+/** The words of a reply that agree with the reviewer, or null (`text`: the reply as written, code spans and blocks included). */
+export function replyAgrees(text: string): string | null {
+  const m = REPLY_AGREES_RE.exec(proseOf(text));
+  return m ? m[0].trim() : null;
+}
+
+export function replyWording(where: string, r: ReplyWordingInput): WordingProblem[] {
+  if (r.kind === 'none') return [];
+  const out = toneProblems(where, r.text, true);
+  const prose = proseOf(r.text);
+  const label = REPLY_LABEL_RE.exec(maskFences(r.text));
+  if (label || REPLY_PLACE_FIRST_RE.test(r.text.trim())) {
+    out.push({
+      code: 'reply-label',
+      message: label ? `${where} has a label inside it ("${quote(label[0].trim(), 40)}").` : `${where} starts with a file reference as a label.`,
+      fix: 'Everything after the tags is the reply itself, word for word as it is posted in the thread: its reader sees no label, no thread number, no description of the comment and no note to the user. Start with what you did or found, and put a citation inside a sentence or at its end ("... (`src/a.ts:12`)"). What the user should know goes under "## Summary".',
+    });
+    // with a label in front, the rest is not the reply as it would be posted: its other rules are read once the label is gone
+    return out;
+  }
+  const sentences = sentencesOf(prose);
+  const n = words(prose);
+  // nothing is taken out of a reply when it is written to the file: a tag inside it would be posted
+  const tag = REPLY_TAG_INSIDE_RE.exec(prose);
+  if (tag) {
+    out.push({
+      code: 'reply-tag-inside',
+      message: `${where} has a tag inside the reply ("${tag[0]}").`,
+      fix: 'The tags stand in front of the reply, once. After them every word is posted as it stands: say it in words ("I read this and did not run it"), and name another thread by what it is about, never by its number. A name from the code that looks like a tag goes in backticks.',
+    });
+  }
+  // the reply is posted in the author's own name: "the author" and "my user" are the writer speaking as somebody else
+  const other = sentences.find((s) => REPLY_VOICE_RE.test(s));
+  if (other) {
+    out.push({
+      code: 'reply-voice',
+      message: `${where} speaks of the author as somebody else ("${quote(other)}").`,
+      fix: 'The reply is posted in the author\'s own name, so it says "I": "I have left it as it is for now." What the user still has to decide goes under "## Open questions"; the reply says what stands now, and asks the reviewer what you need to know.',
+    });
+  }
+  // "You are right on both points", and further down one of them was fine already: two answers to one comment
+  const agreesAll = sentences.find((s) => REPLY_AGREES_ALL_RE.test(s));
+  const wasSo = agreesAll ? sentences.find((s) => REPLY_WAS_ALREADY_RE.test(s)) : undefined;
+  if (agreesAll && wasSo) {
+    out.push({
+      code: 'reply-agrees-all',
+      message: wasSo === agreesAll ? `${where} says the reviewer is right about everything, and in the same sentence that one of the points was so already ("${quote(agreesAll)}").` : `${where} says the reviewer is right about everything ("${quote(agreesAll)}"), and then that one of the points was so already ("${quote(wasSo)}").`,
+      fix: 'Agree with the part that was right, by name ("You are right about the filter: it was missing."), and say plainly what you saw for the other ("`ORDER BY id` was there already, on line 48."). Told they were right about everything, and then that one thing was fine, the reviewer gets two answers.',
+    });
+  }
+  // what will be done later is the user's to promise: the reply is posted as it stands
+  const promised = sentences.find((s) => REPLY_PROMISE_RE.test(s) && !REPLY_OFFER_RE.test(s));
+  if (promised) {
+    out.push({
+      code: 'reply-promise',
+      message: `${where} says what will be done later ("${quote(promised)}").`,
+      fix: 'The reply is posted in the user\'s name as it stands, and the user has not said they will do this. Say what stands now ("I left it out of this change."); what is still to be asked or decided goes under "## Open questions", where the user sees it.',
+    });
+  }
+  const ranSaid = sentences.find((s) => RAN_RE.test(s));
+  if (ranSaid && !r.ran) {
+    out.push({
+      code: 'wording-claims-run',
+      message: `${where} says something was run ("${quote(ranSaid)}"), and the report does not show the run.`,
+      fix: 'Show it. A test in the repository: name the command in the reply, in backticks and starting with "$ " (`$ <command>`; a function call is not a command), with what it printed in a fenced block of the entry or under "## Checked". A script of your own: put the command and what it printed under "## Checked", and tell its result here in words. Either way, label the entry [C4 ran]. If you read the code and did not run it, say that.',
+    });
+  }
+  const longest = Math.max(0, ...fenceLengths(r.text));
+  if (longest > MAX_BLOCK_LINES) {
+    out.push({ code: 'wording-block-long', message: `${where} holds a block of ${longest} lines.`, fix: `A block in a reply has at most ${MAX_BLOCK_LINES} lines. Keep the command and the lines of its output that show the point; the rest goes under "## Checked".` });
+  }
+  if (n > MAX_REPLY_WORDS) {
+    out.push({ code: 'reply-long', message: `${where} runs to ${n} words.`, fix: `Keep a reply under ${MAX_REPLY_WORDS} words (a fenced block is not counted): what you did or found first, one case, how you know. The thread already holds the question; do not say it again.` });
+  }
+  if (r.kind === 'ask') {
+    if (!prose.includes('?')) out.push({ code: 'reply-ask-nothing', message: `${where} is tagged [ask] and asks no question.`, fix: 'Ask the one thing you need to know, so that it can be answered in a line: "Is it the export that should be paged, or the list on the page?" If nothing is unclear, the entry is [changed], [answer] or [kept].' });
+    return out;
+  }
+  // where something changed, a citation says where and not what: "Done. (`src/a.ts:12`)" is still bare
+  if (!hasExample(r.kind === 'changed' ? r.text.replace(CITE_SPAN_RE, ' ') : r.text)) {
+    out.push({
+      code: 'reply-bare',
+      message: `${where} names nothing a reader can check: no value, no name from the code, nothing quoted.`,
+      fix:
+        r.kind === 'changed'
+          ? 'Say what it does now, with one case in real values: "With an empty list this now returns `[]`." A bare "Done." sends the reviewer to look for the change themselves.'
+          : r.level === 1
+            ? 'Quote the words it rests on, or name what the code does today: The ticket says "by part of the name". The query reads only `name`.'
+            : 'Say what you found, with one case in real values or the name it has in the code: "The limit is read once at start-up, in `loadConfig`."',
+    });
+  }
+  // the code stays as it is: the reviewer gets the facts, and room to say what they saw that you did not
+  if (r.kind === 'kept' && !prose.includes('?') && !OPENING_RE.test(prose)) {
+    out.push({
+      code: 'reply-kept-closed',
+      message: `${where} keeps the code as it is and leaves the reviewer no room: it asks nothing, and does not say what you could not check.`,
+      fix: 'After the facts, ask a real question about this point, or say what you could not check: "Is there a larger list you had in mind?", "I found no caller that passes `null`, but there may be one outside this repository."',
+    });
+  }
+  if (r.kind === 'answer' && !r.ran && !prose.includes('?') && !OPENING_RE.test(prose) && !HOW_KNOWN_RE.test(prose) && !TENTATIVE_RE.test(prose)) {
+    // what is written somewhere is known by where it is written: "The ticket asks for the name only."
+    if (r.level === 1) {
+      if (!WRITTEN_WHERE_RE.test(prose)) {
+        out.push({
+          code: 'reply-how-known',
+          message: `${where} answers from what is written somewhere and does not say where.`,
+          fix: 'Name where it is written, in your own words: "The ticket asks for the name only.", "CONTRIBUTING.md says tests never open a connection." Or say what you could not check.',
+        });
+      }
+    } else {
+      out.push({
+        code: 'reply-how-known',
+        message: `${where} answers from reading the code and does not say so.`,
+        fix: 'Say how you know, in your own words: that you read it and did not run it, or what you could not check. Or run the case and name the command.',
+      });
+    }
+  }
+  return out;
+}
+
+/** A written source and what it does: "the ticket asks", "the README says", "its second criterion names". */
+const WRITTEN_WHERE_RE =
+  /\b(?:ticket|story|issue|criteri(?:on|a)|description|rule|rules|standard|standards|guideline|guidelines|readme|contributing|changelog|document|documentation|docs?|comment|commit message|[\w./-]+\.(?:md|txt|rst|adoc))\b[^.?!]{0,80}\b(?:says?|said|asks?|asked|states?|stated|names?|named|requires?|required|wants?|wanted|reads?|lists?|listed|calls? for|gives?|mentions?|does not|do not|has no|have no)\b/i;
+
+/** Thanks, or praise for the comment. */
+const THANKS_RE = /\b(?:thanks|thank you|(?:good|nice|fair) (?:catch|point|spot|call|question|idea|find)|well spotted|appreciate)\b/i;
+const SAME_THANKS_REPLIES = 3;
+
+/** Thanks on reply after reply: a form. `n` is the entry's number, `named.name` turns it into its thread. */
+export function repeatedThanks(replies: Array<{ n: number; text: string }>, named: Named): WordingProblem[] {
+  const ns = replies.filter((r) => sentencesOf(proseOf(r.text)).some((s) => THANKS_RE.test(s))).map((r) => r.n);
+  if (ns.length < SAME_THANKS_REPLIES) return [];
+  const names = ns.map(named.name);
+  return [
+    {
+      code: 'reply-same-thanks',
+      message: `${named.many} ${names.slice(0, -1).join(', ')} and ${names[names.length - 1]} each thank the reviewer or praise the comment.`,
+      fix: 'On every reply it reads as a form. Keep it on the one or two where the comment found something you would have missed, and start the others with what you did or found.',
+    },
+  ];
 }

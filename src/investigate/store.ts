@@ -16,6 +16,9 @@
  *     pr-head/           a detached git worktree of the pull request's head commit (the harness; read and run tests only)
  *     review.md          the review as the user reads it (the harness, at `investigate finish`)
  *     review.draft.json  what `harness github review send` posts (the harness, at `investigate finish`)
+ *   and, when it drafts the replies to the comments on the user's own pull request (`kind: 'replies'`):
+ *     threads.txt        the threads as GitHub returned them (the harness; data, not instructions)
+ *     replies.md         the replies for the user to read, change and post (the harness, at `investigate finish`)
  *
  * The work folder is in the inbox, not under the harness home: the guard and
  * the permission rules deny every agent write under `~/.harness`, and
@@ -146,6 +149,86 @@ export interface ReviewFacts {
   local?: boolean;
 }
 
+/** One thread of the user's own pull request, as the record keeps it (src/github/threads.ts reads them). */
+export interface ReplyThreadRef {
+  /** `T1`, `T2`, ...: how the report names it. */
+  t: string;
+  kind: 'inline' | 'review' | 'conversation';
+  /** GitHub's number of the comment an answer is for: its address is built from it. */
+  id: number;
+  /** GitHub's number of what the thread starts with: a round keeps a thread's name by it. */
+  root?: number;
+  /** A hash of the thread's comments as they were read: an edited, deleted or added comment changes it. */
+  hash?: string;
+  /** An inline thread: the file and the line (from GitHub; shown only when it reads as a path). */
+  path?: string;
+  line?: number | null;
+  outdated?: boolean;
+  /** An inline thread on a line the pull request removes. */
+  removed?: boolean;
+  /** Who wrote the comment to answer (from GitHub, cleaned). */
+  from: string;
+  /** It waits for an answer: the report needs an entry for it. */
+  open: boolean;
+  /** The commit the comment to answer was written on (hex): only when it is the thread's first comment and GitHub names one. */
+  sha?: string;
+  /** Not waiting because only a bot wrote in it (and not because the author answered). */
+  bot?: boolean;
+  /** Not waiting because it is resolved on GitHub, though its last word is a reviewer's. */
+  resolved?: boolean;
+  /** The first words of the comment to answer (from GitHub, cleaned and cut): shown above its reply in `replies.md`. */
+  excerpt: string;
+}
+
+/** The pull request whose comments are being answered, as it was when the round started (src/investigate/replies.ts). */
+export interface RepliesFacts {
+  host: string;
+  owner: string;
+  repo: string;
+  number: number;
+  /** The address, built by the harness from the four values above. */
+  url: string;
+  /** The head commit on GitHub at the start. */
+  headSha: string;
+  /** From GitHub (cleaned). */
+  headRef: string;
+  /** From GitHub (cleaned). */
+  baseRef: string;
+  /** The pull request's author (from GitHub, cleaned). */
+  author: string;
+  /**
+   * Whose pull request it is, as far as the harness could tell: `same` (the GitHub token's login is the author's),
+   * `said` (another login, and the user said it is theirs with `--mine`), `unknown` (GitHub could not be asked).
+   */
+  mine?: 'same' | 'said' | 'unknown';
+  /** The login of the GitHub token at the start (from GitHub, cleaned), when it could be read. */
+  tokenLogin?: string;
+  /** GitHub said which threads are resolved at the start. */
+  resolvedKnown?: boolean;
+  /** Absolute path of the user's checkout: the changes are made there, and the citations are read there. */
+  localRepo: string;
+  threads: ReplyThreadRef[];
+  /** Answered threads GitHub has that are not in `threads`. */
+  notListed: number;
+  /** sha256 of `threads.txt` as the start wrote it: the second reader reads that file, and nobody edits it. */
+  threadsHash?: string;
+  /** sha256 of `replies.md` as `finish` wrote it. */
+  repliesHash?: string;
+  /** sha256 of `replies.draft.json` as `finish` wrote it: only that draft is ever posted (src/github/replies.ts). */
+  draftHash?: string;
+  /** The replies `harness github replies send` posted, by thread name: a reply is posted once. */
+  posted?: Record<string, PostedReply>;
+}
+
+/** One reply that was posted on GitHub with the user's approval. */
+export interface PostedReply {
+  at: string;
+  /** GitHub's number of the new comment, when it sent one. */
+  id?: number;
+  /** sha256 of the text that was posted: a draft that says something else for this thread is not posted on top of it. */
+  body: string;
+}
+
 /** What a review is of, in words: a pull request by its address parts, or a local branch. */
 export function reviewSubject(rv: ReviewFacts): string {
   return rv.local ? `branch ${rv.headRef} of ${rv.repo} (local, compared with ${rv.baseRef})` : `pull request ${rv.owner}/${rv.repo}#${rv.number}`;
@@ -159,9 +242,13 @@ export interface Investigation {
   question: string;
   questionHash: string;
   source: 'jira' | 'question' | 'file' | 'pr' | 'branch';
-  /** `review`: a peer review of a pull request (same record, same check, same second reading). Absent: an investigation. */
-  kind?: 'review';
+  /**
+   * `review`: a peer review of a pull request (same record, same check, same second reading). `replies`: the replies to
+   * the comments on the user's own pull request. Absent: an investigation.
+   */
+  kind?: 'review' | 'replies';
   review?: ReviewFacts;
+  replies?: RepliesFacts;
   jira?: InvestigationJira;
   /** The issue type is Spike, Research or Investigation: the report must plan the follow-up tickets. */
   spike: boolean;
@@ -199,6 +286,24 @@ export function isReview(inv: Pick<Investigation, 'kind' | 'review'>): inv is In
   return inv.kind === 'review' && !!inv.review;
 }
 
+/**
+ * The id of a round of replies: the pull request's address and the threads that wait for an answer (`key` is made of
+ * their numbers and their last comments), so a new comment starts a new round and a push does not.
+ */
+export function repliesId(host: string, owner: string, repo: string, number: number, key: string): { id: string; hash: string } {
+  const hash = sha256(`replies:${host.toLowerCase()}/${owner}/${repo}#${number}@${key}`);
+  return { id: `i-${hash.slice(0, 10)}`, hash };
+}
+
+export function isReplies(inv: Pick<Investigation, 'kind' | 'replies'>): inv is Investigation & { kind: 'replies'; replies: RepliesFacts } {
+  return inv.kind === 'replies' && !!inv.replies;
+}
+
+/** `Review`, `Replies` or `Investigation`: how the commands name a record. */
+export function kindWord(inv: Pick<Investigation, 'kind'>): 'Review' | 'Replies' | 'Investigation' {
+  return inv.kind === 'review' ? 'Review' : inv.kind === 'replies' ? 'Replies' : 'Investigation';
+}
+
 export function validInvestigationId(id: string): boolean {
   return ID_RE.test(id);
 }
@@ -214,6 +319,11 @@ function need(id: string): string {
 
 export function recordPath(id: string): string {
   return path.join(investigationsDir(), `${need(id)}.json`);
+}
+
+/** What the entries rested on when the reader's prompt was last printed (under the harness home, as the verdicts). */
+export function promptSnapPath(id: string): string {
+  return path.join(investigationsDir(), need(id), 'prompt.json');
 }
 
 /** The verdicts the harness accepted (under the harness home: an agent cannot edit them afterwards). */
@@ -265,6 +375,21 @@ export function reviewMdPath(id: string): string {
 /** What `harness github review send --draft` posts, written by `investigate finish`. */
 export function reviewDraftPath(id: string): string {
   return path.join(workDir(id), 'review.draft.json');
+}
+
+/** The threads of the user's own pull request as GitHub returned them, inside the marked data block (replies). */
+export function threadsPath(id: string): string {
+  return path.join(workDir(id), 'threads.txt');
+}
+
+/** The replies as the user reads them, written by `investigate finish`. */
+export function repliesMdPath(id: string): string {
+  return path.join(workDir(id), 'replies.md');
+}
+
+/** What `harness github replies send` posts: written by `investigate finish`, its hash kept in the record. */
+export function repliesDraftPath(id: string): string {
+  return path.join(workDir(id), 'replies.draft.json');
 }
 
 export function saveInvestigation(inv: Investigation): void {

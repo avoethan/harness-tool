@@ -400,7 +400,7 @@ test('the second reader also reads each comment as its author would: a sentence 
   // true, and still not ready to post
   const blocked = await run('check', id);
   assert.equal(blocked.code, 1);
-  assert.ok(blocked.stdout.replace(/\(line \d+\)/, '(line 14)').includes(`Finding 1 (line 14): the second reader found that it may sting its author (${said}).\n   Fix: Say that sentence another way: what the code does, the facts behind the judgement, the idea as an idea. The reworded finding is then read again: harness investigate verify ${id}\n`), blocked.stdout);
+  assert.ok(blocked.stdout.replace(/\(line \d+\)/, '(line 14)').includes(`Finding 1 (line 14): the second reader found that it may sting its author (${said}).\n   Fix: Say that sentence another way: what the code does, the facts behind the judgement, the idea as an idea. The reworded finding is then read again: harness investigate verify ${id} --run\n`), blocked.stdout);
   // reworded, it is a new text: it has no verdict until it is read again
   fs.writeFileSync(reportPath(id), reviewReport({ findings: [DEFAULT_FINDINGS[0], DEFAULT_FINDINGS[1]] }));
   const reworded = await run('check', id);
@@ -429,7 +429,7 @@ test('the second reader may doubt one detail of a finding that holds: it is sett
   const blocked = await run('check', id);
   assert.equal(blocked.code, 1);
   assert.deepEqual(JSON.parse((await run('check', id, '--json')).stdout).problems.map((x: { code: string }) => x.code), ['reader-doubt']);
-  assert.ok(blocked.stdout.replace(/\(line \d+\)/, '(line 14)').includes(`Finding 1 (line 14): the second reader says it holds, and doubts one detail (${said}).\n   Fix: Check that detail: read the line again or run the case. Then say only what you saw, or take the sentence out. If the detail is right, show in the comment how you know. The changed finding is read again: harness investigate verify ${id}\n`), blocked.stdout);
+  assert.ok(blocked.stdout.replace(/\(line \d+\)/, '(line 14)').includes(`Finding 1 (line 14): the second reader says it holds, and doubts one detail (${said}).\n   Fix: Check that detail: read the line again or run the case. Then say only what you saw, or take the sentence out. If the detail is right, show in the comment how you know. The changed finding is read again: harness investigate verify ${id} --run\n`), blocked.stdout);
   // a finding that does not hold is dealt with as a whole: no doubt is kept for it
   fs.writeFileSync(readerDraftPath(id), draft('does not hold'));
   assert.equal((await run('verify', id, '--from', readerDraftPath(id))).code, 0);
@@ -479,7 +479,7 @@ test('the second reader sees the line each comment is posted on and may name ano
   assert.ok(
     blocked.stdout.replace(/\(line \d+\)/, '(line 14)').includes(
       'Finding 1 (line 14): the second reader says it holds and that the comment belongs on `src/api/stock.ts:7`, not on `src/api/stock.ts:6` ("the return is on line 7; line 6 is the signature").\n' +
-        `   Fix: Open both lines. If the reader is right, end the finding with \`src/api/stock.ts:7\` and correct any "line 6" in its words; when nothing else changes, it needs no new reading. If you change more, or you think the reader is wrong, have it read again: harness investigate verify ${id}\n`,
+        `   Fix: Open both lines. If the reader is right, end the finding with \`src/api/stock.ts:7\` and correct any "line 6" in its words; when nothing else changes, it needs no new reading. If you change more, or you think the reader is wrong, have it read again: harness investigate verify ${id} --run\n`,
     ),
     blocked.stdout,
   );

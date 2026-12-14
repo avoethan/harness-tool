@@ -256,10 +256,37 @@ the personal setting `harness land`. Around them:
   writes a file for you to read and create.
 - **Pull request feedback**: tell the agent the pull request has review
   comments or a red check. It runs `harness github status <PR url>` (or with
-  no address, for the pull request linked to the current task), makes the
-  changes in the working tree, runs `harness gate` and hands over; you push.
-  When no code change can fix a check (a required reviewer, a branch
-  setting, an outage) it says so and stops. See
+  no address, for the pull request linked to the current task) and follows
+  the "Next" lines it prints. For a red check it fixes what code can fix,
+  runs `harness gate` and hands over; you push. When no code change can fix
+  a check (a required reviewer, a branch setting, an outage) it says so and
+  stops. See [src/github/README.md](src/github/README.md).
+- **Answering the comments on your own pull request**: for review comments
+  the agent runs `harness investigate start --replies <PR url>` (you can ask
+  for it directly: "answer the comments on my pull request"). It lists every
+  thread that waits for an answer, and for each one it checks the comment
+  before answering: it reads the code the comment is about and runs the case
+  where it can, so it neither defends your code nor gives in by default.
+  Where the comment is right it makes the change in your checkout (the gate
+  applies); where it is a question it answers with how it knows; where the
+  code is better left as it is it says what it found and asks. Each reply is
+  written the way the review comments are: plainly, to a teammate, with the
+  evidence, and never as a defence, an apology or flattery. A second reader
+  checks every reply against the comment and the code, and reads it as the
+  reviewer would; the harness starts that reader itself, as a new session of
+  your agent with nothing but the replies to read
+  (`harness investigate verify --run`), so you open no second chat.
+  `harness investigate finish` writes `replies.md`: each
+  reply as it would be posted, with the link to its thread, which replies
+  wait for your push, and which ones keep the code as it is. Your agent
+  shows them to you and then runs `harness github replies send`: you get one
+  approval prompt, and on yes each reply is posted into its own thread. A
+  reply about a change you have not pushed is held back and goes out with
+  the same command after the push; nothing is posted twice, and a thread
+  that got a new comment or was resolved in the meantime is left alone.
+  Nothing goes out without your approval. Pushing, merging and resolving a
+  thread stay yours. See
+  [src/investigate/README.md](src/investigate/README.md) and
   [src/github/README.md](src/github/README.md).
 - **Investigations**: for a Spike or a question that needs no code change,
   `harness investigate start --jira <KEY>` (or `--question "<text>"`) records
@@ -268,8 +295,8 @@ the personal setting `harness land`. Around them:
   nothing, and writes a report in which every finding says how it is known
   (stated, read, traced, ran, reproduced) and cites a file and a line that
   `harness investigate check` verifies; "inconclusive" is a legal answer. A
-  second reader with fresh context can check the findings
-  (`harness investigate verify`). `harness investigate finish` writes the
+  second reader with fresh context can check the findings; the harness
+  starts it itself (`harness investigate verify --run`). `harness investigate finish` writes the
   report in Jira markup and prints the
   `harness jira comment --key <KEY> --body-file <file>` line, which asks you
   before anything is posted. There is no gate and no brief; `harness intake

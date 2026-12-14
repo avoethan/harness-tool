@@ -168,6 +168,8 @@ const ALLOW = [
   // review mode: the start of a peer review (reads GitHub, fetches one commit), and giving one up
   'harness investigate start --pr https://github.example.test/acme/app/pull/7',
   'harness investigate start --pr https://github.example.test/acme/app/pull/7 --quick --repo ../app',
+  'harness investigate start --replies https://github.example.test/acme/app/pull/7',
+  'harness investigate start --replies https://github.example.test/acme/app/pull/7 --jira ABC-123 --repo ../app',
   'harness investigate close',
   'harness investigate close i-1a2b3c4d5e --json',
   'node /opt/tools/harness/dist/src/cli.js investigate check',

@@ -63,15 +63,20 @@ export function withoutMarkers(text: string): string {
  * sender did not mean to.
  */
 export function noMentions(text: string): string {
-  let fenced = false;
+  // a block ends with a fence of its own kind and at least its length: a ``` line inside a ~~~~ block is code
+  let fence: string | null = null;
   return text
     .split('\n')
     .map((line) => {
-      if (/^\s*(`{3,}|~{3,})/.test(line)) {
-        fenced = !fenced;
+      const m = /^\s*(`{3,}|~{3,})/.exec(line);
+      if (fence) {
+        if (m && m[1][0] === fence[0] && m[1].length >= fence.length && line.trim() === m[1]) fence = null;
         return line;
       }
-      if (fenced) return line;
+      if (m) {
+        fence = m[1];
+        return line;
+      }
       // outside code spans only
       return line
         .split(/(`[^`]*`)/)

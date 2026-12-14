@@ -38,7 +38,7 @@ export const RAILS: RailDef[] = [
   { id: 'git-history', settings: 'all', summary: 'No force-push or history rewrite.' },
   { id: 'git-hooks-bypass', settings: 'all', summary: 'Git hooks are never skipped (--no-verify, core.hooksPath, aliases).' },
   { id: 'team-push', settings: ['team'], summary: 'Team setting: the agent never pushes.' },
-  { id: 'team-gh', settings: ['team'], summary: 'Team setting: nothing is posted to GitHub (gh/glab/hub mutations, API writes), except a peer review the user approved at the prompt (harness github review send).' },
+  { id: 'team-gh', settings: ['team'], summary: 'Team setting: nothing is posted to GitHub (gh/glab/hub mutations, API writes), except what the user approved at the prompt: a peer review (harness github review send), or the replies on the user\'s own pull request (harness github replies send).' },
   { id: 'team-remote', settings: ['team'], summary: 'Team setting: remotes and push URLs are not changed.' },
   { id: 'secrets', settings: 'all', summary: 'Secret files are never added, read into the transcript, copied or overwritten.' },
   { id: 'db', settings: 'all', summary: 'Database clients only reach servers marked as test.' },
@@ -180,6 +180,15 @@ export const HARNESS_ASK: HarnessAskRule[] = [
     why: 'posts a review to GitHub; the user approves it at the prompt',
     sends: githubReviewSends,
     declined: 'show the user the review (review.md next to the draft) and stop',
+  },
+  {
+    // The replies to the comments on the user's own pull request, from a finished round (src/github/replies.ts):
+    // each into its own thread, after the user approved. `--dry-run` reads GitHub and posts nothing.
+    words: ['github', 'replies'],
+    what: 'posts the finished replies on the user\'s own pull request, each into its thread',
+    why: 'posts replies to GitHub in the user\'s name; the user approves it at the prompt',
+    sends: githubReviewSends,
+    declined: 'show the user the replies (replies.md in the round\'s folder) and stop',
   },
 ];
 /** Subcommand and second word that are the user's only with one of these flags (the read form stays allowed). */

@@ -239,3 +239,59 @@ test('no command that asks sits under a prefix agents are allowed without a prom
     }
   }
 });
+
+// ---------------------------------------------------------------------------
+// harness github replies send (the replies on the user's own pull request)
+// ---------------------------------------------------------------------------
+
+const REPLIES_ASK = [
+  'harness github replies send i-1a2b3c4d5e',
+  'harness github replies send',
+  'harness github replies send i-1a2b3c4d5e --json',
+  'harness github replies i-1a2b3c4d5e send',
+  // a --dry-run the CLI does not honour as a preview
+  'harness github replies send i-1a2b3c4d5e --dry-run=no',
+  'harness github replies send i-1a2b3c4d5e --dry-run=false',
+  'harness github replies send i-1a2b3c4d5e --no-dry-run',
+  'harness github replies send i-1a2b3c4d5e --dry-run=true',
+  // however the CLI is spelled
+  `node ${CLI} github replies send i-1a2b3c4d5e`,
+  `node "${CLI}" github replies send i-1a2b3c4d5e`,
+  'bash -c "harness github replies send i-1a2b3c4d5e"',
+  'cd /repo && harness github replies send i-1a2b3c4d5e',
+  'harness.cmd github replies send i-1a2b3c4d5e',
+  'npx agent-harness github replies send i-1a2b3c4d5e',
+  'for i in 1; do harness github replies send i-1a2b3c4d5e; done',
+];
+
+const REPLIES_PREVIEW = ['harness github replies send i-1a2b3c4d5e --dry-run', 'harness github replies send --dry-run', 'harness github replies send --dry-run i-1a2b3c4d5e --json', `node "${CLI}" github replies send i-1a2b3c4d5e --dry-run`];
+
+test('harness github replies send asks the user in both settings, however it is spelled; a --dry-run with a value is not a preview', () => {
+  for (const setting of ['team', 'personal'] as const) {
+    for (const c of REPLIES_ASK) {
+      const d = run(c, setting);
+      assert.equal(d.decision, 'ask', `${setting}: ${c} -> ${d.decision} (${d.reason})`);
+      assert.equal(d.rail, 'harness-admin');
+      assert.match(d.reason, /harness github replies posts the finished replies on the user's own pull request, each into its thread; the user approves this exact command in your permission prompt.*do not retry it or respell it: show the user the replies/);
+    }
+  }
+});
+
+test('the preview of a replies send is allowed and says nothing is sent; a deny in the same command still wins', () => {
+  for (const c of REPLIES_PREVIEW) {
+    const d = run(c);
+    assert.equal(d.decision, 'allow', `${c} -> ${d.decision} (${d.reason})`);
+    assert.equal(d.explicit, true, c);
+    assert.match(d.reason, /a preview of harness github replies: nothing is sent/);
+  }
+  assert.equal(run('harness github replies send i-1a2b3c4d5e && git push').decision, 'deny');
+  assert.equal(run('harness github replies send "$(cat .env)"').decision, 'deny', 'a computed word');
+  // reading the pull request stays the agent's
+  assert.equal(run('harness github status https://github.com/acme/app/pull/7').decision, 'allow');
+});
+
+test('the hook records the words of a replies send it asked about, and nothing for the preview', () => {
+  const asked = run('harness github replies send i-1a2b3c4d5e');
+  assert.deepEqual(asked.askArgs, [['github', 'replies', 'send', 'i-1a2b3c4d5e']]);
+  assert.equal(run('harness github replies send i-1a2b3c4d5e --dry-run').askArgs, undefined);
+});

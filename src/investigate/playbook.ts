@@ -9,9 +9,10 @@ import { ledgerPath } from '../lib/paths';
 import { requiredSections } from './check';
 import { FOLLOW_UP, LABELS, NEEDS_EYES } from './report';
 import { rangeText, shownPath } from './review';
+import { repliesSectionLines, repliesSummaryLines } from './replies';
 import { REVIEW_WHAT } from './reviewcheck';
 import { MAX_BLOCK_LINES, MAX_COMMENT_WORDS, MAX_SENTENCE_WORDS, MAX_SMALL_WORDS } from './wording';
-import { isReview, prWorktreeDir, pullRequestPath, questionPath, reportPath, scratchDir, type Investigation, reviewSubject } from './store';
+import { isReplies, isReview, prWorktreeDir, pullRequestPath, questionPath, reportPath, scratchDir, type Investigation, reviewSubject } from './store';
 
 const SECTION_HELP: Record<string, string> = {
   Question: 'the question in your own words',
@@ -26,6 +27,7 @@ const SECTION_HELP: Record<string, string> = {
 /** The record: what is being asked, the repositories and their state, and where the files go. */
 export function summaryLines(inv: Investigation): string[] {
   if (isReview(inv)) return reviewSummaryLines(inv);
+  if (isReplies(inv)) return repliesSummaryLines(inv);
   const L: string[] = [];
   L.push(`Investigation ${inv.id}: ${inv.title}`);
   if (inv.jira) L.push(`Jira: ${inv.jira.key} (${[inv.jira.type, inv.jira.status].filter(Boolean).join(', ') || 'type not read'})${inv.jira.epic ? `, epic ${inv.jira.epic}` : ''}`);
@@ -46,6 +48,7 @@ export function summaryLines(inv: Investigation): string[] {
 
 /** The report's sections, as `start` and `show` list them. */
 export function sectionLines(inv: Investigation): string[] {
+  if (inv.kind === 'replies') return repliesSectionLines();
   const names = requiredSections(inv);
   const w = Math.max(...names.map((n) => n.length)) + 3;
   if (inv.kind === 'review') return names.map((n) => `  ${`## ${n}`.padEnd(w)}  ${REVIEW_WHAT[n]}${n === NEEDS_EYES ? ` (needed: ${inv.review?.sensitive.length} sensitive file${inv.review?.sensitive.length === 1 ? '' : 's'})` : ''}`);

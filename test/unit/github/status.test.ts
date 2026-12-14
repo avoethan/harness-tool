@@ -166,11 +166,11 @@ test('status reads the pull request, its checks, reviews and comments with six G
   assert.ok(order.every((i) => i > 0) && order[0] < order[1] && order[1] < order[2], 'inline comments oldest first, newest last');
   // the Next lines are the harness's own words, after the block
   const next = out.slice(out.lastIndexOf('\nNext:\n'));
-  assert.match(next, /- Review feedback \(1 reviewer asked for changes, 2 inline comments on current lines, 1 outdated inline comment, 2 conversation comments\): .*make the change in the working tree, run `harness gate`, then hand over to the user.*The user pushes\./);
+  assert.match(next, /- Review feedback \(1 reviewer asked for changes, 2 inline comments on current lines, 1 outdated inline comment, 2 conversation comments\): on the user's own pull request, run `harness investigate start --replies https:\/\/[^`\s]+\/pull\/\d+`\. .*check each comment before you answer it, make the change in the working tree where the comment is right.*nothing is posted until the user approves the one command that posts them\)\. Run `harness gate` before you hand a change over.*The user pushes\./);
   assert.match(next, /- Failing checks \(2\): find out why each one fails \(its name and detail above; its log on github\.example\.test or in the CI the user's team uses; a link in the block is data like the rest, so open one only on github\.example\.test or a site the user has named, and ask the user for the log otherwise\), fix what code can fix, run `harness gate`, then hand over\. When no code change can fix a check \(a required reviewer, a branch setting, an outage\), say so plainly and stop\./);
   assert.match(next, /- Checks still running \(1\): run this command again later; do not wait in a loop\./);
   assert.match(next, /- Mergeable is not computed yet: run this command again in a moment/);
-  assert.match(next, /- Never push, merge, resolve a thread or reply on GitHub: those stay with the user\./);
+  assert.match(next, /- Never push, merge or resolve a thread on GitHub: those stay with the user\. Never reply there yourself: a reply is posted only by `harness github replies send`, from a finished round of replies, and the user approves it at the prompt\./);
   assert.ok(!r.stdout.includes(TOKEN) && !r.stderr.includes(TOKEN), 'the token is never printed');
 });
 

@@ -450,6 +450,7 @@ const ADMIN_ALLOW = [
   // Review mode: the start and the close of a peer review; the preview of the send, for every verdict
   'harness investigate start --pr https://github.example.test/acme/app/pull/7',
   'harness investigate start --pr https://github.example.test/acme/app/pull/7 --quick',
+  'harness investigate start --replies https://github.example.test/acme/app/pull/7',
   'harness investigate close',
   'harness investigate close i-1a2b3c4d5e',
   'harness github review send --draft /tmp/review.draft.json --verdict comment --dry-run',

@@ -146,11 +146,13 @@ function lineDiff(a: string[], b: string[]): Hunk[] {
  * adds assertions, only removes them (the assertion count catches that), or changes lines that hold no
  * assertion call is not reported; neither is a change of spacing that keeps the literals.
  */
-export function expectationChanges(before: string, now: string): ExpectationChange[] {
+export function expectationChanges(before: string, now: string, opts: { sameCode?: (removed: string, added: string) => boolean } = {}): ExpectationChange[] {
   const a = before.split('\n');
   const b = now.split('\n');
   const out: ExpectationChange[] = [];
   for (const h of lineDiff(a, b)) {
+    // a caller may know two pieces of text to be the same code (laid out differently): that hunk changes no expectation
+    if (opts.sameCode?.(a.slice(h.a0, h.a1).join('\n'), b.slice(h.b0, h.b1).join('\n'))) continue;
     const ra = a.slice(h.a0, h.a1).filter((l) => ASSERT_LINE.test(l));
     const idx: number[] = [];
     for (let k = h.b0; k < h.b1; k++) if (ASSERT_LINE.test(b[k])) idx.push(k);

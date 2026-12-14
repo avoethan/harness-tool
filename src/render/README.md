@@ -49,7 +49,8 @@ installs, questions, reports, self-check steps), the CLI line, four negative con
 command line, the test databases, the rails (as a table, or one compact line
 when space is tight), and the pointers to the skills and scoped rules, with
 the one line on pull request feedback (`harness github status <PR url>`, then
-fix, gate, hand over; never push, merge or reply). One pointer names
+follow its Next lines; never push, merge or reply yourself). Reply mode has no line of
+its own: the status's "Next" lines name `harness investigate start --replies`. One pointer names
 investigation mode, which has no skill of its own:
 "Spike or investigation (no code change): run `harness investigate start`
 (read-only; it prints the steps)." (`INVESTIGATE_POINTER`; a mode adds one

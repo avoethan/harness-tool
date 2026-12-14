@@ -1,6 +1,9 @@
 /**
  * The one GitHub client: which host GitHub is, a GET against its REST API,
- * and one POST (`githubPost`, used only by `harness github review send`).
+ * one POST (`githubPost`, used only by `harness github review send`), and one
+ * read through the GraphQL API (`githubGraphqlRead`: a query, never a
+ * mutation; used only to ask which review threads are resolved, which the
+ * REST API does not say).
  * The GET is used by `harness github status`, `harness reviews fetch`, the
  * learning loop (src/learn/signals.ts), `harness github token status` and
  * `harness investigate start --pr`. See src/github/README.md.
@@ -17,7 +20,7 @@
  * well, and a response body is never shown.
  */
 import { loadConfig } from '../lib/config';
-import { httpGetOnce, httpPostOnce } from '../lib/http';
+import { httpGetOnce, httpPostOnce, httpQueryOnce } from '../lib/http';
 import { redactText } from '../lib/redact';
 import { stripHiddenUnicode } from '../lib/unicode';
 import { CERT_HELP, isCertChainError } from '../lib/tlsca';
@@ -394,7 +397,7 @@ export async function githubGetPaged(host: GithubHost, token: string, apiPath: s
 }
 
 // ---------------------------------------------------------------------------
-// One POST (the review send, and nothing else)
+// One POST (the review send and the replies send, and nothing else)
 // ---------------------------------------------------------------------------
 
 /**
@@ -433,4 +436,65 @@ export async function githubPost(host: GithubHost, token: string, apiPath: strin
   } catch {
     return { ok: true, status: res.status, data: null, headers: res.headers };
   }
+}
+
+// ---------------------------------------------------------------------------
+// One read through GraphQL (which review threads are resolved, and nothing else)
+// ---------------------------------------------------------------------------
+
+/** The GraphQL address of `host`: `https://api.github.com/graphql`, or `<web>/api/graphql` on GitHub Enterprise Server. */
+export function graphqlUrl(host: GithubHost): string {
+  return host.enterprise ? `${host.web}/api/graphql` : `${host.api}/graphql`;
+}
+
+/** A GraphQL document that only reads: it starts with `query`, and names no other operation anywhere. */
+export function readOnlyQuery(query: string): boolean {
+  return /^query\b/.test(query) && !/\b(?:mutation|subscription)\b/i.test(query) && query.length <= 4000;
+}
+
+/**
+ * One read through GitHub's GraphQL API. GraphQL takes every document as a
+ * POST, so this is the one POST that is not a write: the document must be a
+ * query (`readOnlyQuery`; anything else is refused before a byte is sent),
+ * and callers pass a constant, never text built from input (what varies
+ * travels in `variables`). The same pinning as the GET: https, the
+ * configured host and its one GraphQL address, a redirect reported and never
+ * followed, the token only in the `Authorization` header and cut out of
+ * every message. An answer that carries `errors` and no `data` is a failure;
+ * its text is not shown.
+ */
+export async function githubGraphqlRead(host: GithubHost, token: string, query: string, variables: Record<string, string | number | null>, what: string, o: GithubGetOptions = {}): Promise<GithubGetResult> {
+  const scrub = scrubber(token);
+  if (!readOnlyQuery(query)) return failure('refused', 0, `refusing to send ${what}: only a read (a query) is sent to GitHub's GraphQL API`);
+  const url = graphqlUrl(host);
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return failure('refused', 0, `bad GitHub address for ${what}`);
+  }
+  const api = new URL(host.api);
+  if (u.protocol !== 'https:' || u.username || u.password || u.host !== api.host || u.href !== url || (u.pathname !== '/graphql' && u.pathname !== '/api/graphql')) {
+    return failure('refused', 0, scrub(`refusing to call ${u.host} for ${what}: only the configured GitHub host (${api.host}) is called`));
+  }
+  if (!headerSafeToken(token)) return failure('refused', 0, 'the GitHub token has characters a token never has (a space, a line break); the user sets it again in a terminal with `harness github token set`');
+  const headers = { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`, 'User-Agent': o.agent ?? 'harness-github' };
+  let res;
+  try {
+    res = await httpQueryOnce(url, headers, JSON.stringify({ query, variables }), o.timeoutMs ?? GITHUB_TIMEOUT_MS);
+  } catch (e) {
+    const detail = scrub(String((e as Error)?.message ?? e));
+    return failure('network', 0, `Could not reach GitHub at ${u.host} for ${what}: ${detail.slice(0, 300)}`, { detail, cert: isCertChainError(e) });
+  }
+  if (res.status >= 300 && res.status < 400) return failure('redirect', res.status, `GitHub answered ${res.status} (a redirect) for ${what}; a redirect is never followed.`);
+  if (res.status !== 200) return failure('http', res.status, `GitHub answered ${res.status} for ${what}${githubStatusHint(res.status, res.headers)}.`);
+  let json: unknown;
+  try {
+    json = JSON.parse(res.body);
+  } catch {
+    return failure('json', res.status, `GitHub answered ${what} with something that is not JSON.`);
+  }
+  const data = (json as { data?: unknown } | null)?.data;
+  if (!data || typeof data !== 'object') return failure('shape', res.status, `GitHub answered ${what} with an error and no data (the token may not be allowed to use the GraphQL API).`);
+  return { ok: true, status: res.status, data, headers: res.headers };
 }

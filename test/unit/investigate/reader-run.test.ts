@@ -1,0 +1,530 @@
+/**
+ * A second reader the harness starts itself (`harness investigate verify --run`, src/investigate/readerrun.ts): which
+ * program is started and how, what the reader is given, how its verdicts come back, and what happens when it is
+ * slow, brings nothing, cannot be started, or changes the code it reads. The agent's command line is a stand-in
+ * program here: no agent session is started. All names and comments are invented.
+ */
+import { test, before, after } from 'node:test';
+import * as assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { main } from '../../../src/commands/investigate';
+import { setHttpGet, setHttpPost, setHttpQuery, type HttpGet } from '../../../src/lib/http';
+import { saveGithubCredentials } from '../../../src/github/token';
+import { parseReport } from '../../../src/investigate/report';
+import { alive, cmdQuote, loadReaderResult, loadReaderRun, readerAnswer, readerCwd, readerArgs, readerFile, readerTask, readerTextPath, resolveAgentProgram, startPlan, verdictsIn, type ReaderRun } from '../../../src/investigate/readerrun';
+import { loadVerdicts, verifyPrompt } from '../../../src/investigate/verify';
+import { investigateCalls, isWriter, noteInvestigateCall } from '../../../src/investigate/who';
+import { promptSnapPath, repliesMdPath, reportPath, verdictsPath, workDir } from '../../../src/investigate/store';
+import { defaultConfig, saveConfig } from '../../../src/lib/config';
+import { runAsync, which } from '../../../src/lib/exec';
+import { capture } from '../commands/capture';
+import { git, tempHome, type TempHome } from '../lifecycle/helpers';
+import { appRepo, investigation, report, writeReport } from './helpers';
+import { GH_TOKEN, HOST, PR_URL, type PrFixture } from './review-helpers';
+import { STOCK_FIXED, repliesFixture, repliesGithub, repliesQuery, repliesReport, threadsJson } from './replies-helpers';
+
+let h: TempHome;
+let fx: PrFixture;
+let id = '';
+let bin = '';
+let log = '';
+const ENV_NAMES = ['GITHUB_TOKEN', 'GH_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN', 'HARNESS_JIRA_TOKEN', 'HARNESS_AGENT', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'DEVIN_PROJECT_DIR'];
+const FAKE_NAMES = ['FAKE_READER', 'FAKE_READER_LOG', 'FAKE_READER_DELAY_MS', 'FAKE_READER_EDIT'];
+const savedEnv: Record<string, string | undefined> = {};
+const cwd0 = process.cwd();
+const path0 = process.env.PATH ?? '';
+const posted: string[] = [];
+// the stand-in is a script with a `#!` line: a Windows machine does not run it
+const skip = process.platform === 'win32' ? 'the stand-in agent program is a shell script' : false;
+
+setHttpGet(async () => {
+  throw new Error('network disabled in tests');
+});
+setHttpPost(async (url) => {
+  posted.push(url);
+  throw new Error('nothing may be posted');
+});
+setHttpQuery(repliesQuery());
+
+/**
+ * The stand-in for an agent's command line. It reads the reader's text from the file its task names, fills the
+ * template in it ("holds" for every entry), and answers the way the program it stands for does.
+ */
+const FAKE = `#!/usr/bin/env node
+const fs = require('fs');
+const path = require('path');
+const args = process.argv.slice(2);
+const name = path.basename(process.argv[1]);
+const mode = process.env.FAKE_READER || 'holds';
+if (process.env.FAKE_READER_LOG) fs.appendFileSync(process.env.FAKE_READER_LOG, JSON.stringify({ name, args, pid: process.pid, cwd: process.cwd(), reader: process.env.HARNESS_READER || '', agent: process.env.HARNESS_AGENT || '', claudecode: process.env.CLAUDECODE || '' }) + '\\n');
+const i = args.indexOf('-p');
+const task = i >= 0 ? args[i + 1] : args[args.length - 1];
+const file = /Read the file (.+) and do exactly what it says/.exec(task)[1];
+const text = fs.readFileSync(file, 'utf8');
+const inv = /"investigation": "(i-[0-9a-f]{10})"/.exec(text)[1];
+const print = (/"print": "([0-9a-f]+)"/.exec(text) || [])[1];
+const verdicts = text.split('\\n').filter((l) => /^\\s+\\{ "id": "[0-9a-f]{8}"/.test(l)).map((l) => {
+  const v = { id: /"id": "([0-9a-f]{8})"/.exec(l)[1] };
+  if (l.includes('"asks"')) v.asks = 'One point: what the comment says.';
+  if (l.includes('"asked"')) v.asked = 'yes';
+  if (l.includes('"agrees"')) v.agrees = 'rightly';
+  v.verdict = 'holds';
+  v.why = 'The cited line shows it.';
+  return v;
+});
+if (mode === 'wrong') Object.assign(verdicts[0], { verdict: 'does not hold', why: 'The cited line shows something else.' });
+const answer = Object.assign({ version: 1, investigation: inv }, print ? { print } : {}, { verdicts });
+function go() {
+  if (mode === 'fail') {
+    process.stderr.write('error: not logged in. Run the login command first.\\n');
+    process.exit(3);
+  }
+  if (mode === 'edits') fs.appendFileSync(process.env.FAKE_READER_EDIT, '\\n// touched while reading\\n');
+  const said = mode === 'nojson' ? 'I read every entry and they look fine to me.' : 'Here is what I found: { not json }.\\n\\n\`\`\`json\\n' + JSON.stringify(answer, null, 2) + '\\n\`\`\`\\n';
+  if (name === 'claude') process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: said, session_id: 'sess-main', num_turns: 4, total_cost_usd: 0.01, permission_denials: [] }) + '\\n');
+  else if (name === 'codex') {
+    fs.writeFileSync(args[args.indexOf('-o') + 1], said);
+    process.stdout.write('working ...\\n');
+  } else process.stdout.write(said);
+}
+const delay = Number(process.env.FAKE_READER_DELAY_MS || 0);
+if (delay) setTimeout(go, delay);
+else go();
+`;
+
+async function run(...argv: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+  const get: HttpGet = repliesGithub(fx, threadsJson(fx), {});
+  const restoreGet = setHttpGet(get);
+  const restoreQuery = setHttpQuery(repliesQuery());
+  try {
+    return await capture(() => main(argv));
+  } finally {
+    setHttpGet(restoreGet);
+    setHttpQuery(restoreQuery);
+  }
+}
+/**
+ * `verify --run` as a process of its own: it waits on timers, and output captured in this process meanwhile would
+ * swallow the test runner's own lines.
+ */
+async function launch(...argv: string[]): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  const r = await runAsync(process.execPath, [path.join(__dirname, '../../../src/cli.js'), 'investigate', 'verify', ...argv], { cwd: h.workspace, env: process.env, timeoutMs: 120_000 });
+  return { code: r.code, stdout: r.stdout, stderr: r.stderr };
+}
+const stock = () => path.join(fx.app, 'src/api/stock.ts');
+const calls = (): Array<{ name: string; args: string[]; cwd: string; reader: string; agent: string; claudecode: string }> =>
+  fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+const fake = (over: Record<string, string> = {}): void => {
+  for (const n of FAKE_NAMES) delete process.env[n];
+  process.env.FAKE_READER_LOG = log;
+  Object.assign(process.env, over);
+};
+
+/** A round started afresh with a report that passes, and no reading, no reader run and no call on record. */
+async function fresh(): Promise<void> {
+  fs.writeFileSync(stock(), STOCK_FIXED);
+  if (id) {
+    for (const f of [verdictsPath(id), promptSnapPath(id), repliesMdPath(id), path.join(path.dirname(verdictsPath(id)), 'reader-run.json')]) fs.rmSync(f, { force: true });
+    fs.rmSync(path.join(path.dirname(verdictsPath(id)), 'reader'), { recursive: true, force: true });
+    for (const f of ['reviewed', 'changes.diff', 'second-reader.txt']) fs.rmSync(path.join(workDir(id), f), { recursive: true, force: true });
+  }
+  fs.rmSync(log, { force: true });
+  const s = await run('start', '--replies', PR_URL, '--json');
+  assert.equal(s.code, 0, s.stderr + s.stdout);
+  id = JSON.parse(s.stdout).id;
+  fs.writeFileSync(reportPath(id), repliesReport());
+  const c = await run('check', id, '--json');
+  assert.equal(c.code, 0, c.stdout);
+  fake();
+}
+
+before(async () => {
+  h = tempHome('harness-reader-run-');
+  for (const n of [...ENV_NAMES, ...FAKE_NAMES]) {
+    savedEnv[n] = process.env[n];
+    delete process.env[n];
+  }
+  bin = path.join(h.root, 'bin');
+  log = path.join(h.root, 'reader-calls.log');
+  fs.mkdirSync(bin, { recursive: true });
+  for (const n of ['claude', 'devin', 'codex']) fs.writeFileSync(path.join(bin, n), FAKE, { mode: 0o755 });
+  process.env.PATH = `${bin}${path.delimiter}${path0}`;
+  fx = repliesFixture(h);
+  saveConfig(defaultConfig({ setting: 'team', workspaceRoot: h.workspace, github: { baseUrl: `https://${HOST}` } }));
+  saveGithubCredentials({ host: HOST, token: GH_TOKEN });
+  process.chdir(h.workspace);
+  if (!skip) await fresh();
+});
+after(() => {
+  process.chdir(cwd0);
+  process.env.PATH = path0;
+  for (const n of [...ENV_NAMES, ...FAKE_NAMES]) {
+    if (savedEnv[n] === undefined) delete process.env[n];
+    else process.env[n] = savedEnv[n];
+  }
+  h.cleanup();
+});
+
+// ---------------------------------------------------------------------------
+// The whole way, with a stand-in for the agent's command line
+// ---------------------------------------------------------------------------
+
+test('one command: the harness starts a fresh session, gives it the text as a file, takes its verdicts, and the round finishes with nobody opening anything', { skip }, async () => {
+  await fresh();
+  // the session that runs the command is an agent session itself: the reader must not inherit that
+  process.env.CLAUDECODE = '1';
+  const r = await launch(id, '--run', '--agent', 'claude');
+  delete process.env.CLAUDECODE;
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /Started a second reader for i-[0-9a-f]{10}: a fresh claude session reads 5 entries\. Waiting for it/);
+  assert.match(r.stdout, /The reader finished after \d+ s, 4 steps\./);
+  assert.match(r.stdout, /Recorded the second reading of i-[0-9a-f]{10}: holds 5, does not hold 0, cannot tell 0\./);
+  assert.ok(r.stdout.includes(`Next: harness investigate check ${id}`));
+  assert.doesNotMatch(r.stdout, /If you are the second reader/);
+
+  // how the program was started: the task names the text file, the inbox folder is readable, the edit tools are off
+  const [call] = calls();
+  assert.equal(calls().length, 1);
+  assert.deepEqual(call.args.slice(0, 2), ['-p', readerTask(readerTextPath(id))]);
+  assert.deepEqual(call.args.slice(call.args.indexOf('--add-dir'), call.args.indexOf('--add-dir') + 2), ['--add-dir', workDir(id)]);
+  assert.deepEqual(call.args.slice(call.args.indexOf('--disallowedTools')), ['--disallowedTools', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+  assert.deepEqual(call.args.slice(call.args.indexOf('--permission-mode'), call.args.indexOf('--permission-mode') + 2), ['--permission-mode', 'default']);
+  assert.equal(fs.realpathSync(call.cwd), fs.realpathSync(fx.app), 'the reader works in the checkout');
+  assert.deepEqual([call.reader, call.agent, call.claudecode], [id, 'claude', ''], 'the reader knows it is one, and is no child of the calling session');
+
+  // what the reader was given: the text for a reader that answers in its last message, and the code as the reviewers saw it
+  const text = fs.readFileSync(readerTextPath(id), 'utf8');
+  assert.match(text, /^--- for the second reader ---$/m);
+  assert.match(text, /The harness started this session for this one reading\. It is not a task/);
+  assert.match(text, /Nobody can approve anything in this session\./);
+  assert.match(text, /Your verdicts are this JSON, filled in:/);
+  assert.match(text, /End your last message with that JSON, filled in, and write nothing after it\./);
+  assert.doesNotMatch(text, /--from|Give this whole text|Write your verdicts as JSON to/);
+  const reviewed = path.join(workDir(id), 'reviewed');
+  assert.ok(text.includes(`The same without git: ${reviewed}${path.sep}<path> is a cited or changed file as the reviewers saw it`));
+  const then = fs.readFileSync(path.join(reviewed, 'src/api/stock.ts'), 'utf8');
+  assert.notEqual(then, STOCK_FIXED, 'the file as the reviewers saw it, not as it reads now');
+  assert.equal(then, git(fx.app, ['show', `${fx.headSha}:src/api/stock.ts`]).stdout);
+  assert.match(fs.readFileSync(path.join(workDir(id), 'changes.diff'), 'utf8'), /^diff --git a\/src\/api\/stock\.ts b\/src\/api\/stock\.ts$/m);
+
+  // what is on record: every verdict is the launched reader's, under the harness's own name for the run
+  const v = loadVerdicts(id)!;
+  assert.equal(v.verdicts.length, 5);
+  for (const x of v.verdicts) {
+    assert.equal(x.launched, true);
+    assert.match(x.by!.sessionId, /^reader-[0-9a-f]{12}$/, 'not the id the program reported: that may be the calling session\'s');
+    assert.equal(x.by!.agent, 'claude');
+  }
+  const c = JSON.parse((await run('check', id, '--json')).stdout);
+  assert.equal(c.ok, true);
+  assert.equal(c.secondReading.reader, 'a second reader with fresh context');
+  const fin = await run('finish', id);
+  assert.equal(fin.code, 0, fin.stdout);
+  const md = fs.readFileSync(repliesMdPath(id), 'utf8');
+  assert.doesNotMatch(md, /no record of who|could not tell the second reader/);
+  assert.deepEqual(posted, []);
+});
+
+test('the check and the reader text name the command first; the hook counts it as the author\'s step and tells the command which agent runs it', { skip }, async () => {
+  await fresh();
+  const c = await run('check', id);
+  assert.ok(c.stdout.includes(`Next: harness investigate verify ${id} --run   (the harness starts a second reader with fresh context itself and takes its verdicts), then: harness investigate finish ${id}`));
+  const p = await run('verify', id);
+  assert.ok(p.stdout.includes(`The harness can start this reader itself: \`harness investigate verify ${id} --run\`. When it cannot (it says so), give this`));
+  assert.deepEqual(investigateCalls(`harness investigate verify ${id} --run`), [{ side: 'author', id, verb: 'verify' }]);
+  assert.deepEqual(investigateCalls(`harness investigate verify ${id} --run --from v.json`).map((x) => x.side), ['reader'], 'a hand-over stays a hand-over, whatever else it says');
+  // no --agent: the hook's note of this very call says which agent runs it, and that session is on the writer's side
+  const WRITER = { sessionId: 'sess-main', agent: 'claude' as const, transcriptPath: '/t/main.jsonl' };
+  noteInvestigateCall(`harness investigate verify ${id} --run`, { ...WRITER, tool: 'Bash' });
+  const r = await launch(id, '--run');
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(calls().length, 1);
+  assert.equal(calls()[0].name, 'claude');
+  assert.ok(isWriter(id, WRITER), 'the session that has the reader started is not that reader');
+  // the stand-in reported the calling session's id as its own: the reading is not taken for the writer's own
+  const again = JSON.parse((await run('check', id, '--json')).stdout);
+  assert.equal(again.ok, true, JSON.stringify(again.problems));
+  assert.equal(again.secondReading.reader, 'a second reader with fresh context');
+  noteInvestigateCall(`harness investigate finish ${id}`, { ...WRITER, tool: 'Bash' });
+  assert.equal((await run('finish', id)).code, 0);
+});
+
+test('a verdict that does not hold comes back like any other, and the check says so', { skip }, async () => {
+  await fresh();
+  fake({ FAKE_READER: 'wrong' });
+  const r = await launch(id, '--run', '--agent', 'claude');
+  assert.equal(r.code, 0, r.stdout);
+  assert.match(r.stdout, /holds 4, does not hold 1, cannot tell 0\./);
+  assert.match(r.stdout, /The entry for T1 does not hold: The cited line shows something else\./);
+  const c = JSON.parse((await run('check', id, '--json')).stdout);
+  assert.deepEqual(c.problems.map((x: { code: string }) => x.code), ['verdict-not-holds']);
+  assert.ok(c.problems[0].fix.includes(`harness investigate verify ${id} --run`));
+});
+
+test('a reader that is still reading is waited for by the same command, run again: no second reader is started', { skip }, async () => {
+  await fresh();
+  fake({ FAKE_READER_DELAY_MS: '2500' });
+  const first = await launch(id, '--run', '--agent', 'claude', '--wait', '0');
+  assert.equal(first.code, 0, first.stdout);
+  assert.match(first.stdout, /The reader is still reading \(\d+ s so far\)\. Nothing is recorded yet, and nothing is wrong\./);
+  assert.ok(first.stdout.includes(`Next: run the same command again to wait for it: harness investigate verify ${id} --run`));
+  assert.equal(loadVerdicts(id), null);
+  const second = await launch(id, '--run', '--wait', '30');
+  assert.equal(second.code, 0, second.stdout);
+  assert.match(second.stdout, /A second reader for i-[0-9a-f]{10} is on its way already \(a claude session, started \d+ s ago\)/);
+  assert.match(second.stdout, /Recorded the second reading/);
+  assert.equal(calls().length, 1, 'one reader, started once');
+  // the run was taken: the command run once more has nothing left to read
+  const third = await launch(id, '--run', '--agent', 'claude');
+  assert.equal(third.code, 0);
+  assert.match(third.stdout, /all 5 entries were read a second time/);
+  assert.equal(calls().length, 1);
+});
+
+test('a reader that reads an earlier state of the report is not waited for: a new one reads the report as it is', { skip }, async () => {
+  await fresh();
+  fake({ FAKE_READER_DELAY_MS: '4000' });
+  assert.equal((await launch(id, '--run', '--agent', 'claude', '--wait', '0')).code, 0);
+  const before = loadReaderRun(id)!;
+  fs.writeFileSync(reportPath(id), repliesReport({ notChecked: '- The stock page itself: it is in another repository.\n- The session page: the same.' }).replace('Praise for the name; nothing is asked.', 'Praise for the name. Nothing is asked.'));
+  fake();
+  const r = await launch(id, '--run', '--agent', 'claude');
+  assert.equal(r.code, 0, r.stdout);
+  assert.match(r.stdout, /Started a second reader/);
+  assert.notEqual(loadReaderRun(id)!.run, before.run);
+  assert.equal(calls().length, 2);
+  // the first reader is ended with its wrapper, not left reading for nobody
+  assert.equal(loadReaderResult(id, before.run)?.error, 'ended by SIGTERM');
+  // (a process that has ended can show for a moment more, until its parent has taken note)
+  const gone = async (pid: number | undefined): Promise<boolean> => {
+    for (let i = 0; i < 50 && alive(pid); i++) await new Promise((r) => setTimeout(r, 100));
+    return !alive(pid);
+  };
+  assert.equal(await gone(before.pid), true, 'the wrapper of the first run');
+  assert.equal(await gone((calls()[0] as { pid?: number }).pid), true, 'the session the first run started');
+  const ids = parseReport(fs.readFileSync(reportPath(id), 'utf8'), 'replies').findings.map((f) => f.id).sort();
+  assert.deepEqual(loadVerdicts(id)!.verdicts.map((x) => x.id).sort(), ids, 'the verdicts are for the report as it reads now');
+});
+
+test('a reader that brings no verdicts, or cannot log in, records nothing; the message says what it printed and both ways on', { skip }, async () => {
+  await fresh();
+  fake({ FAKE_READER: 'nojson' });
+  const r = await launch(id, '--run', '--agent', 'claude');
+  assert.equal(r.code, 1);
+  assert.match(r.stdout, /The reader the harness started brought no verdicts: its last message holds no verdicts \(the session ended with exit code 0\)\./);
+  assert.ok(r.stdout.includes(`Nothing was recorded. Next: start it again (harness investigate verify ${id} --run), or do the reading the other way: give the text that \`harness investigate verify ${id}\` prints to a subagent or a new session.`));
+  assert.equal(loadVerdicts(id), null);
+  assert.ok(loadReaderRun(id)!.takenAt, 'what a run brought is taken once');
+
+  fake({ FAKE_READER: 'fail' });
+  const f = await launch(id, '--run', '--agent', 'devin');
+  assert.equal(f.code, 1);
+  assert.match(f.stdout, /brought no verdicts: its last message holds no verdicts \(the session ended with exit code 3\)\. What it printed starts: "error: not logged in\. Run the login command first\."/);
+  assert.equal(loadVerdicts(id), null);
+
+  // the next run starts a new reader
+  fake();
+  const ok = await launch(id, '--run', '--agent', 'claude');
+  assert.equal(ok.code, 0, ok.stdout);
+  assert.equal(calls().length, 3);
+});
+
+test('no command of that agent on this machine: the harness says so and names the other way; nothing is started', { skip }, async () => {
+  await fresh();
+  // a PATH that holds git and the lookup program, and no agent
+  const bare = path.join(h.root, 'bare');
+  fs.mkdirSync(bare, { recursive: true });
+  for (const n of ['git', 'which']) if (!fs.existsSync(path.join(bare, n))) fs.symlinkSync(which(n)!, path.join(bare, n));
+  process.env.PATH = bare;
+  try {
+    const r = await launch(id, '--run', '--agent', 'devin');
+    assert.equal(r.code, 1);
+    assert.ok(r.stdout.includes('The harness could not start a reader itself: no `devin` command was found on this machine (it is not on PATH).'));
+    assert.ok(r.stdout.includes(`Next: do the reading the other way. Print the reader's text and give it to a subagent or a new session: harness investigate verify ${id}`));
+    // no agent named and none to be told
+    const u = await launch(id, '--run');
+    assert.equal(u.code, 1);
+    assert.match(u.stdout, /the harness cannot tell which agent is running this command: say it with --agent claude\|devin\|codex/);
+  } finally {
+    process.env.PATH = `${bin}${path.delimiter}${path0}`;
+  }
+  assert.equal(calls().length, 0);
+  assert.equal(loadVerdicts(id), null);
+  assert.equal(loadReaderRun(id), null);
+  assert.equal(fs.existsSync(path.join(workDir(id), 'reviewed')), false, 'nothing is written for a reader that is not started');
+});
+
+test('a reader that changed the code it was reading is not taken at its word', { skip }, async () => {
+  await fresh();
+  fake({ FAKE_READER: 'edits', FAKE_READER_EDIT: stock() });
+  const r = await launch(id, '--run', '--agent', 'claude');
+  fs.writeFileSync(stock(), STOCK_FIXED);
+  assert.equal(r.code, 1, r.stdout);
+  assert.match(r.stdout, /The reader's verdicts were not accepted \(1 problem\):\n1\. The code is not what it was when this text was printed/);
+  assert.ok(r.stdout.includes(`Nothing was recorded. Next: start the reader again: harness investigate verify ${id} --run`));
+  assert.equal(loadVerdicts(id), null);
+});
+
+test('the other agents: devin gets the task and nothing else; codex answers through its last-message file; an investigation is read the same way', { skip }, async () => {
+  await fresh();
+  const d = await launch(id, '--run', '--agent', 'devin');
+  assert.equal(d.code, 0, d.stdout);
+  assert.deepEqual(calls()[0].args, ['-p', readerTask(readerTextPath(id))]);
+  assert.equal(loadVerdicts(id)!.verdicts.every((x) => x.launched && x.by!.agent === 'devin'), true);
+  assert.equal(fs.realpathSync(calls()[0].cwd), fs.realpathSync(fx.app), 'started in the checkout');
+
+  // called from a Devin session: the reader starts in that session's folder, which the user has trusted
+  await fresh();
+  process.env.DEVIN_PROJECT_DIR = h.workspace;
+  try {
+    const d2 = await launch(id, '--run');
+    assert.equal(d2.code, 0, d2.stdout);
+    assert.match(d2.stdout, /a fresh devin session reads/);
+    assert.equal(fs.realpathSync(calls()[0].cwd), fs.realpathSync(h.workspace));
+  } finally {
+    delete process.env.DEVIN_PROJECT_DIR;
+  }
+
+  // a plain investigation: no round of replies, the same command
+  const app = appRepo(h, 'retries');
+  const inv = investigation('why do retries stop after three failures (reader run)', [app]);
+  writeReport(inv.id, report({ findings: ['- [C2 read] The retry limit is the constant 3 (`retries/src/config.ts:1`).', '- [C3 traced] limit() returns that constant (`retries/src/config.ts:2-4`).'] }));
+  fs.rmSync(log, { force: true });
+  const c = await launch(inv.id, '--run', '--agent', 'codex');
+  assert.equal(c.code, 0, c.stdout + c.stderr);
+  assert.match(c.stdout, /a fresh codex session reads 2 entries/);
+  assert.match(c.stdout, /Recorded the second reading of i-[0-9a-f]{10}: holds 2, does not hold 0, cannot tell 0\./);
+  const [call] = calls();
+  const run1 = loadReaderRun(inv.id)!;
+  assert.deepEqual(call.args, ['exec', '--skip-git-repo-check', '-o', readerFile(inv.id, run1.run, 'last.txt'), readerTask(readerTextPath(inv.id))]);
+  assert.equal(fs.realpathSync(call.cwd), fs.realpathSync(app));
+  const text = fs.readFileSync(readerTextPath(inv.id), 'utf8');
+  assert.match(text, /You did not write this report\./);
+  assert.match(text, /End your last message with that JSON/);
+  assert.doesNotMatch(text, /--from|The same without git/);
+  assert.equal(loadVerdicts(inv.id)!.verdicts.every((x) => x.launched), true);
+  const chk = JSON.parse((await run('check', inv.id, '--json')).stdout);
+  assert.equal(chk.secondReading.reader, 'a second reader with fresh context');
+});
+
+test('--run takes no hand-over file, and --wait is a number of seconds', { skip }, async () => {
+  await fresh();
+  assert.equal((await launch(id, '--run', '--from', 'v.json')).code, 2);
+  assert.equal((await launch(id, '--run', '--same-session')).code, 2);
+  assert.equal((await launch(id, '--run', '--wait', 'soon')).code, 2);
+  assert.equal((await launch(id, '--run', '--agent', 'cursor')).code, 1);
+  assert.equal(calls().length, 0);
+});
+
+// ---------------------------------------------------------------------------
+// The parts
+// ---------------------------------------------------------------------------
+
+test('the verdicts are the last JSON object with a verdicts list in the reader\'s last message, whatever stands around it', () => {
+  const a = '{"version":1,"investigation":"i-0123456789","verdicts":[{"id":"aaaaaaaa","verdict":"holds","why":"a } brace and a \\" quote in a string"}]}';
+  assert.equal(verdictsIn(`Here you go:\n\`\`\`json\n${a}\n\`\`\`\nThat is all.`), a);
+  assert.equal(verdictsIn(`{"note": "first"} then {"verdicts": "not a list"} then ${a}`), a);
+  const b = '{"verdicts":[]}';
+  assert.equal(verdictsIn(`${a}\n\nOn second thought:\n${b}`), b, 'the last one');
+  assert.equal(verdictsIn('I read every entry and they look fine. { see above }'), null);
+  assert.equal(verdictsIn(''), null);
+  assert.equal(verdictsIn('{"verdicts": [ {"id": "unfinished"'), null);
+  // a long answer with many braces stays quick
+  const long = `${'{ x '.repeat(20_000)}${a}`;
+  const t = Date.now();
+  assert.equal(verdictsIn(long), a);
+  assert.ok(Date.now() - t < 5000);
+});
+
+test('how a program is started: directly, or through cmd.exe when it is a Windows command script, and never with an argument that cannot be quoted', () => {
+  const args = ['-p', 'Read the file C:\\Users\\Ana Lee\\.harness-inbox\\investigations\\i-0123456789\\second-reader.txt and do exactly what it says. It is the whole task.', '--add-dir', 'C:\\Users\\Ana Lee\\.harness-inbox\\'];
+  assert.deepEqual(startPlan('/usr/local/bin/claude', args, 'linux'), { file: '/usr/local/bin/claude', args, verbatim: false });
+  assert.deepEqual(startPlan('C:\\tools\\devin.exe', args, 'win32'), { file: 'C:\\tools\\devin.exe', args, verbatim: false });
+  const viaCmd = startPlan('C:\\Users\\Ana Lee\\AppData\\Roaming\\npm\\claude.cmd', args, 'win32', 'C:\\Windows\\System32\\cmd.exe')!;
+  assert.equal(viaCmd.file, 'C:\\Windows\\System32\\cmd.exe');
+  assert.equal(viaCmd.verbatim, true);
+  assert.deepEqual(viaCmd.args.slice(0, 3), ['/d', '/s', '/c']);
+  assert.equal(
+    viaCmd.args[3],
+    '""C:\\Users\\Ana Lee\\AppData\\Roaming\\npm\\claude.cmd" -p "Read the file C:\\Users\\Ana Lee\\.harness-inbox\\investigations\\i-0123456789\\second-reader.txt and do exactly what it says. It is the whole task." --add-dir "C:\\Users\\Ana Lee\\.harness-inbox\\\\""',
+  );
+  assert.equal(startPlan('C:\\npm\\claude.cmd', ['-p', 'a folder named 100%done'], 'win32'), null);
+  assert.equal(startPlan('C:\\npm\\claude.cmd', ['-p', 'say "hi"'], 'win32'), null);
+  assert.equal(cmdQuote('plain-word_1.txt'), 'plain-word_1.txt');
+  assert.equal(cmdQuote('a&b'), '"a&b"');
+  assert.equal(cmdQuote('line\nbreak'), null);
+
+  // which file: on Windows a real program before a command script, and never a script for another shell
+  const found = ['C:\\npm\\claude', 'C:\\npm\\claude.cmd', 'C:\\tools\\claude.exe'];
+  assert.equal(resolveAgentProgram('claude', 'win32', () => found), 'C:\\tools\\claude.exe');
+  assert.equal(resolveAgentProgram('claude', 'win32', () => found.slice(0, 2)), 'C:\\npm\\claude.cmd');
+  assert.equal(resolveAgentProgram('claude', 'win32', () => found.slice(0, 1)), null);
+  assert.equal(resolveAgentProgram('claude', 'linux', () => ['/usr/bin/claude', '/opt/claude']), '/usr/bin/claude');
+  assert.equal(resolveAgentProgram('devin', 'linux', () => []), null);
+
+  // a reader gets no edit tool where the program can be told so, and the folders it has to read
+  const claude = readerArgs('claude', 'the task', ['/inbox/i-1', '/repos/other'], '/state/last.txt');
+  assert.deepEqual(claude.slice(0, 2), ['-p', 'the task']);
+  assert.deepEqual(claude.filter((_, i) => claude[i - 1] === '--add-dir'), ['/inbox/i-1', '/repos/other']);
+  assert.deepEqual(claude.slice(-5), ['--disallowedTools', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+  assert.deepEqual(readerArgs('devin', 'the task', ['/inbox/i-1'], '/state/last.txt'), ['-p', 'the task']);
+  assert.deepEqual(readerArgs('codex', 'the task', ['/inbox/i-1'], '/state/last.txt'), ['exec', '--skip-git-repo-check', '-o', '/state/last.txt', 'the task']);
+  // the task is one plain line: nothing in it that a command line could trip over
+  assert.doesNotMatch(readerTask('/home/ana/.harness-inbox/investigations/i-0123456789/second-reader.txt'), /["'`$%&|<>\n]/);
+});
+
+test('where a reader starts: the folder of the reading, and for Devin the calling session\'s own folder when the reading lies inside it', { skip }, () => {
+  const inside = path.join(h.workspace, 'orders');
+  fs.mkdirSync(inside, { recursive: true });
+  assert.equal(readerCwd('devin', inside, { DEVIN_PROJECT_DIR: h.workspace }), path.resolve(h.workspace));
+  assert.equal(readerCwd('devin', h.workspace, { DEVIN_PROJECT_DIR: h.workspace }), path.resolve(h.workspace));
+  assert.equal(readerCwd('devin', inside, {}), inside, 'not called from a Devin session');
+  assert.equal(readerCwd('devin', h.root, { DEVIN_PROJECT_DIR: h.workspace }), h.root, 'the reading is outside that folder');
+  assert.equal(readerCwd('devin', inside, { DEVIN_PROJECT_DIR: path.join(h.workspace, 'no-such-folder') }), inside);
+  assert.equal(readerCwd('devin', inside, { DEVIN_PROJECT_DIR: 'orders' }), inside, 'a relative name is not used');
+  assert.equal(readerCwd('claude', inside, { DEVIN_PROJECT_DIR: h.workspace }), inside, 'only Devin');
+});
+
+test('what a session said: claude\'s result object (and its trouble), codex\'s last message, devin\'s output as it is', { skip }, () => {
+  const inv = investigation('what a reader said (reader run parts)', [fx.app]);
+  const mk = (agent: ReaderRun['agent'], run: string): ReaderRun => ({ version: 1, investigation: inv.id, run, print: '', reportHash: '', agent, startedAt: new Date().toISOString(), wallMs: 1000, cwd: fx.app, file: agent, args: [] });
+  const put = (r: ReaderRun, what: 'out' | 'last.txt', text: string): void => {
+    fs.mkdirSync(path.dirname(readerFile(inv.id, r.run, what)), { recursive: true });
+    fs.writeFileSync(readerFile(inv.id, r.run, what), text);
+  };
+  const c = mk('claude', 'aaaaaaaaaaaa');
+  put(c, 'out', 'a warning line\n' + JSON.stringify({ result: 'the answer', session_id: 's-1', num_turns: 7, total_cost_usd: 0.2, permission_denials: [{}, {}], is_error: false, subtype: 'success' }) + '\n');
+  assert.deepEqual(readerAnswer(c), { text: 'the answer', session: 's-1', turns: 7, costUsd: 0.2, denied: 2 });
+  put(c, 'out', JSON.stringify({ result: '', is_error: true, subtype: 'error_max_turns', num_turns: 80 }) + '\n');
+  assert.equal(readerAnswer(c).trouble, 'it stopped after 80 steps without an answer');
+  const x = mk('codex', 'bbbbbbbbbbbb');
+  put(x, 'out', 'working ...\n');
+  put(x, 'last.txt', 'the last message');
+  assert.equal(readerAnswer(x).text, 'the last message');
+  const d = mk('devin', 'cccccccccccc');
+  put(d, 'out', 'all of it');
+  assert.deepEqual(readerAnswer(d), { text: 'all of it' });
+  // colour codes a command line prints although nobody watches are not part of the answer
+  put(d, 'out', '\x1b[1m\x1b[32m{ "verdicts": \x1b[0m[] }\x1b[0m\n');
+  assert.equal(verdictsIn(readerAnswer(d).text), '{ "verdicts": [] }');
+  assert.equal(readerAnswer(mk('devin', 'dddddddddddd')).text, '', 'no file: no answer, and no error');
+});
+
+test('the text for a reader the harness starts: no hand-over command, no file to write; the text somebody else is given keeps both', { skip }, () => {
+  const app = fx.app;
+  const inv = investigation('the two texts (reader run parts)', [app]);
+  const rep = report({ findings: ['- [C2 read] The retry limit is the constant 3 (`app/src/config.ts:1`).'] });
+  const launched = verifyPrompt(inv, parseReport(rep), [], new Map(), '', {});
+  const printed = verifyPrompt(inv, parseReport(rep));
+  assert.match(printed, /harness investigate verify i-[0-9a-f]{10} --from /);
+  assert.match(printed, /Write your verdicts as JSON to: /);
+  assert.ok(printed.includes(`The harness can start this reader itself: \`harness investigate verify ${inv.id} --run\`.`));
+  assert.doesNotMatch(launched, /--from|--run|Write your verdicts as JSON to|Give this whole text/);
+  assert.match(launched, /change no file, and run no harness command\./);
+  assert.match(launched, /a command that needs an approval may end the session with nothing recorded\./);
+  assert.ok(launched.trimEnd().endsWith('a hand-over command: the harness takes the JSON from your last message.\n--- end ---'));
+  // the same template in both
+  const template = (t: string): string => t.slice(t.indexOf('  {\n    "version": 1,'), t.indexOf('\n  }\n') + 5);
+  assert.equal(template(launched), template(printed));
+});

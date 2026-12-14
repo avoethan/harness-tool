@@ -79,8 +79,12 @@ for (const setting of SETTINGS) {
 // added line (what is done directly, 110 bytes and its line end) and the rewording of the work rule and the skills pointer;
 // GitHub reading: +104 bytes each for the one PR feedback line and its newline. Investigation mode: +109 bytes each for its one pointer line and its line break. Together 2858 -> 3190, 2516 -> 2848.
 // Review mode: +119 bytes each for its one pointer line (118 bytes) and its line break: 3190 -> 3309, 2848 -> 2967.
-const TEAM_BUDGET = 3309;
-const PERSONAL_BUDGET = 2967;
+// Replies: no line of their own. The PR feedback line now sends the agent to the "Next" lines of `harness github status`,
+// which name `harness investigate start --replies`: +1 byte each, 3309 -> 3310, 2967 -> 2968.
+// Posting replies: the line ends "or reply yourself" (the harness posts a finished round's replies once the user
+// approves): +9 bytes each, 3310 -> 3319, 2968 -> 2977.
+const TEAM_BUDGET = 3319;
+const PERSONAL_BUDGET = 2977;
 test('the always-on file stays within its byte budget and does not carry the skill detail', () => {
   for (const setting of SETTINGS) {
     const ctx = context(setting, ['claude']);
@@ -95,9 +99,9 @@ test('the always-on file stays within its byte budget and does not carry the ski
 });
 
 test('the always-on file carries the one PR feedback line in both settings: read with the harness, act in the working tree, GitHub stays with the user', () => {
-  assert.equal(PR_FEEDBACK_LINE, '- PR feedback: `harness github status <PR url>`, then fix, gate, hand over; never push, merge or reply.');
+  assert.equal(PR_FEEDBACK_LINE, '- PR feedback: `harness github status <PR url>`, then follow its Next lines; never push, merge or reply yourself.');
   assert.ok(Buffer.byteLength(PR_FEEDBACK_LINE) <= 120, `${Buffer.byteLength(PR_FEEDBACK_LINE)} bytes (the rule: one line of at most 120)`);
-  assert.equal(Buffer.byteLength(`${PR_FEEDBACK_LINE}\n`), 104, 'what the budgets above were raised by');
+  assert.equal(Buffer.byteLength(`${PR_FEEDBACK_LINE}\n`), 114, 'what the budgets above were raised by (104 at first, 105 since the line names the Next lines, 114 since a reply can be posted by the harness with the user\'s approval)');
   for (const setting of SETTINGS) {
     for (const agent of ['claude', 'codex', 'devin'] as const) {
       const text = renderAlwaysOnFile(context(setting, [agent]), [agent], null).text;
