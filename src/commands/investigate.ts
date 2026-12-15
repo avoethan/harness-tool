@@ -81,20 +81,31 @@ import {
   readerAnswer,
   readerArgs,
   readerCwd,
+  readerRoom,
+  refusedUntrusted,
+  noteReaderRoom,
+  untrustedReason,
   readerErrors,
   readerFile,
   readerRunPath,
   readerState,
+  readerTail,
+  waitsForSignIn,
   readerTask,
   readerTextPath,
-  findAgentProgram,
+  agentPrograms,
+  chooseAmong,
+  commandOf,
   noProgramReason,
+  notSignedInReason,
   startPlan,
   startReader,
   verdictsIn,
   waitForReader,
   endReader,
+  type AgentProgram,
   type FoundBy,
+  type ReaderState,
   type ReaderAgent,
   type ReaderRun,
 } from '../investigate/readerrun';
@@ -1131,6 +1142,8 @@ async function verifyRun(inv: Investigation, p: ReturnType<typeof parseArgv>, js
   // reader that reads this very state already is waited for; else one is started, when there is a command to start.
   let run: ReaderRun | null = null;
   let who: { agent: ReaderAgent; program: string; by: FoundBy } | null = null;
+  // other command lines of the agent that may work: tried when the first stops at its sign-in menu
+  let spare: AgentProgram[] = [];
   let cannot = '';
   const again: Launch = {
     material: (print, reportHash, cited) => {
@@ -1143,12 +1156,15 @@ async function verifyRun(inv: Investigation, p: ReturnType<typeof parseArgv>, js
         cannot = agent.reason;
         return undefined;
       }
-      const found = findAgentProgram(agent.agent);
-      if (!found) {
-        cannot = noProgramReason(agent.agent);
+      // every command line of the agent here; one nobody is signed in to stops at its sign-in menu and stays there,
+      // so each is asked first, in a moment, and one that says no is not started
+      const choice = chooseAmong(agent.agent, agentPrograms(agent.agent));
+      if (!choice.program) {
+        cannot = choice.out.length ? notSignedInReason(agent.agent, 'status', choice.out.map((x) => x.program)) : noProgramReason(agent.agent);
         return undefined;
       }
-      who = { agent: agent.agent, program: found.program, by: found.by };
+      who = { agent: agent.agent, program: choice.program.program, by: choice.program.by };
+      spare = choice.spare;
       return (isReplies(inv) ? writeReviewed(inv, checkout, cited) : null) ?? undefined;
     },
   };
@@ -1156,18 +1172,16 @@ async function verifyRun(inv: Investigation, p: ReturnType<typeof parseArgv>, js
   if (first !== 0 || again.nothing || again.prompt === undefined) return first;
   if (cannot) return other(cannot);
   run = run as ReaderRun | null;
-  if (!run) {
-    const picked = who as { agent: ReaderAgent; program: string; by: FoundBy } | null;
-    if (!picked) return other('no agent command was picked.');
-    // a reader that reads an earlier state is not waited for: it is ended where that can be done
-    if (pending && !pending.takenAt && readerState(pending).state === 'running') endReader(pending);
+  const sameAgain = `harness investigate verify ${inv.id} --run`;
+  // start a reader with one command line of the agent; a number is the exit code of a start that could not be made
+  const start = (picked: { agent: ReaderAgent; program: string; by: FoundBy }): ReaderRun | number => {
     const name = newRunName();
     const folder = isReplies(inv) ? checkout : inv.kind === 'review' && fs.existsSync(prWorktreeDir(inv.id)) ? prWorktreeDir(inv.id) : inv.repos[0]?.path && fs.existsSync(inv.repos[0].path) ? inv.repos[0].path : workDir(inv.id);
     const cwd = readerCwd(picked.agent, folder);
     const dirs = [...new Set([workDir(inv.id), ...inv.repos.map((r) => r.path)])].filter((d) => d && path.resolve(d) !== path.resolve(cwd) && fs.existsSync(d));
     const plan = startPlan(picked.program, readerArgs(picked.agent, readerTask(readerTextPath(inv.id)), dirs, readerFile(inv.id, name, 'last.txt')));
-    if (!plan) return other(`the \`${picked.agent}\` command here is a command script, and a folder name holds a character (a quote or a percent sign) that cannot be passed to it safely.`);
-    run = {
+    if (!plan) return other(`the \`${commandOf(picked.program)}\` command here is a command script, and a folder name holds a character (a quote or a percent sign) that cannot be passed to it safely.`);
+    const made: ReaderRun = {
       version: 1,
       investigation: inv.id,
       run: name,
@@ -1180,19 +1194,49 @@ async function verifyRun(inv: Investigation, p: ReturnType<typeof parseArgv>, js
       file: plan.file,
       args: plan.args,
       ...(plan.verbatim ? { verbatim: true } : {}),
+      program: picked.program,
     };
-    const started = startReader(run, again.prompt);
+    const started = startReader(made, again.prompt ?? '');
     if (!started.ok) return other(started.reason);
-    run.pid = started.pid;
+    made.pid = started.pid;
     instrument({ event: 'investigate.verify', ids: { investigation: inv.id, step: 'launched' }, counts: { findings: again.toRead ?? 0 } });
-    if (!json) process.stdout.write(`Started a second reader for ${inv.id}: a fresh ${picked.agent} session reads ${again.toRead === 1 ? 'the one entry' : `${again.toRead} entries`}${picked.by === 'path' ? '' : ` (\`${picked.agent}\` is not on PATH here; the harness found it ${picked.by === 'install' ? 'where its installer puts it' : 'as the program this session runs from'}: ${picked.program})`}. Waiting for it (up to ${sinceText(waitSec * 1000)}) ...\n`);
+    if (!json) process.stdout.write(`Started a second reader for ${inv.id}: a fresh ${picked.agent} session reads ${again.toRead === 1 ? 'the one entry' : `${again.toRead} entries`}${picked.by === 'path' ? (commandOf(picked.program).toLowerCase() === picked.agent ? '' : ` (started as \`${commandOf(picked.program)}\`)`) : ` (\`${commandOf(picked.program)}\` is not on PATH here; the harness found it ${picked.by === 'install' ? 'where its installer puts it' : 'as the program this session runs from'}: ${picked.program})`}. Waiting for it (up to ${sinceText(waitSec * 1000)}) ...\n`);
+    return made;
+  };
+  if (!run) {
+    const picked = who as { agent: ReaderAgent; program: string; by: FoundBy } | null;
+    if (!picked) return other('no agent command was picked.');
+    // a reader that reads an earlier state is not waited for: it is ended where that can be done
+    if (pending && !pending.takenAt && readerState(pending).state === 'running') endReader(pending);
+    const made = start(picked);
+    if (typeof made === 'number') return made;
+    run = made;
   } else if (!json) {
     process.stdout.write(`A second reader for ${inv.id} is on its way already (a ${run.agent} session, started ${sinceText(Date.now() - Date.parse(run.startedAt))} ago). Waiting for it (up to ${sinceText(waitSec * 1000)}) ...\n`);
   }
-  const state = await waitForReader(run, waitSec * 1000);
-  const sameAgain = `harness investigate verify ${inv.id} --run`;
+  let state: ReaderState;
+  for (;;) {
+    const reading: ReaderRun = run;
+    state = await waitForReader(reading, waitSec * 1000, undefined, () => waitsForSignIn(reading));
+    if (!(state.state === 'running' && waitsForSignIn(reading))) break;
+    // it would stay at that menu until its time limit: ended now, and said as what it is
+    endReader(reading);
+    try {
+      writeJson(readerRunPath(inv.id), { ...reading, takenAt: new Date().toISOString() });
+    } catch {
+      /* a run that stays is told by its print and its report */
+    }
+    const stopped = reading.program ? [reading.program] : [];
+    // another command line of the agent that did not say no: the reading goes on with it
+    const next = spare.shift();
+    if (!next) return other(notSignedInReason(reading.agent, 'menu', stopped));
+    if (!json) process.stdout.write(`That session stopped at the sign-in menu of \`${commandOf(reading.program ?? reading.agent)}\` (nobody is signed in to it) and was ended. The harness goes on with \`${commandOf(next.program)}\` (${next.program}).\n`);
+    const made = start({ agent: reading.agent, program: next.program, by: next.by });
+    if (typeof made === 'number') return made;
+    run = made;
+  }
   if (state.state === 'running') {
-    say(json, { id: inv.id, launched: true, running: true, agent: run.agent, startedAt: run.startedAt, next: sameAgain }, `The reader is still reading (${sinceText(Date.now() - Date.parse(run.startedAt))} so far). Nothing is recorded yet, and nothing is wrong.\n\nNext: run the same command again to wait for it: ${sameAgain}\n`);
+    say(json, { id: inv.id, launched: true, running: true, agent: run.agent, startedAt: run.startedAt, next: sameAgain }, `The reader is still reading (${sinceText(Date.now() - Date.parse(run.startedAt))} so far). Nothing is recorded yet, and nothing is wrong. A reading can take several minutes; one that takes longer than ${sinceText(run.wallMs)} is ended by the harness (${sinceText(Math.max(0, Date.parse(run.startedAt) + run.wallMs - Date.now()))} from now at the latest).\n\nNext: run the same command again to wait for it: ${sameAgain}\nKeep doing that until it brings the reader's answer or says that the reader was ended. This waiting is part of your task: do not end your turn here, and do not leave the step to the user.\n`);
     return 0;
   }
   // whatever the run brought, it is taken once
@@ -1215,9 +1259,22 @@ async function verifyRun(inv: Investigation, p: ReturnType<typeof parseArgv>, js
     taken();
     return other(`the \`${run.agent}\` command did not start (${result.error.slice(0, 200)}).`);
   }
-  if (result.timedOut) return failed(`it did not finish within ${sinceText(run.wallMs)} and was ended.`);
+  if (result.timedOut) {
+    // what it was at when it was ended: a session that waits for an answer nobody can give says so in its last lines
+    const last = readerTail(run);
+    return failed(`it did not finish within ${sinceText(run.wallMs)} and was ended. ${last ? `What it printed last: ${JSON.stringify(last)}` : 'It printed nothing in that time.'}`);
+  }
   const answer = readerAnswer(run);
   const verdicts = verdictsIn(answer.text);
+  const inRoom = run.agent === 'devin' && path.resolve(run.cwd) === path.resolve(readerRoom());
+  if (!verdicts && refusedUntrusted(run)) {
+    // Devin does not work in a folder it was not told to trust: said as what it is, with the one step (the user's)
+    taken();
+    if (inRoom) noteReaderRoom(false);
+    return other(untrustedReason(run));
+  }
+  // a reader that brought its verdicts worked in that folder: Devin trusts it
+  if (inRoom && verdicts) noteReaderRoom(true);
   if (!verdicts) {
     const said = readerErrors(run);
     return failed(`${answer.trouble ?? `its last message holds no verdicts (the session ended with exit code ${result.code})`}${answer.denied ? `; ${answer.denied} of its tool calls ${answer.denied === 1 ? 'was' : 'were'} refused` : ''}.${said ? ` What it printed starts: ${JSON.stringify(said)}` : ''}`);

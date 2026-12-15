@@ -12,7 +12,7 @@ import { main } from '../../../src/commands/investigate';
 import { setHttpGet, setHttpPost, setHttpQuery, type HttpGet } from '../../../src/lib/http';
 import { saveGithubCredentials } from '../../../src/github/token';
 import { parseReport } from '../../../src/investigate/report';
-import { alive, ancestorPrograms, cmdQuote, findAgentProgram, installPlaces, loadReaderResult, loadReaderRun, looksLikeApp, newestFirst, noProgramReason, parseProcs, peSubsystem, readerAnswer, readerCwd, readerArgs, readerFile, readerTask, readerTextPath, resolveAgentProgram, startPlan, verdictsIn, type Proc, type ReaderRun } from '../../../src/investigate/readerrun';
+import { agentPrograms, alive, ancestorPrograms, chooseAmong, commandNames, commandOf, cmdQuote, findAgentProgram, installPlaces, loadReaderResult, loadReaderRun, looksLikeApp, newestFirst, noProgramReason, notSignedInReason, parseProcs, peSubsystem, readerAnswer, readerCwd, readerRoom, readerRoomWorked, refusedUntrusted, noteReaderRoom, trustSteps, untrustedReason, userPathDirs, readerArgs, readerFile, readerTask, readerTextPath, resolveAgentProgram, signInOf, signedIn, startPlan, verdictsIn, type Proc, type ReaderRun, waitsForSignIn, type SignIn } from '../../../src/investigate/readerrun';
 import { loadVerdicts, verifyPrompt } from '../../../src/investigate/verify';
 import { investigateCalls, isWriter, noteInvestigateCall } from '../../../src/investigate/who';
 import { promptSnapPath, repliesMdPath, reportPath, verdictsPath, workDir } from '../../../src/investigate/store';
@@ -30,7 +30,7 @@ let id = '';
 let bin = '';
 let log = '';
 const ENV_NAMES = ['GITHUB_TOKEN', 'GH_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN', 'HARNESS_JIRA_TOKEN', 'HARNESS_AGENT', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'DEVIN_PROJECT_DIR'];
-const FAKE_NAMES = ['FAKE_READER', 'FAKE_READER_LOG', 'FAKE_READER_DELAY_MS', 'FAKE_READER_EDIT'];
+const FAKE_NAMES = ['FAKE_READER', 'FAKE_READER_LOG', 'FAKE_READER_DELAY_MS', 'FAKE_READER_EDIT', 'FAKE_READER_AUTH', 'FAKE_READER_DEVIN', 'FAKE_READER_DEVIN_FED', 'FAKE_READER_AUTH_DEVIN', 'FAKE_READER_AUTH_DEVIN_FED'];
 const savedEnv: Record<string, string | undefined> = {};
 const cwd0 = process.cwd();
 const path0 = process.env.PATH ?? '';
@@ -56,7 +56,21 @@ const fs = require('fs');
 const path = require('path');
 const args = process.argv.slice(2);
 const name = path.basename(process.argv[1]);
-const mode = process.env.FAKE_READER || 'holds';
+// what this stand-in does can be set for one name alone (FAKE_READER_DEVIN_FED, FAKE_READER_AUTH_DEVIN_FED)
+const own = name.toUpperCase().replace(/[^A-Z0-9]/g, '_');
+const mode = process.env['FAKE_READER_' + own] || process.env.FAKE_READER || 'holds';
+const auth = process.env['FAKE_READER_AUTH_' + own] || process.env.FAKE_READER_AUTH || '';
+// \`devin auth status\`: no session, no reading; the words are the answer (the exit code is 0 either way)
+if (args[0] === 'auth') {
+  process.stdout.write(auth === 'out' ? 'Not logged in.\\n  Credentials path: /x/devin/credentials.toml\\nRun \`devin auth login\` to authenticate.\\n' : auth === 'silent' ? '' : 'Logged in as reader@example.test\\n');
+  process.exit(0);
+}
+// a session nobody is signed in to: the sign-in menu, and then it waits
+if (mode === 'menu') {
+  process.stdout.write('How would you like to log in?\\n\\n  1. Log in with browser\\n  2. Paste a token manually\\n  3. Log in with Windsurf for enterprise\\n');
+  setTimeout(() => process.exit(0), 60000);
+  return;
+}
 if (process.env.FAKE_READER_LOG) fs.appendFileSync(process.env.FAKE_READER_LOG, JSON.stringify({ name, args, pid: process.pid, cwd: process.cwd(), reader: process.env.HARNESS_READER || '', agent: process.env.HARNESS_AGENT || '', claudecode: process.env.CLAUDECODE || '' }) + '\\n');
 const i = args.indexOf('-p');
 const task = i >= 0 ? args[i + 1] : args[args.length - 1];
@@ -79,6 +93,11 @@ function go() {
   if (mode === 'fail') {
     process.stderr.write('error: not logged in. Run the login command first.\\n');
     process.exit(3);
+  }
+  // Devin in a folder it was not told to trust: it ends at once, with these words (wording of its program)
+  if (mode === 'untrusted') {
+    process.stderr.write('Error: Refusing to run in an untrusted workspace ' + process.cwd() + '\\n\\nStart \`' + name + '\` interactively in this directory to trust it, or set \`respect_workspace_trust: false\` in your config to restore the previous behavior\\n');
+    process.exit(1);
   }
   if (mode === 'edits') fs.appendFileSync(process.env.FAKE_READER_EDIT, '\\n// touched while reading\\n');
   const said = mode === 'nojson' ? 'I read every entry and they look fine to me.' : 'Here is what I found: { not json }.\\n\\n\`\`\`json\\n' + JSON.stringify(answer, null, 2) + '\\n\`\`\`\\n';
@@ -269,6 +288,9 @@ test('a reader that is still reading is waited for by the same command, run agai
   assert.equal(first.code, 0, first.stdout);
   assert.match(first.stdout, /The reader is still reading \(\d+ s so far\)\. Nothing is recorded yet, and nothing is wrong\./);
   assert.ok(first.stdout.includes(`Next: run the same command again to wait for it: harness investigate verify ${id} --run`));
+  // the agent is told how long this can take at most, and that the waiting is its own: it is not handed to the user
+  assert.match(first.stdout, /A reading can take several minutes; one that takes longer than 20 min 0 s is ended by the harness \((19 min \d+ s|20 min 0 s) from now at the latest\)\./);
+  assert.ok(first.stdout.endsWith("Keep doing that until it brings the reader's answer or says that the reader was ended. This waiting is part of your task: do not end your turn here, and do not leave the step to the user.\n"), first.stdout);
   assert.equal(loadVerdicts(id), null);
   const second = await launch(id, '--run', '--wait', '30');
   assert.equal(second.code, 0, second.stdout);
@@ -307,6 +329,152 @@ test('a reader that reads an earlier state of the report is not waited for: a ne
   assert.deepEqual(loadVerdicts(id)!.verdicts.map((x) => x.id).sort(), ids, 'the verdicts are for the report as it reads now');
 });
 
+test('a reader that was ended at its time limit: the message shows what it printed last, or says that it printed nothing', { skip }, async () => {
+  // the wrapper's own result of a short reading, made the result of one that was ended at the limit
+  const ended = async (out: string): Promise<{ code: number | null; stdout: string; stderr: string }> => {
+    await fresh();
+    fake({ FAKE_READER_DELAY_MS: '500' });
+    assert.equal((await launch(id, '--run', '--agent', 'devin', '--wait', '0')).code, 0);
+    const pending = loadReaderRun(id)!;
+    const resultFile = readerFile(id, pending.run, 'result.json');
+    for (let i = 0; i < 150 && !fs.existsSync(resultFile); i++) await new Promise((r) => setTimeout(r, 100));
+    const result = JSON.parse(fs.readFileSync(resultFile, 'utf8'));
+    fs.writeFileSync(resultFile, JSON.stringify({ ...result, code: null, timedOut: true }));
+    fs.writeFileSync(readerFile(id, pending.run, 'out'), out);
+    fs.writeFileSync(readerFile(id, pending.run, 'err'), '');
+    return launch(id, '--run');
+  };
+  // a session that waits for an answer nobody can give says so in its last lines: colour codes and line ends taken out
+  const waiting = await ended(`${'Reading the report. '.repeat(40)}\n\x1b[33mAllow this command?\x1b[0m (y/n) `);
+  assert.equal(waiting.code, 1);
+  assert.match(waiting.stdout, /The reader the harness started brought no verdicts: it did not finish within 20 min 0 s and was ended\. What it printed last: "[^"]{250,300}Allow this command\? \(y\/n\)"\n/);
+  assert.ok(waiting.stdout.includes(`Nothing was recorded. Next: start it again (harness investigate verify ${id} --run), or do the reading the other way`));
+  assert.equal(loadVerdicts(id), null);
+  assert.ok(loadReaderRun(id)!.takenAt, 'what a run brought is taken once');
+  const silent = await ended('');
+  assert.equal(silent.code, 1);
+  assert.match(silent.stdout, /it did not finish within 20 min 0 s and was ended\. It printed nothing in that time\.\n/);
+});
+
+test('devin is not signed in: no reader is started and the command says so at once; a reader that stops at the sign-in menu is ended and not waited for', { skip }, async () => {
+  await fresh();
+  // the program is asked first: "Not logged in." (its exit code is 0)
+  fake({ FAKE_READER_AUTH: 'out' });
+  assert.equal(signedIn('devin', path.join(bin, 'devin')), 'out');
+  const t0 = Date.now();
+  const r = await launch(id, '--run', '--agent', 'devin');
+  assert.equal(r.code, 1);
+  assert.ok(Date.now() - t0 < 30_000, 'said in a moment, not at the time limit');
+  const devin = path.join(bin, 'devin');
+  assert.ok(r.stdout.startsWith(`The harness could not start a reader itself: ${notSignedInReason('devin', 'status', [devin])}\n\nNext: do the reading the other way.`), r.stdout);
+  assert.ok(
+    r.stdout.includes(
+      `the \`devin\` command line here (${devin}) is not signed in (\`devin auth status\` says so), and a reader started with it would stop at its sign-in menu. The user signs in once, in a terminal of their own: \`devin auth login\`. Where the organisation's edition goes by a name of its own (\`devin-fed\`), that is the one to install and sign in to: the harness looks for it too. Tell them so; after that the harness starts the reader.`,
+    ),
+    r.stdout,
+  );
+  assert.deepEqual(calls(), [], 'no session was started');
+  assert.equal(loadReaderRun(id), null);
+  assert.equal(loadVerdicts(id), null);
+
+  // the program says nothing either way, so a reader is started; it shows the sign-in menu and waits: ended, and said
+  fake({ FAKE_READER_AUTH: 'silent', FAKE_READER: 'menu' });
+  assert.equal(signedIn('devin', path.join(bin, 'devin')), 'unknown');
+  const t1 = Date.now();
+  const m = await launch(id, '--run', '--agent', 'devin', '--wait', '90');
+  assert.equal(m.code, 1, m.stdout);
+  assert.ok(Date.now() - t1 < 45_000, 'not waited for: the menu is seen as soon as it is printed');
+  assert.ok(m.stdout.includes(`The harness could not start a reader itself: ${notSignedInReason('devin', 'menu', [devin])}\n\nNext: do the reading the other way.`), m.stdout);
+  assert.ok(m.stdout.includes(`the reader stopped at the sign-in menu of \`devin\` (${devin}) and was ended: nobody is signed in to that command line. The user signs in once, in a terminal of their own: \`devin auth login\`.`), m.stdout);
+  const ended = loadReaderRun(id)!;
+  assert.ok(ended.takenAt, 'that run is done with');
+  for (let i = 0; i < 100 && alive(ended.pid); i++) await new Promise((x) => setTimeout(x, 100));
+  assert.equal(alive(ended.pid), false, 'the session that waited at the menu was ended');
+  assert.equal(loadVerdicts(id), null);
+
+  // signed in: the same command starts a reader and takes its verdicts
+  fake();
+  assert.equal(signedIn('devin', path.join(bin, 'devin')), 'in');
+  const ok = await launch(id, '--run', '--agent', 'devin');
+  assert.equal(ok.code, 0, ok.stdout);
+  assert.match(ok.stdout, /Recorded the second reading/);
+});
+
+test('an organisation\'s edition of devin (devin-fed) that is signed in is the one the reader is started with; a `devin` beside it that is not signed in is left alone', { skip }, async () => {
+  await fresh();
+  const fed = path.join(bin, 'devin-fed');
+  fs.writeFileSync(fed, FAKE, { mode: 0o755 });
+  try {
+    // as on the laptop this came from: `devin` is a program nobody is signed in to, `devin-fed` is the one in use
+    fake({ FAKE_READER_AUTH_DEVIN: 'out' });
+    assert.deepEqual(agentPrograms('devin').map((x) => x.program), [path.join(bin, 'devin'), fed]);
+    const r = await launch(id, '--run', '--agent', 'devin');
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /Started a second reader for i-[0-9a-f]{10}: a fresh devin session reads [^\n]* \(started as `devin-fed`\)\. Waiting for it/);
+    assert.match(r.stdout, /Recorded the second reading/);
+    assert.deepEqual(calls().map((c) => c.name), ['devin-fed'], 'the signed-out program was asked and not started');
+    assert.equal(loadReaderRun(id)!.program, fed);
+    assert.equal(loadReaderRun(id)!.agent, 'devin');
+
+    // nobody is signed in to either: no reader, and both are named with both commands
+    await fresh();
+    fake({ FAKE_READER_AUTH: 'out' });
+    const none = await launch(id, '--run', '--agent', 'devin');
+    assert.equal(none.code, 1);
+    assert.ok(none.stdout.startsWith(`The harness could not start a reader itself: ${notSignedInReason('devin', 'status', [path.join(bin, 'devin'), fed])}`), none.stdout);
+    assert.ok(none.stdout.includes('`devin auth status` and `devin-fed auth status` say so'), none.stdout);
+    assert.ok(none.stdout.includes('to the one their organisation uses: `devin auth login` or `devin-fed auth login`. Tell them so'), none.stdout);
+    assert.deepEqual(calls(), []);
+
+    // `devin` says neither way and then stops at its sign-in menu: ended, and the reading goes on with `devin-fed`
+    await fresh();
+    fake({ FAKE_READER_AUTH: 'silent', FAKE_READER_DEVIN: 'menu' });
+    const t0 = Date.now();
+    const on = await launch(id, '--run', '--agent', 'devin', '--wait', '90');
+    assert.equal(on.code, 0, on.stdout + on.stderr);
+    assert.ok(Date.now() - t0 < 60_000, 'the menu is not waited at');
+    assert.ok(on.stdout.includes(`That session stopped at the sign-in menu of \`devin\` (nobody is signed in to it) and was ended. The harness goes on with \`devin-fed\` (${fed}).`), on.stdout);
+    assert.match(on.stdout, /Recorded the second reading/);
+    assert.equal(loadReaderRun(id)!.program, fed);
+  } finally {
+    fs.rmSync(fed, { force: true });
+  }
+});
+
+test('what the sign-in status says is read from its words: a no only when the program says no; other agents are not asked', () => {
+  assert.equal(signInOf('devin', 'Not logged in.\n  Credentials path: /x/credentials.toml\nRun `devin auth login` to authenticate.\n'), 'out');
+  assert.equal(signInOf('devin', '\x1b[31mNot logged in.\x1b[0m'), 'out');
+  assert.equal(signInOf('devin', 'Logged in as ana@example.test (Acme)'), 'in');
+  assert.equal(signInOf('devin', 'You are not signed in'), 'out');
+  assert.equal(signInOf('devin', ''), 'unknown');
+  assert.equal(signInOf('devin', 'How would you like to log in?\n  1. Log in with browser\n  2. Paste a token manually\n'), 'out', 'the sign-in menu as the answer is a no');
+  assert.equal(signInOf('devin', 'error: unrecognized subcommand'), 'unknown', 'a command line that does not know the question is not taken for a no');
+  assert.equal(signInOf('claude', 'Not logged in.'), 'unknown');
+  assert.equal(signedIn('claude', '/nowhere/claude'), 'unknown');
+  assert.equal(signedIn('devin', '/nowhere/devin'), 'unknown', 'a program that cannot be asked is not taken for a no');
+});
+
+test('the sign-in menu is its question and a choice together: a reader that quotes one of them is not taken for one that waits', { skip }, async () => {
+  await fresh();
+  const name = 'abcdef012345';
+  const at = (agent: 'devin' | 'claude') => ({ version: 1 as const, investigation: id, run: name, print: '', reportHash: '', agent, startedAt: new Date().toISOString(), wallMs: 1000, cwd: h.workspace, file: 'devin', args: [] });
+  const says = (text: string) => {
+    fs.mkdirSync(path.dirname(readerFile(id, name, 'out')), { recursive: true });
+    fs.writeFileSync(readerFile(id, name, 'out'), text);
+  };
+  // as the program prints it (wording of its menu), colours and all
+  says('\x1b[1mHow would you like to log in?\x1b[0m\r\n\r\n> 1. Log in with browser\r\n     Recommended for most users\r\n  2. Paste a token manually\r\n  3. Log in with Windsurf for Enterprise\r\n');
+  assert.equal(waitsForSignIn(at('devin')), true);
+  assert.equal(waitsForSignIn(at('claude')), false, 'the menu is Devin\'s: another agent is not judged by it');
+  // a reader at work that quotes a line of a sign-in page it reviews
+  says('Reading src/login/menu.ts: the button says "Log in with browser" and the handler is unchanged.');
+  assert.equal(waitsForSignIn(at('devin')), false);
+  says('The page asks "How would you like to log in?" and the test covers it.');
+  assert.equal(waitsForSignIn(at('devin')), false);
+  says('');
+  assert.equal(waitsForSignIn(at('devin')), false);
+});
+
 test('a reader that brings no verdicts, or cannot log in, records nothing; the message says what it printed and both ways on', { skip }, async () => {
   await fresh();
   fake({ FAKE_READER: 'nojson' });
@@ -340,7 +508,7 @@ test('no command of that agent on this machine: the harness says so and names th
   try {
     const r = await launch(id, '--run', '--agent', 'devin');
     assert.equal(r.code, 1);
-    assert.ok(r.stdout.includes(`The harness could not start a reader itself: no \`devin\` command was found on this machine: it is not on PATH, it is not where its installer puts it (${path.join(h.userHome, '.local', 'bin', 'devin')}), and the program this session runs from is not called \`devin\`.`), r.stdout);
+    assert.ok(r.stdout.includes(`The harness could not start a reader itself: no \`devin\` command was found on this machine (nor \`devin-fed\`, as an organisation's edition is called): it is not on PATH, it is not where its installer puts it (${path.join(h.userHome, '.local', 'bin', 'devin')}), and the program this session runs from is not called \`devin\`.`), r.stdout);
     assert.ok(r.stdout.includes('the Devin command-line tool does'), 'what brings the command is named');
     assert.ok(r.stdout.includes(`Next: do the reading the other way. Print the reader's text and give it to a subagent or a new session: harness investigate verify ${id}`));
     // no agent named and none to be told
@@ -391,22 +559,46 @@ test('devin is not on PATH but where its installer puts it: the reader is starte
 
 test('where a command line is looked for: PATH, then where its installer puts it, then the program this session runs from', () => {
   // Devin on Windows: the entry copy, then the versions, the newest first; then the user's own bin folder
-  const win = installPlaces('devin', 'win32', { LOCALAPPDATA: 'C:\\Users\\Ana Lee\\AppData\\Local' }, 'C:\\Users\\Ana Lee', (dir) => (dir === 'C:\\Users\\Ana Lee\\AppData\\Local\\devin\\cli\\_versions' ? ['3000.9.1', '3000.17.20', 'tmp'] : []));
+  const win = installPlaces('devin', 'win32', { LOCALAPPDATA: 'C:\\Users\\Ana Lee\\AppData\\Local' }, 'C:\\Users\\Ana Lee', (dir) => (dir === 'C:\\Users\\Ana Lee\\AppData\\Local\\devin\\cli\\_versions' ? ['3000.9.1', '3000.17.20', 'tmp'] : []), []);
   assert.deepEqual(win, [
     'C:\\Users\\Ana Lee\\AppData\\Local\\devin\\cli\\bin\\devin.exe',
+    'C:\\Users\\Ana Lee\\AppData\\Local\\devin\\cli\\bin\\devin-fed.exe',
     'C:\\Users\\Ana Lee\\AppData\\Local\\devin\\cli\\_versions\\3000.17.20\\bin\\devin.exe',
     'C:\\Users\\Ana Lee\\AppData\\Local\\devin\\cli\\_versions\\3000.9.1\\bin\\devin.exe',
     'C:\\Users\\Ana Lee\\.local\\bin\\devin.exe',
+    'C:\\Users\\Ana Lee\\.local\\bin\\devin-fed.exe',
   ]);
+  // an organisation's edition has a folder of its own beside `cli`: every folder there is looked into, under both names
+  const editions = installPlaces('devin', 'win32', { LOCALAPPDATA: 'C:\\L' }, '', (dir) => (dir === 'C:\\L\\devin' ? ['cli', 'fed', 'a b', 'notes.txt'] : []), []);
+  assert.deepEqual(editions, [
+    'C:\\L\\devin\\cli\\bin\\devin.exe',
+    'C:\\L\\devin\\cli\\bin\\devin-fed.exe',
+    'C:\\L\\devin\\fed\\bin\\devin.exe',
+    'C:\\L\\devin\\fed\\bin\\devin-fed.exe',
+    'C:\\L\\devin\\notes.txt\\bin\\devin.exe',
+    'C:\\L\\devin\\notes.txt\\bin\\devin-fed.exe',
+  ]);
+  // the folders of the user's own PATH as Windows keeps it: an app that was started before an install does not have them
+  const reg = '\r\nHKEY_CURRENT_USER\\Environment\r\n    Path    REG_EXPAND_SZ    %USERPROFILE%\\AppData\\Local\\Microsoft\\WindowsApps;C:\\Tools\\Fed Edition\\bin;;relative\\bin;%NOT_SET%\\x;C:\\Tools\\Fed Edition\\bin\r\n\r\n';
+  assert.deepEqual(userPathDirs(reg, { USERPROFILE: 'C:\\Users\\ana' }), ['C:\\Users\\ana\\AppData\\Local\\Microsoft\\WindowsApps', 'C:\\Tools\\Fed Edition\\bin']);
+  assert.deepEqual(userPathDirs('ERROR: The system was unable to find the specified registry key or value.\r\n'), []);
+  assert.deepEqual(installPlaces('devin', 'win32', { LOCALAPPDATA: 'C:\\L' }, '', () => [], ['C:\\Tools\\Fed Edition\\bin']), [
+    'C:\\L\\devin\\cli\\bin\\devin.exe',
+    'C:\\L\\devin\\cli\\bin\\devin-fed.exe',
+    'C:\\Tools\\Fed Edition\\bin\\devin.exe',
+    'C:\\Tools\\Fed Edition\\bin\\devin-fed.exe',
+  ]);
+  assert.deepEqual(installPlaces('claude', 'win32', {}, 'C:\\Users\\ana', () => [], ['C:\\npm']), ['C:\\npm\\claude.exe', 'C:\\Users\\ana\\.local\\bin\\claude.exe']);
   // elsewhere: the link in ~/.local/bin, the current version, then the versions
   assert.deepEqual(installPlaces('devin', 'linux', {}, '/home/ana', (dir) => (dir === '/home/ana/.local/share/devin/cli/_versions' ? ['current', '3000.11.92'] : [])), [
     '/home/ana/.local/bin/devin',
+    '/home/ana/.local/bin/devin-fed',
     '/home/ana/.local/share/devin/cli/_versions/current/bin/devin',
     '/home/ana/.local/share/devin/cli/_versions/3000.11.92/bin/devin',
   ]);
-  assert.deepEqual(installPlaces('devin', 'darwin', { XDG_DATA_HOME: '/data' }, '/Users/ana', () => []), ['/Users/ana/.local/bin/devin', '/data/devin/cli/_versions/current/bin/devin']);
+  assert.deepEqual(installPlaces('devin', 'darwin', { XDG_DATA_HOME: '/data' }, '/Users/ana', () => []), ['/Users/ana/.local/bin/devin', '/Users/ana/.local/bin/devin-fed', '/data/devin/cli/_versions/current/bin/devin']);
   assert.deepEqual(installPlaces('claude', 'linux', {}, '/home/ana', () => []), ['/home/ana/.local/bin/claude']);
-  assert.deepEqual(installPlaces('devin', 'win32', {}, '', () => []), [], 'nothing is guessed without the folders');
+  assert.deepEqual(installPlaces('devin', 'win32', {}, '', () => [], []), [], 'nothing is guessed without the folders');
   assert.deepEqual(installPlaces('devin', 'linux', { XDG_DATA_HOME: '/data' }, '', () => []), ['/data/devin/cli/_versions/current/bin/devin']);
   assert.deepEqual(newestFirst(['3000.9.1', 'current', '3000.17.20', '3000.17.3', 'x']), ['3000.17.20', '3000.17.3', '3000.9.1']);
 
@@ -428,6 +620,45 @@ test('where a command line is looked for: PATH, then where its installer puts it
   assert.equal(findAgentProgram('devin', { platform: 'win32', lookup: none, places: [], ancestors: () => [cli], isFile: () => true }), null, 'a Windows program that cannot be read is not taken for a command line');
   assert.equal(findAgentProgram('devin', { platform: 'linux', lookup: none, places: [], ancestors: () => ['/s/devin'], isFile: () => false, isApp: () => false }), null, 'a program that is gone is not started');
   assert.equal(findAgentProgram('codex', { platform: 'linux', lookup: none, places: [], ancestors: () => ['/s/devin', '/usr/bin/node'], isFile: () => true, isApp: () => false }), null);
+
+  // every one of them, the likeliest first; an organisation's edition goes by a name of its own and is looked for too
+  assert.deepEqual(commandNames('devin'), ['devin', 'devin-fed']);
+  assert.deepEqual(commandNames('claude'), ['claude']);
+  assert.equal(commandOf('C:\\Users\\ana\\AppData\\Local\\devin\\fed\\bin\\devin-fed.exe'), 'devin-fed');
+  assert.equal(commandOf('/usr/local/bin/devin'), 'devin');
+  assert.equal(commandOf('C:\\npm\\claude.cmd'), 'claude');
+  const fedOnPath = (cmd: string) => (cmd === 'devin-fed' ? ['C:\\L\\devin\\fed\\bin\\devin-fed.exe'] : []);
+  assert.deepEqual(agentPrograms('devin', { platform: 'win32', lookup: fedOnPath, places: [], ancestors: () => [up[0], up[1]], isFile: () => true, isApp: () => false }), [
+    { program: 'C:\\L\\devin\\fed\\bin\\devin-fed.exe', by: 'path' },
+    { program: up[1], by: 'session' },
+  ]);
+  assert.deepEqual(
+    agentPrograms('devin', { platform: 'win32', lookup: fedOnPath, places: ['C:\\L\\devin\\cli\\bin\\devin.exe', 'C:\\l\\devin\\FED\\bin\\Devin-Fed.exe', 'C:\\L\\devin\\cli\\_versions\\3000.1.1\\bin\\devin.exe'], ancestors: () => ['C:\\x\\devin-fed.exe'], isFile: () => true, isApp: () => false }),
+    [
+      { program: 'C:\\L\\devin\\fed\\bin\\devin-fed.exe', by: 'path' },
+      { program: 'C:\\L\\devin\\cli\\bin\\devin.exe', by: 'install' },
+      { program: 'C:\\x\\devin-fed.exe', by: 'session' },
+    ],
+    'one program is named once (Windows names differ in case only); of the copies an installer leaves, the first for each name',
+  );
+  assert.deepEqual(agentPrograms('codex', { platform: 'linux', lookup: none, places: [], ancestors: () => ['/s/devin'], isFile: () => true, isApp: () => false }), []);
+
+  // which one a reader is started with: one that says somebody is signed in; else one that says neither way; never one that says no
+  const A = { program: '/a/devin', by: 'session' as const };
+  const B = { program: '/b/devin-fed', by: 'path' as const };
+  const C = { program: '/c/devin', by: 'install' as const };
+  const says = (m: Record<string, SignIn>) => (_agent: string, program: string): SignIn => m[program] ?? 'unknown';
+  assert.deepEqual(chooseAmong('devin', [A, B], says({ '/a/devin': 'out', '/b/devin-fed': 'in' })), { program: B, sign: 'in', spare: [], out: [A] });
+  assert.deepEqual(chooseAmong('devin', [C, A, B], says({ '/a/devin': 'out', '/b/devin-fed': 'in' })), { program: B, sign: 'in', spare: [C], out: [A] }, 'one that said neither way is kept for when the first stops at its menu');
+  assert.deepEqual(chooseAmong('devin', [A, C, B], says({ '/a/devin': 'out' })), { program: C, sign: 'unknown', spare: [B], out: [A] });
+  assert.deepEqual(chooseAmong('devin', [A, B], says({ '/a/devin': 'out', '/b/devin-fed': 'out' })), { program: null, sign: 'out', spare: [], out: [A, B] });
+  assert.deepEqual(chooseAmong('devin', [], says({})), { program: null, sign: 'unknown', spare: [], out: [] });
+  const askedOf: string[] = [];
+  chooseAmong('devin', [B, A, C], (_agent, program) => {
+    askedOf.push(program);
+    return 'in';
+  });
+  assert.deepEqual(askedOf, ['/b/devin-fed'], 'nothing more is asked once one says yes');
 
   // what a desktop app's own program looks like
   const pe = (subsystem: number): Buffer => {
@@ -463,7 +694,7 @@ test('where a command line is looked for: PATH, then where its installer puts it
   // what the command says when there is none
   assert.equal(
     noProgramReason('devin', 'win32', ['C:\\Users\\Ana Lee\\AppData\\Local\\devin\\cli\\bin\\devin.exe']),
-    "no `devin` command was found on this machine: it is not on PATH, it is not where its installer puts it (C:\\Users\\Ana Lee\\AppData\\Local\\devin\\cli\\bin\\devin.exe), and the program this session runs from is not called `devin`. The Devin desktop app may not bring this command with it; the Devin command-line tool does (its install is one line in Devin's documentation; sign in to it once with `devin auth login`). The harness then finds it, with nothing else to set.",
+    "no `devin` command was found on this machine (nor `devin-fed`, as an organisation's edition is called): it is not on PATH, it is not where its installer puts it (C:\\Users\\Ana Lee\\AppData\\Local\\devin\\cli\\bin\\devin.exe), and the program this session runs from is not called `devin`. The Devin desktop app may not bring this command with it; the Devin command-line tool does (its install is one line in Devin's documentation; sign in to it once with `devin auth login`). The harness then finds it, with nothing else to set.",
   );
   assert.equal(noProgramReason('codex', 'linux', ['/home/ana/.local/bin/codex']), 'no `codex` command was found on this machine: it is not on PATH, and the program this session runs from is not called `codex`.');
 });
@@ -492,7 +723,8 @@ test('the program this session runs from is found by walking up from this proces
 /**
  * A stand-in for an agent's command line that stays in the process list under its own name (a script would show as its
  * interpreter): it runs node with one script and its own arguments, and waits. Given a task (`-p`) the script is the
- * stand-in reader; given anything else it is the harness, as when a session runs a harness command.
+ * stand-in reader (so is `auth status`, which the harness asks first); given anything else it is the harness, as when a
+ * session runs a harness command.
  */
 const STANDIN_C = `#include <stdlib.h>
 #include <string.h>
@@ -500,7 +732,7 @@ const STANDIN_C = `#include <stdlib.h>
 #include <sys/wait.h>
 int main(int argc, char **argv) {
   const char *node = getenv("STANDIN_NODE");
-  const char *script = getenv(argc > 1 && strcmp(argv[1], "-p") == 0 ? "STANDIN_READER" : "STANDIN_HARNESS");
+  const char *script = getenv(argc > 1 && (strcmp(argv[1], "-p") == 0 || strcmp(argv[1], "auth") == 0) ? "STANDIN_READER" : "STANDIN_HARNESS");
   if (!node || !script) return 64;
   char **a = calloc(argc + 2, sizeof(char *));
   a[0] = (char *)node;
@@ -556,19 +788,48 @@ test('the other agents: devin gets the task and nothing else; codex answers thro
   assert.equal(d.code, 0, d.stdout);
   assert.deepEqual(calls()[0].args, ['-p', readerTask(readerTextPath(id))]);
   assert.equal(loadVerdicts(id)!.verdicts.every((x) => x.launched && x.by!.agent === 'devin'), true);
-  assert.equal(fs.realpathSync(calls()[0].cwd), fs.realpathSync(fx.app), 'started in the checkout');
+  // Devin works without a person only in a folder it was told to trust: its readers start in one folder of the
+  // harness's own, the same for every reading, with one note in it and nothing else
+  assert.equal(fs.realpathSync(calls()[0].cwd), fs.realpathSync(readerRoom()), 'started in the readers\' folder');
+  assert.equal(readerRoom(), path.join(h.harnessHome, 'reader-room'));
+  assert.deepEqual(fs.readdirSync(readerRoom()), ['README.txt']);
+  assert.equal(loadReaderRun(id)!.cwd, readerRoom());
+  assert.equal(readerRoomWorked(), true, 'a reader that brought an answer worked there');
 
-  // called from a Devin session: the reader starts in that session's folder, which the user has trusted
+  // called from a Devin session: the same folder, whatever folder that session runs in
   await fresh();
   process.env.DEVIN_PROJECT_DIR = h.workspace;
   try {
     const d2 = await launch(id, '--run');
     assert.equal(d2.code, 0, d2.stdout);
     assert.match(d2.stdout, /a fresh devin session reads/);
-    assert.equal(fs.realpathSync(calls()[0].cwd), fs.realpathSync(h.workspace));
+    assert.equal(fs.realpathSync(calls()[0].cwd), fs.realpathSync(readerRoom()));
   } finally {
     delete process.env.DEVIN_PROJECT_DIR;
   }
+
+  // Devin has not been told to trust that folder: it ends at once, and the command says the one step (the user's)
+  await fresh();
+  fake({ FAKE_READER: 'untrusted' });
+  const t0 = Date.now();
+  const u = await launch(id, '--run', '--agent', 'devin');
+  assert.equal(u.code, 1, u.stdout);
+  assert.ok(Date.now() - t0 < 30_000);
+  assert.ok(
+    u.stdout.includes(
+      `The harness could not start a reader itself: the \`devin\` command line has not been told to trust the folder the harness starts its readers in (${readerRoom()}), and it works in no folder without a person before that. The user does that once, in a terminal of their own: cd "${readerRoom()}", then \`devin\`, yes to its question about trusting the folder, then leave it (/exit). The folder is the harness's own and holds no code. Tell them so; after that the harness starts the reader.\n\nNext: do the reading the other way.`,
+    ),
+    u.stdout,
+  );
+  assert.equal(loadVerdicts(id), null);
+  assert.ok(loadReaderRun(id)!.takenAt, 'that run is done with');
+  assert.equal(readerRoomWorked(), false, 'what was seen before no longer holds');
+  // after the user's step the same command brings the reading
+  fake();
+  const again = await launch(id, '--run', '--agent', 'devin');
+  assert.equal(again.code, 0, again.stdout);
+  assert.match(again.stdout, /Recorded the second reading/);
+  assert.equal(readerRoomWorked(), true);
 
   // a plain investigation: no round of replies, the same command
   const app = appRepo(h, 'retries');
@@ -658,16 +919,32 @@ test('how a program is started: directly, or through cmd.exe when it is a Window
   assert.doesNotMatch(readerTask('/home/ana/.harness-inbox/investigations/i-0123456789/second-reader.txt'), /["'`$%&|<>\n]/);
 });
 
-test('where a reader starts: the folder of the reading, and for Devin the calling session\'s own folder when the reading lies inside it', { skip }, () => {
+test('where a reader starts: the folder of the reading; for Devin the one folder of the harness\'s own that the user tells it to trust once', { skip }, () => {
   const inside = path.join(h.workspace, 'orders');
   fs.mkdirSync(inside, { recursive: true });
-  assert.equal(readerCwd('devin', inside, { DEVIN_PROJECT_DIR: h.workspace }), path.resolve(h.workspace));
-  assert.equal(readerCwd('devin', h.workspace, { DEVIN_PROJECT_DIR: h.workspace }), path.resolve(h.workspace));
-  assert.equal(readerCwd('devin', inside, {}), inside, 'not called from a Devin session');
-  assert.equal(readerCwd('devin', h.root, { DEVIN_PROJECT_DIR: h.workspace }), h.root, 'the reading is outside that folder');
-  assert.equal(readerCwd('devin', inside, { DEVIN_PROJECT_DIR: path.join(h.workspace, 'no-such-folder') }), inside);
-  assert.equal(readerCwd('devin', inside, { DEVIN_PROJECT_DIR: 'orders' }), inside, 'a relative name is not used');
-  assert.equal(readerCwd('claude', inside, { DEVIN_PROJECT_DIR: h.workspace }), inside, 'only Devin');
+  assert.equal(readerCwd('claude', inside), inside);
+  assert.equal(readerCwd('codex', inside), inside);
+  assert.equal(readerCwd('devin', inside), path.join(h.harnessHome, 'reader-room'));
+  assert.equal(readerCwd('devin', h.root), path.join(h.harnessHome, 'reader-room'), 'the same folder for every reading');
+  assert.match(fs.readFileSync(path.join(readerRoom(), 'README.txt'), 'utf8'), /This folder holds no code and no settings\./);
+  assert.equal(trustSteps('C:\\Users\\Ana Lee\\.harness\\reader-room', 'devin-fed'), 'cd "C:\\Users\\Ana Lee\\.harness\\reader-room", then `devin-fed`, yes to its question about trusting the folder, then leave it (/exit)');
+  // what the harness saw there is kept for this very folder only
+  noteReaderRoom(true);
+  assert.equal(readerRoomWorked(), true);
+  noteReaderRoom(false);
+  assert.equal(readerRoomWorked(), false);
+  // the refusal is told by Devin's own words, in either stream, and only for Devin
+  const name = 'abcdef012346';
+  const at = (agent: 'devin' | 'claude') => ({ version: 1 as const, investigation: id, run: name, print: '', reportHash: '', agent, startedAt: new Date().toISOString(), wallMs: 1000, cwd: readerRoom(), file: 'devin-fed', args: [], program: 'C:\\x\\devin-fed.exe' });
+  fs.mkdirSync(path.dirname(readerFile(id, name, 'err')), { recursive: true });
+  fs.writeFileSync(readerFile(id, name, 'out'), '');
+  fs.writeFileSync(readerFile(id, name, 'err'), 'Error: Refusing to run in an untrusted workspace C:\\Users\\ana\r\n\r\nStart `devin-fed.exe` interactively in this directory to trust it\r\n');
+  assert.equal(refusedUntrusted(at('devin')), true);
+  assert.equal(refusedUntrusted(at('claude')), false);
+  assert.match(untrustedReason(at('devin')), /^the `devin-fed` command line has not been told to trust the folder the harness starts its readers in \(/);
+  assert.match(untrustedReason(at('devin')), /then `devin-fed`, yes to its question about trusting the folder/);
+  fs.writeFileSync(readerFile(id, name, 'err'), 'error: something else went wrong\n');
+  assert.equal(refusedUntrusted(at('devin')), false);
 });
 
 test('what a session said: claude\'s result object (and its trouble), codex\'s last message, devin\'s output as it is', { skip }, () => {

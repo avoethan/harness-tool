@@ -31,7 +31,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { run as runSync } from '../lib/exec';
 import { readJsonOr, writeJson, writeTextAtomic } from '../lib/fsx';
-import { userHome } from '../lib/paths';
+import { harnessHome, userHome } from '../lib/paths';
 import { investigationsDir, validInvestigationId, workDir } from './store';
 
 export type ReaderAgent = 'claude' | 'devin' | 'codex';
@@ -65,6 +65,8 @@ export interface ReaderRun {
   args: string[];
   /** Windows: the arguments are one quoted command line for cmd.exe. */
   verbatim?: boolean;
+  /** The agent's command line this run was started with, as it was found (the full path). */
+  program?: string;
   /** The wrapper's process id. */
   pid?: number;
   /** When `verify --run` took what the run brought: a run is taken once. */
@@ -115,12 +117,26 @@ export function loadReaderResult(id: string, run: string): ReaderResult | null {
 // ---------------------------------------------------------------------------
 
 /**
+ * The names an agent's command line goes by. Devin's command line is `devin`; the edition an organisation installs
+ * from its own Devin site can carry a name of its own, and `devin-fed` is the one known (seen on a user's laptop,
+ * where `devin` was a different, signed-out program). All of them are looked for.
+ */
+export function commandNames(agent: ReaderAgent): string[] {
+  return agent === 'devin' ? ['devin', 'devin-fed'] : [agent];
+}
+
+/** The command a program is called by: its file name without the ending (`C:\\x\\devin-fed.exe` is `devin-fed`). */
+export function commandOf(program: string): string {
+  return (program.split(/[\\/]/).pop() ?? program).replace(/\.(?:exe|cmd|bat)$/i, '');
+}
+
+/**
  * The full path of an agent's command line, or null. On Windows `where` lists every match: a real program first
  * (`.exe`), then a command script (`.cmd`, `.bat`); a file without one of these endings is a shell script for another
  * shell and is left out.
  */
-export function resolveAgentProgram(agent: ReaderAgent, platform: NodeJS.Platform = process.platform, lookup: (cmd: string) => string[] = whereAll): string | null {
-  const found = lookup(agent);
+export function resolveAgentProgram(agent: ReaderAgent, platform: NodeJS.Platform = process.platform, lookup: (cmd: string) => string[] = whereAll, name: string = agent): string | null {
+  const found = lookup(name);
   if (platform !== 'win32') return found[0] ?? null;
   const by = (ext: RegExp) => found.find((f) => ext.test(f));
   return by(/\.exe$/i) ?? by(/\.(cmd|bat)$/i) ?? null;
@@ -173,28 +189,58 @@ function listNames(dir: string): string[] {
  * `~/.local/bin/devin`, a link to `$XDG_DATA_HOME/devin/cli/_versions/current/bin/devin`. For every agent: the user's
  * own `~/.local/bin`.
  */
+/**
+ * The folders of the user's own PATH as Windows keeps it (`HKCU\\Environment`), from what `reg query` prints. An
+ * installer adds its folder there, and a program that was started before that (a desktop app, and every session in
+ * it) still runs with the PATH from before.
+ */
+export function userPathDirs(printed: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  const m = /^\s*Path\s+REG_(?:EXPAND_)?SZ\s+(.*)$/im.exec(printed);
+  if (!m) return [];
+  const filled = (d: string): string => d.replace(/%([^%]+)%/g, (all: string, name: string) => env[name] ?? env[name.toUpperCase()] ?? all);
+  return [...new Set(m[1].split(';').map((d) => filled(d.trim())).filter((d) => d && !d.includes('%') && path.win32.isAbsolute(d)))];
+}
+
+function windowsUserPath(): string[] {
+  if (process.platform !== 'win32') return [];
+  try {
+    const r = runSync('reg', ['query', 'HKCU\\Environment', '/v', 'Path'], { timeoutMs: 5000 });
+    return r.code === 0 ? userPathDirs(r.stdout) : [];
+  } catch {
+    return [];
+  }
+}
+
 export function installPlaces(
   agent: ReaderAgent,
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
   home: string = userHome(),
   list: (dir: string) => string[] = listNames,
+  userDirs: string[] = platform === 'win32' ? windowsUserPath() : [],
 ): string[] {
   const win = platform === 'win32';
   const P = win ? path.win32 : path.posix;
-  const file = win ? `${agent}.exe` : agent;
+  const exe = (name: string): string => (win ? `${name}.exe` : name);
+  const names = commandNames(agent);
   const places: string[] = [];
   if (agent === 'devin') {
     const data = win ? env.LOCALAPPDATA : env.XDG_DATA_HOME || (home ? P.join(home, '.local', 'share') : '');
     if (data && P.isAbsolute(data)) {
-      const root = P.join(data, 'devin', 'cli');
-      const versions = P.join(root, '_versions');
-      if (win) places.push(P.join(root, 'bin', file));
-      else places.push(...(home && P.isAbsolute(home) ? [P.join(home, '.local', 'bin', file)] : []), P.join(versions, 'current', 'bin', file));
-      for (const v of newestFirst(list(versions))) places.push(P.join(versions, v, 'bin', file));
+      // every edition installs under the folder `devin`; the public one in `cli`, another one in a folder beside it
+      const space = P.join(data, 'devin');
+      const versions = P.join(space, 'cli', '_versions');
+      if (win) {
+        const folders = ['cli', ...list(space).filter((n) => n !== 'cli' && /^[\w.-]+$/.test(n)).sort()];
+        for (const f of folders) for (const n of names) places.push(P.join(space, f, 'bin', exe(n)));
+        // the folders the user's own PATH names, whatever PATH this process was started with
+        for (const d of userDirs) for (const n of names) places.push(P.join(d, exe(n)));
+      } else places.push(...(home && P.isAbsolute(home) ? names.map((n) => P.join(home, '.local', 'bin', n)) : []), P.join(versions, 'current', 'bin', agent));
+      for (const v of newestFirst(list(versions))) places.push(P.join(versions, v, 'bin', exe(agent)));
     }
   }
-  if (home && P.isAbsolute(home)) places.push(P.join(home, '.local', 'bin', file));
+  if (agent !== 'devin' && win) for (const d of userDirs) for (const n of names) places.push(P.join(d, exe(n)));
+  if (home && P.isAbsolute(home)) for (const n of names) places.push(P.join(home, '.local', 'bin', exe(n)));
   return [...new Set(places)];
 }
 
@@ -321,23 +367,42 @@ export interface FindOptions {
 }
 
 /**
- * An agent's command line on this machine: the one on `PATH`; else the one where its installer puts it; else the
- * program this very session runs from, when it carries the agent's name and is a command line (the agent called the
- * harness, so a fresh session of the same program is a reader; a desktop app of that name is not one). Null when
- * there is none.
+ * The command lines of an agent on this machine, the likeliest first: those on `PATH` (under each name the agent's
+ * command goes by); then the ones where its installer puts them (for each name the first copy that is there); then
+ * the program this very session runs from, when it carries the agent's name and is a command line (the agent called
+ * the harness, so a fresh session of the same program is a reader; a desktop app of that name is not one).
  */
-export function findAgentProgram(agent: ReaderAgent, o: FindOptions = {}): AgentProgram | null {
+export function agentPrograms(agent: ReaderAgent, o: FindOptions = {}): AgentProgram[] {
   const platform = o.platform ?? process.platform;
-  const onPath = resolveAgentProgram(agent, platform, o.lookup);
-  if (onPath) return { program: onPath, by: 'path' };
-  const isFile = o.isFile ?? isProgramFile;
-  for (const p of o.places ?? installPlaces(agent, platform)) if (isFile(p)) return { program: p, by: 'install' };
-  const isApp = o.isApp ?? ((f: string) => looksLikeApp(f, platform));
-  const named = new RegExp(platform === 'win32' ? `^${agent}\\.exe$` : `^${agent}$`, 'i');
-  for (const p of (o.ancestors ?? (() => ancestorPrograms(platform)))()) {
-    if (named.test(p.split(/[\\/]/).pop() ?? '') && isFile(p) && !isApp(p)) return { program: p, by: 'session' };
+  const names = commandNames(agent);
+  const all: AgentProgram[] = [];
+  const same = (p: string): string => (platform === 'win32' ? p.toLowerCase() : p);
+  const add = (program: string, by: FoundBy): void => {
+    if (!all.some((x) => same(x.program) === same(program))) all.push({ program, by });
+  };
+  for (const n of names) {
+    const onPath = resolveAgentProgram(agent, platform, o.lookup, n);
+    if (onPath) add(onPath, 'path');
   }
-  return null;
+  const isFile = o.isFile ?? isProgramFile;
+  const fileName = (p: string): string => (p.split(/[\\/]/).pop() ?? '').toLowerCase();
+  const had = new Set<string>();
+  for (const p of o.places ?? installPlaces(agent, platform)) {
+    if (had.has(fileName(p)) || !isFile(p)) continue;
+    had.add(fileName(p));
+    add(p, 'install');
+  }
+  const isApp = o.isApp ?? ((f: string) => looksLikeApp(f, platform));
+  const named = new RegExp(`^(?:${names.join('|')})${platform === 'win32' ? '\\.exe' : ''}$`, 'i');
+  for (const p of (o.ancestors ?? (() => ancestorPrograms(platform)))()) {
+    if (named.test(p.split(/[\\/]/).pop() ?? '') && isFile(p) && !isApp(p)) add(p, 'session');
+  }
+  return all;
+}
+
+/** The first of them (see `agentPrograms`), or null when there is none. */
+export function findAgentProgram(agent: ReaderAgent, o: FindOptions = {}): AgentProgram | null {
+  return agentPrograms(agent, o)[0] ?? null;
 }
 
 /** Why no reader can be started with this agent, and what brings its command line. One paragraph for a message. */
@@ -347,7 +412,8 @@ export function noProgramReason(agent: ReaderAgent, platform: NodeJS.Platform = 
     agent === 'devin'
       ? " The Devin desktop app may not bring this command with it; the Devin command-line tool does (its install is one line in Devin's documentation; sign in to it once with `devin auth login`). The harness then finds it, with nothing else to set."
       : '';
-  return `no \`${agent}\` command was found on this machine: it is not on PATH${where}, and the program this session runs from is not called \`${agent}\`.${how}`;
+  const also = commandNames(agent).filter((n) => n !== agent);
+  return `no \`${agent}\` command was found on this machine${also.length ? ` (nor ${also.map((n) => `\`${n}\``).join(', ')}, as an organisation's edition is called)` : ''}: it is not on PATH${where}, and the program this session runs from is not called \`${agent}\`.${how}`;
 }
 
 /** One argument for a cmd.exe command line. Null when it holds a character that cannot be passed safely. */
@@ -424,6 +490,107 @@ export function readerEnv(agent: ReaderAgent, investigation: string, base: NodeJ
 }
 
 // ---------------------------------------------------------------------------
+// signed in?
+// ---------------------------------------------------------------------------
+
+/**
+ * The sign-in menu of Devin's command line, as a session that nobody is signed in to prints it: its question and its
+ * choices (wording read from the program, 3000.17.20). Both are asked for, so that a reader which only quotes one of
+ * them from the code it reads is not taken for one that waits at the menu.
+ */
+const SIGN_IN_QUESTION = /How would you like to log in\?/i;
+const SIGN_IN_CHOICE = /Log in with (?:browser|Windsurf)|Paste a token manually/i;
+
+/** Whether an agent's command line is signed in: a no only when the program itself says so. */
+export type SignIn = 'in' | 'out' | 'unknown';
+
+/**
+ * What `devin auth status` printed, read as an answer. Nobody signed in: "Not logged in." (with exit code 0, so the
+ * words are what counts). Anything that says neither way is unknown, and unknown is never treated as a no.
+ */
+export function signInOf(agent: ReaderAgent, said: string): SignIn {
+  if (agent !== 'devin') return 'unknown';
+  const text = said.replace(ANSI, '');
+  if (/\bnot\s+(?:logged|signed)[\s-]+in\b/i.test(text)) return 'out';
+  // asked for its status, it shows the sign-in menu: the same answer
+  if (SIGN_IN_QUESTION.test(text) && SIGN_IN_CHOICE.test(text)) return 'out';
+  return /\b(?:logged|signed)[\s-]+in\b/i.test(text) ? 'in' : 'unknown';
+}
+
+/**
+ * Ask the agent's command line whether it is signed in, without starting a session. Devin's print mode, started where
+ * nobody is signed in, shows its sign-in menu and waits for an answer nobody can give (seen on Windows: it stayed there
+ * until the reading's time limit); `devin auth status` says so in a moment. Other agents are not asked.
+ */
+export function signedIn(agent: ReaderAgent, program: string, base: NodeJS.ProcessEnv = process.env): SignIn {
+  if (agent !== 'devin') return 'unknown';
+  const plan = startPlan(program, ['auth', 'status']);
+  if (!plan) return 'unknown';
+  const env = readerEnv(agent, '', base);
+  delete env.HARNESS_READER;
+  try {
+    const r = spawnSync(plan.file, plan.args, { encoding: 'utf8', timeout: 15_000, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, windowsVerbatimArguments: plan.verbatim, env });
+    // what it printed counts even when it was ended for taking too long (a menu that waits); "signed in" only from
+    // a program that answered and ended by itself
+    const said = signInOf(agent, `${r.stdout ?? ''}\n${r.stderr ?? ''}`);
+    return r.error && said !== 'out' ? 'unknown' : said;
+  } catch {
+    return 'unknown';
+  }
+}
+
+/**
+ * Which of an agent's command lines to start a reader with. One that says somebody is signed in comes first; one that
+ * says neither way is taken next (asked or not, it may well work); one that says nobody is signed in is never started.
+ */
+export interface ProgramChoice {
+  /** The one to start. Null when there is none, or when every one says nobody is signed in. */
+  program: AgentProgram | null;
+  sign: SignIn;
+  /** Others that did not say no, in order: tried when the chosen one stops at its sign-in menu all the same. */
+  spare: AgentProgram[];
+  /** Those that said nobody is signed in. */
+  out: AgentProgram[];
+}
+
+export function chooseAmong(agent: ReaderAgent, all: AgentProgram[], asked: (agent: ReaderAgent, program: string) => SignIn = signedIn): ProgramChoice {
+  const unknown: AgentProgram[] = [];
+  const out: AgentProgram[] = [];
+  for (const c of all) {
+    const said = asked(agent, c.program);
+    if (said === 'in') return { program: c, sign: 'in', spare: unknown, out };
+    (said === 'out' ? out : unknown).push(c);
+  }
+  if (unknown.length) return { program: unknown[0], sign: 'unknown', spare: unknown.slice(1), out };
+  return { program: null, sign: all.length ? 'out' : 'unknown', spare: [], out };
+}
+
+/**
+ * Why there is no reader from a command line that nobody is signed in to, and the one thing that mends it. `status`:
+ * the programs said so when asked, and no reader was started. `menu`: a reader was started and stopped at the sign-in
+ * menu. `programs`: the command lines it is about, as they were found.
+ */
+export function notSignedInReason(agent: ReaderAgent, how: 'status' | 'menu' = 'status', programs: string[] = []): string {
+  const names = [...new Set(programs.map(commandOf).filter((n) => /^[\w.-]+$/.test(n)))];
+  if (!names.length) names.push(agent);
+  const where = programs.length ? ` (${programs.join(', ')})` : '';
+  // an organisation's edition is a program of its own: a `devin` beside it is not the one its people sign in to
+  const edition = commandNames(agent).filter((n) => !names.includes(n));
+  const other = edition.length ? ` Where the organisation's edition goes by a name of its own (${edition.map((n) => `\`${n}\``).join(', ')}), that is the one to install and sign in to: the harness looks for it too.` : '';
+  const mend = `The user signs in once, in a terminal of their own${names.length > 1 ? ', to the one their organisation uses' : ''}: ${names.map((n) => `\`${n} auth login\``).join(' or ')}.${other} Tell them so; after that the harness starts the reader.`;
+  if (how === 'menu') return `the reader stopped at the sign-in menu of \`${names[0]}\`${where} and was ended: nobody is signed in to that command line. ${mend}`;
+  if (names.length > 1) return `no \`${agent}\` command line here is signed in${where}: ${names.map((n) => `\`${n} auth status\``).join(' and ')} say so, and a reader started with one of them would stop at its sign-in menu. ${mend}`;
+  return `the \`${names[0]}\` command line here${where} is not signed in (\`${names[0]} auth status\` says so), and a reader started with it would stop at its sign-in menu. ${mend}`;
+}
+
+/** A reader that stopped at its program's sign-in menu: it waits for an answer nobody can give. */
+export function waitsForSignIn(run: ReaderRun): boolean {
+  if (run.agent !== 'devin') return false;
+  const said = readerTail(run, 2000);
+  return SIGN_IN_QUESTION.test(said) && SIGN_IN_CHOICE.test(said);
+}
+
+// ---------------------------------------------------------------------------
 // start, wait, read the answer
 // ---------------------------------------------------------------------------
 
@@ -489,11 +656,12 @@ export function readerState(run: ReaderRun, now: Date = new Date()): ReaderState
   return late ? { state: 'done', result: late } : { state: 'lost' };
 }
 
-export async function waitForReader(run: ReaderRun, waitMs: number, tickMs = 400): Promise<ReaderState> {
+export async function waitForReader(run: ReaderRun, waitMs: number, tickMs = 400, stuck: () => boolean = () => false): Promise<ReaderState> {
   const until = Date.now() + Math.max(0, waitMs);
   for (;;) {
     const s = readerState(run);
-    if (s.state !== 'running' || Date.now() >= until) return s;
+    // a reader that waits for an answer nobody can give is not waited for (the caller ends it)
+    if (s.state !== 'running' || Date.now() >= until || stuck()) return s;
     await new Promise((r) => setTimeout(r, tickMs));
   }
 }
@@ -533,20 +701,83 @@ export interface ReaderAnswer {
 const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 
 /**
- * The folder a reader session is started in. Devin's print mode ends at once in a folder the user has not trusted, and
- * the folder the calling Devin session runs in is one they have: when the reading's folder lies inside it, the reader
- * is started there (its text names every path in full).
+ * The folder the harness starts Devin's readers in: one folder of the harness's own, the same for every reading. Devin's
+ * command line works without a person only in a folder it was told to trust ("Refusing to run in an untrusted
+ * workspace"), and the folder of a reading is a new one each time (the checkout of a pull request, made by the harness).
+ * So the readers start here, the user tells Devin once that this folder is trusted, and the reader is given the full
+ * path of everything it reads. The folder lies in the harness home, which no agent session writes to, and holds one
+ * note and nothing a session would load as settings.
  */
-export function readerCwd(agent: ReaderAgent, folder: string, env: NodeJS.ProcessEnv = process.env): string {
-  const home = agent === 'devin' ? env.DEVIN_PROJECT_DIR : undefined;
-  if (!home || !path.isAbsolute(home)) return folder;
+export function readerRoom(): string {
+  return path.join(harnessHome(), 'reader-room');
+}
+
+const ROOM_NOTE = `The harness starts second readers here: fresh sessions of the Devin command line that read a report a second time.
+
+This folder holds no code and no settings. A reader is given the full path of everything it reads.
+
+Devin's command line works without a person only in a folder it was told to trust. To tell it so, once:
+start it in this folder in a terminal of your own, answer its question about trusting the folder with yes, and leave.
+`;
+
+/** Make the readers' folder when it is not there. Null when it cannot be made. */
+export function ensureReaderRoom(): string | null {
+  const room = readerRoom();
   try {
-    if (!fs.statSync(home).isDirectory()) return folder;
+    fs.mkdirSync(room, { recursive: true });
+    const note = path.join(room, 'README.txt');
+    if (!fs.existsSync(note)) fs.writeFileSync(note, ROOM_NOTE);
+    return room;
   } catch {
-    return folder;
+    return null;
   }
-  const rel = path.relative(path.resolve(home), path.resolve(folder));
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel)) ? path.resolve(home) : folder;
+}
+
+/** Where the harness keeps what it saw of the readers' folder: whether a reader has worked there. */
+function roomSeenPath(): string {
+  return path.join(harnessHome(), 'reader-room.json');
+}
+
+/** A Devin reader has worked in the readers' folder (so Devin trusts it), as far as the harness has seen. */
+export function readerRoomWorked(): boolean {
+  const seen = readJsonOr<{ worked?: unknown; room?: unknown } | null>(roomSeenPath(), null);
+  return !!seen && seen.worked === true && seen.room === readerRoom();
+}
+
+/** Note what a reader in the readers' folder showed: it worked there, or Devin refused the folder. */
+export function noteReaderRoom(worked: boolean): void {
+  try {
+    if (worked) writeJson(roomSeenPath(), { version: 1, room: readerRoom(), worked: true, at: new Date().toISOString() });
+    else fs.rmSync(roomSeenPath(), { force: true });
+  } catch {
+    /* a note that cannot be kept changes no reading */
+  }
+}
+
+/**
+ * The folder a reader session is started in: the folder of the reading; for Devin the readers' folder (see
+ * `readerRoom`), and the folder of the reading only when that one cannot be made.
+ */
+export function readerCwd(agent: ReaderAgent, folder: string): string {
+  return agent === 'devin' ? ensureReaderRoom() ?? folder : folder;
+}
+
+/** A Devin reader that ended because Devin does not trust the folder it was started in. */
+export function refusedUntrusted(run: ReaderRun): boolean {
+  if (run.agent !== 'devin') return false;
+  const said = (['out', 'err'] as const).map((w) => readCapped(readerFile(run.investigation, run.run, w), 64 * 1024)).join('\n').replace(ANSI, '');
+  return /Refusing to run in an untrusted workspace/i.test(said);
+}
+
+/** The one step that has Devin trust a folder, as commands for a terminal. */
+export function trustSteps(folder: string, command: string): string {
+  return `cd "${folder}", then \`${command}\`, yes to its question about trusting the folder, then leave it (/exit)`;
+}
+
+/** Why a reader ended at Devin's trust check, and the one thing that mends it. */
+export function untrustedReason(run: ReaderRun): string {
+  const command = commandOf(run.program ?? run.agent);
+  return `the \`${command}\` command line has not been told to trust the folder the harness starts its readers in (${run.cwd}), and it works in no folder without a person before that. The user does that once, in a terminal of their own: ${trustSteps(run.cwd, command)}. The folder is the harness's own and holds no code. Tell them so; after that the harness starts the reader.`;
 }
 
 /** What the reader session said, from the files of its run. */
@@ -579,6 +810,16 @@ export function readerAnswer(run: ReaderRun): ReaderAnswer {
     return { text: last.trim() ? last : out };
   }
   return { text: out };
+}
+
+/**
+ * The last thing a session printed, for the message about a reader that was ended at its time limit: what it was at,
+ * or was waiting for. Its messages first (standard output), else its errors; "" when it printed nothing.
+ */
+export function readerTail(run: ReaderRun, max = 300): string {
+  const clean = (what: 'out' | 'err'): string => readCapped(readerFile(run.investigation, run.run, what), 64 * 1024).replace(ANSI, '').replace(/\s+/g, ' ').trim();
+  const text = clean('out') || clean('err');
+  return text.length > max ? text.slice(text.length - max) : text;
 }
 
 /** The first lines a session printed as errors, for a message (never a transcript). */

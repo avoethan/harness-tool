@@ -24,7 +24,7 @@ import { run, which } from '../lib/exec';
 import { exists, isDir, isFile, readJsonOr, readTextOr } from '../lib/fsx';
 import { remotes, rawGit } from '../lib/git';
 import { integrityPath, verifyIntegrity } from '../lib/integrity';
-import { findAgentProgram, noProgramReason, type AgentProgram } from '../investigate/readerrun';
+import { agentPrograms, chooseAmong, commandOf, ensureReaderRoom, noProgramReason, readerRoomWorked, signedIn, trustSteps, type AgentProgram, type SignIn } from '../investigate/readerrun';
 import { tryParseJsonc } from '../lib/jsonc';
 import { agentHome, configPath, harnessHome, hookEntryPath, isWindows, logsDir, packageRoot, stateDir, toPosix } from '../lib/paths';
 
@@ -305,13 +305,43 @@ export function checkHooksSeen(c: HarnessConfig | null, logFile = path.join(logs
  * of an installed agent. A warning, never a failure: without it the second reading is done by a subagent or in the
  * same session, and the report says which.
  */
-export function checkReader(c: HarnessConfig | null, find: (agent: AgentId) => AgentProgram | null = findAgentProgram): Check[] {
+export function checkReader(
+  c: HarnessConfig | null,
+  programs: (agent: AgentId) => AgentProgram[] = (a) => agentPrograms(a),
+  asked: (agent: AgentId, program: string) => SignIn = signedIn,
+  worked: () => boolean = readerRoomWorked,
+): Check[] {
   if (!c) return [];
   return c.agents.map((a): Check => {
-    const found = find(a);
+    // every command line of the agent here; the one a reader would be started with is the one named
+    const choice = chooseAmong(a, programs(a), asked);
+    const found = choice.program;
     if (found) {
       const how = found.by === 'path' ? '' : found.by === 'install' ? ' (not on PATH; found where its installer puts it)' : ' (not on PATH; it is the program this session runs from)';
-      return { name: `reader-${a}`, status: 'ok', message: `a second reader can be started with ${AGENT_LABEL[a]}: ${found.program}${how}` };
+      const can = `a second reader can be started with ${AGENT_LABEL[a]}: ${found.program}${how}${choice.sign === 'in' ? '; signed in' : ''}`;
+      // Devin works without a person only in a folder it was told to trust: its readers start in one folder of the
+      // harness's own, and until a reader has worked there the one step is named
+      const room = a === 'devin' && !worked() ? ensureReaderRoom() : null;
+      if (room) {
+        return {
+          name: `reader-${a}`,
+          status: 'warn',
+          message: `${can}. No reader has worked yet in the folder they start in (${room}): Devin's command line works without a person only in a folder it was told to trust.`,
+          fix: `once, in a terminal of your own: ${trustSteps(room, commandOf(found.program))}. The first reading after that shows that it worked, and this line then says so`,
+        };
+      }
+      return { name: `reader-${a}`, status: 'ok', message: `${can}${a === 'devin' && worked() ? '; a reader has worked in the folder they start in' : ''}` };
+    }
+    // found, and nobody is signed in: a reader started with it would stop at the sign-in menu
+    if (choice.out.length) {
+      const names = [...new Set(choice.out.map((x) => commandOf(x.program)))];
+      const one = choice.out.length === 1;
+      return {
+        name: `reader-${a}`,
+        status: 'warn',
+        message: `the ${AGENT_LABEL[a]} command line${one ? ' is' : 's are'} here (${choice.out.map((x) => x.program).join(', ')}) and nobody is signed in to ${one ? 'it' : 'them'} (${names.map((n) => `\`${n} auth status\``).join(' and ')} say${names.length === 1 ? 's' : ''} so). Until then \`harness investigate verify --run\` starts no second reader with ${one ? 'it' : 'them'}: the second reading is done by a subagent or in the same session, and the report says which.`,
+        fix: `run ${names.map((n) => `\`${n} auth login\``).join(' or ')}${names.length > 1 ? ' (the one your organisation uses)' : ''} once in a terminal of your own, then run harness doctor again`,
+      };
     }
     return {
       name: `reader-${a}`,

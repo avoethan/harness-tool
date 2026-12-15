@@ -3,6 +3,57 @@
 All notable changes to the harness. Versions follow semantic versioning; the
 version is in `package.json` and `harness version` prints it.
 
+## 0.17.3 (2026-12-15)
+
+- **The agent waits for the second reader itself.** On a laptop a Devin
+  reader was still reading after 13 minutes, and the session that started it
+  ended its turn and left the finish to the user. The "still reading"
+  message of `harness investigate verify --run` now names the latest moment
+  the harness ends the reader (20 minutes after its start) and says that the
+  waiting is the agent's own step: run the same command again until it brings
+  the answer, and do not hand the step to the user.
+- A reader that is ended at the time limit: the message shows the last thing
+  the session printed, or says that it printed nothing, so a session that
+  waited for an answer nobody could give is told from one that was slow.
+- **A command line nobody is signed in to is named at once.** On that laptop
+  the Devin command line was installed and not signed in: the reader the
+  harness started stopped at Devin's sign-in menu ("How would you like to log
+  in?") and sat there until the 20 minute limit. Now, before a Devin reader is
+  started, the harness asks `devin auth status`; when it says "Not logged in"
+  no reader is started, and `harness investigate verify --run` says so within
+  a second and names the one step, which is the user's: `devin auth login`
+  in a terminal of their own. A reader that shows the sign-in menu all the
+  same is ended as soon as the menu is seen, with the same message. `harness
+  doctor` says it before a reading is due: `reader-devin` is a warning when
+  nobody is signed in, and says "signed in" when somebody is.
+- **An organisation's edition of Devin (`devin-fed`) is found and used.** On
+  that laptop the command-line tool in use is `devin-fed`, installed from the
+  organisation's own Devin site and signed in. The harness looked for `devin`
+  only, found another program of that name that nobody is signed in to, and
+  started that one. Now every command line of the agent is a candidate, under
+  each name it goes by (`devin`, `devin-fed`): on `PATH`, where an installer
+  puts it (on Windows every folder under `%LOCALAPPDATA%\devin`, and the
+  folders of the user's own `PATH` as Windows keeps it, for an app that was
+  started before the install), and as the program the session runs from.
+  Each is asked `auth status`; the reader is started with one that says
+  somebody is signed in, else with one that says neither way, and never with
+  one that says no. A reader that stops at the sign-in menu all the same is
+  ended and the reading goes on with the next candidate. The messages and
+  `harness doctor` name the program and the command to sign in with
+  (`devin-fed auth login` for that edition).
+- **Devin's readers start in one folder that is trusted once.** Devin's
+  command line refuses to work without a person in a folder it was not told
+  to trust ("Refusing to run in an untrusted workspace"), and the folder of a
+  review is a new one each time. Every Devin reader now starts in one folder
+  of the harness's own (`reader-room` in the harness home: one note, no code,
+  no settings) and is given the full path of everything it reads. The user
+  tells Devin once that this folder is trusted: `cd` into it, start `devin`
+  (or `devin-fed`), say yes to its question, leave. When Devin refuses the
+  folder, `harness investigate verify --run` says so at once with that step.
+  `harness doctor` makes the folder and names the step (`reader-devin` is a
+  warning) until a reader has worked there. The harness passes no switch
+  that skips Devin's check.
+
 ## 0.17.2 (2026-12-15)
 
 - **A review is not finished without its second reading.** A review of a

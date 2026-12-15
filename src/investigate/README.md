@@ -211,9 +211,17 @@ last message. The pass line of `check` names this command, so the chain an agent
   <task>`. The task is one line: read `second-reader.txt` and do exactly what it says. On
   Windows an `.exe` is run directly and a `.cmd` or `.bat` through `cmd.exe` with the line
   quoted for it (a task that cannot be quoted safely is not run).
+- **Under which name.** Devin's command line is `devin`. The edition an organisation installs
+  from its own Devin site can go by a name of its own: `devin-fed` is the one known, and both
+  names are looked for. A machine can hold more than one of them (a `devin` that came with the
+  desktop app and is not signed in, beside the `devin-fed` its people use): every one found is a
+  candidate, and "Signed in or not" below says which one is started.
 - **Where the program is found.** A desktop app does not always run its commands with the
   `PATH` a terminal has, so the program is looked for in three places, in this order: on
-  `PATH`; where the agent's own installer puts it (Devin: `%LOCALAPPDATA%\devin\cli\bin\devin.exe`
+  `PATH`; where the agent's own installer puts it (Devin: `%LOCALAPPDATA%\devin\cli\bin\devin.exe`,
+  the same in every other folder under `%LOCALAPPDATA%\devin` (an edition has one of its own),
+  the folders of the user's own `PATH` as Windows keeps it (an app that was started before an
+  install still runs with the `PATH` from before),
   and the version folders beside it on Windows, `~/.local/bin/devin` and
   `$XDG_DATA_HOME/devin/cli/_versions/` elsewhere, the newest version first; for every agent
   `~/.local/bin`); and the program this very session runs from, when it carries the agent's
@@ -227,15 +235,28 @@ last message. The pass line of `check` names this command, so the chain an agent
   tool, signed in once with `devin auth login`) and the other way to do the reading.
   `harness doctor` has a line `reader-<agent>` for each installed agent that says the same
   before a reading is due. The variables that tie a command to the calling session are taken out of the reader's
-  environment, so it is a session of its own. It starts in the folder of the reading (the
-  checkout, a review's worktree, the first repository); a Devin reader called from a Devin
-  session starts in that session's folder when the reading lies inside it, because Devin's
-  print mode ends at once in a folder the user has not trusted. Colour codes in what a session
+  environment, so it is a session of its own. A Claude Code or Codex reader starts in the
+  folder of the reading (the checkout, a review's worktree, the first repository); a Devin
+  reader starts in the readers' folder (next point). Colour codes in what a session
   prints are not part of its answer.
+- **A folder Devin trusts.** Devin's command line works without a person only in a folder it
+  was told to trust: anywhere else it ends at once ("Refusing to run in an untrusted
+  workspace"). The folder of a reading is a new one each time (a review's worktree), so every
+  Devin reader starts in one folder of the harness's own, `reader-room` in the harness home:
+  one note in it, no code and no settings, in a place no agent session writes to. The reader's
+  text names every path in full, and reading files needs no approval in Devin. The user tells
+  Devin once that this folder is trusted: `cd` into it in a terminal of their own, start
+  `devin` (or `devin-fed`), answer its question about the folder with yes, and leave. When
+  Devin refuses the folder, `verify --run` says so at once with that step and names the other
+  way for this reading. `harness doctor` makes the folder and names the step (`reader-devin`
+  is a warning) until a reader has worked there; after that the line says so. The harness
+  passes no switch that skips Devin's check, and changes none of Devin's settings.
 - **Waiting.** A small detached wrapper runs the reader, keeps what it prints and ends it after
   twenty minutes. `verify --run` waits 100 seconds (`--wait <seconds>`); a reader that needs
   longer goes on, the command says "still reading" and exits 0, and the same command run again
-  takes the answer. A reader started for an earlier state of the report is ended and a new one
+  takes the answer. That message names the latest moment the harness ends the reader, and tells
+  the agent to keep running the command until it brings the answer: the waiting is the agent's
+  step, not one to hand to the user. A reader started for an earlier state of the report is ended and a new one
   started.
 - **The verdicts.** The last JSON object with a `verdicts` list in the reader's last message.
   They go through the same hand-over as `--from`, so everything that binds a verdict to what was
@@ -251,7 +272,23 @@ last message. The pass line of `check` names this command, so the chain an agent
 - **When it cannot.** No command line of the agent on `PATH`, or the reader ends without
   verdicts (not logged in, a folder it does not trust, a prompt nobody could answer, the time
   limit): the command says which, records nothing, exits 1 and names the other way, the printed
-  text and `--from`. Verdicts that are refused are printed with the reason, as for a hand-over.
+  text and `--from`. For a reader that was ended at the time limit it shows the last thing the
+  session printed (at most 300 characters), or says that it printed nothing: a session that
+  waited for an answer nobody could give is told from one that was slow. Verdicts that are refused are printed with the reason, as for a hand-over.
+- **Signed in or not.** A Devin command line that nobody is signed in to answers a task with
+  its sign-in menu and waits. So before a Devin reader is started the harness asks each
+  candidate `auth status` (at most 15 seconds each, nothing typed in). The reader is started
+  with the first one that says somebody is signed in; else with the first that says neither
+  way; never with one that says "Not logged in". When every one says no, no reader is started
+  and the command says so at once: it names the programs and the one step, which is the user's
+  (`devin auth login`, or `devin-fed auth login` for that edition, in a terminal of their own).
+  A reader whose output shows the sign-in menu all the same ("How would you like to log in?"
+  with its choices) is ended as soon as the menu is seen, in the first wait or in a later one;
+  the reading then goes on with the next candidate that did not say no, and when there is none
+  the command says that nobody is signed in. `harness doctor` asks the same questions for
+  `reader-devin`: the program it names is the one a reader would be started with ("signed in"
+  when it says so), and it is a warning when every one says no. The other agents are not asked:
+  what their command lines answer here is not known.
 
 Who read it is labelled the way `harness learn review` labels its reviewer: the PreToolUse hook
 records the session (and, when the agent reports them, the transcript and the subagent id) of
@@ -972,9 +1009,22 @@ comments make a new round with its own id.
   the harness cannot say that somebody other than the writer read the replies.
 - The reader the harness starts (`verify --run`) was run for real with Claude Code on Linux.
   With Devin and Codex only stand-in programs were run, and on Windows only the command line
-  that would be started was tested, and the listing of its processes only as text. The Devin
-  desktop app was not run: whether it brings a `devin` program the harness finds, and whether
-  that program's print mode is signed in, is not known. The agent's command line has to be
+  that would be started was tested, and the listing of its processes only as text. One real
+  run on a Windows laptop is known from its user: the Devin command line was found and a
+  reader was started; nobody was signed in to it, and it sat at its sign-in menu until the
+  time limit. That program was a `devin` that is not the one in use there: the organisation's
+  edition is `devin-fed`, signed in, and the harness did not look for that name then. The
+  check of the sign-in that followed was run here against the real Devin
+  command line on Linux with nobody signed in ("Not logged in"); what it answers when somebody
+  is signed in was read from the program's text ("Logged in as") and not run, and a signed-in
+  Devin reader has not been seen to bring verdicts. `devin-fed` itself was never run here: only
+  stand-in programs of that name; where its installer puts it is not known (it is found on
+  `PATH`, or in a folder under `%LOCALAPPDATA%\devin`). Its user ran its print mode by hand in
+  a folder it had not been told to trust, and it refused ("Refusing to run in an untrusted
+  workspace"); the readers' folder and its one step follow from that. Not seen yet: a Devin
+  reader that works from the readers' folder, which rests on two things read in Devin's
+  documentation and not run here: a folder is trusted by starting Devin in it once, and reading
+  files outside the folder a session started in needs no approval. The agent's command line has to be
   found (see "Where the program is found") and logged in;
   Devin's print mode ends in a folder it does not trust and at any prompt for approval, and the
   reader then brings no verdicts. In each case the command says so and names the other way.
