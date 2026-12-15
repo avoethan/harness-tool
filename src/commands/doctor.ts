@@ -4,7 +4,8 @@
  * A list of checks, each ok / warn / fail with one plain-language line and a
  * fix hint: Node version, the built hook entry, the integrity manifest, the
  * config, the database allowlist, scanners, hook registration per agent, the
- * private state repository, the Codex hook-trust heartbeat. Exit 1 when any
+ * private state repository, the Codex hook-trust heartbeat, whether a second
+ * reader can be started (the agent's command line). Exit 1 when any
  * check fails, else 0. `--fix` creates the state repository when missing.
  *
  * Codex heartbeat convention (for the SessionStart hook): the hook writes
@@ -23,6 +24,7 @@ import { run, which } from '../lib/exec';
 import { exists, isDir, isFile, readJsonOr, readTextOr } from '../lib/fsx';
 import { remotes, rawGit } from '../lib/git';
 import { integrityPath, verifyIntegrity } from '../lib/integrity';
+import { findAgentProgram, noProgramReason, type AgentProgram } from '../investigate/readerrun';
 import { tryParseJsonc } from '../lib/jsonc';
 import { agentHome, configPath, harnessHome, hookEntryPath, isWindows, logsDir, packageRoot, stateDir, toPosix } from '../lib/paths';
 
@@ -298,6 +300,28 @@ export function checkHooksSeen(c: HarnessConfig | null, logFile = path.join(logs
   });
 }
 
+/**
+ * Whether the harness can start a second reader itself (`harness investigate verify --run`): it needs the command line
+ * of an installed agent. A warning, never a failure: without it the second reading is done by a subagent or in the
+ * same session, and the report says which.
+ */
+export function checkReader(c: HarnessConfig | null, find: (agent: AgentId) => AgentProgram | null = findAgentProgram): Check[] {
+  if (!c) return [];
+  return c.agents.map((a): Check => {
+    const found = find(a);
+    if (found) {
+      const how = found.by === 'path' ? '' : found.by === 'install' ? ' (not on PATH; found where its installer puts it)' : ' (not on PATH; it is the program this session runs from)';
+      return { name: `reader-${a}`, status: 'ok', message: `a second reader can be started with ${AGENT_LABEL[a]}: ${found.program}${how}` };
+    }
+    return {
+      name: `reader-${a}`,
+      status: 'warn',
+      message: `${noProgramReason(a)} Until then \`harness investigate verify --run\` cannot start a second reader with ${AGENT_LABEL[a]}: the second reading is done by a subagent or in the same session, and the report says which.`,
+      fix: a === 'devin' ? 'install the Devin command-line tool, run `devin auth login` once, then run harness doctor again' : `install the ${AGENT_LABEL[a]} command line or put it on PATH, then run harness doctor again`,
+    };
+  });
+}
+
 // ---------------------------------------------------------------------------
 
 export async function runDoctor(opts: DoctorOptions = {}): Promise<DoctorReport> {
@@ -321,6 +345,7 @@ export async function runDoctor(opts: DoctorOptions = {}): Promise<DoctorReport>
   add(checkStateRepo(!!opts.fix));
   add(checkCodexHeartbeat(c));
   add(checkHooksSeen(c));
+  add(checkReader(c));
   const summary = { ok: 0, warn: 0, fail: 0 };
   for (const x of checks) summary[x.status]++;
   return { version: harnessVersion(), ok: summary.fail === 0, checks, summary };

@@ -2,7 +2,7 @@ import { test, before, after } from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { formatDoctor, heartbeatPath, hookCommands, main, runDoctor, type Check } from '../../../src/commands/doctor';
+import { checkReader, formatDoctor, heartbeatPath, hookCommands, main, runDoctor, type Check } from '../../../src/commands/doctor';
 import { allowlistHash, defaultConfig, saveConfig } from '../../../src/lib/config';
 import { writeIntegrity } from '../../../src/lib/integrity';
 import { hookEntryPath } from '../../../src/lib/paths';
@@ -102,6 +102,21 @@ test('doctor with a config: hooks found by the harness hook path, Codex heartbea
   const r3 = await runDoctor();
   assert.equal(byName(r3.checks, 'hooks:codex').status, 'fail');
   assert.match(byName(r3.checks, 'hooks:codex').message, /does not parse/);
+});
+
+test('whether a second reader can be started: one line per installed agent, a warning with the way on when its command line is not found', () => {
+  assert.deepEqual(checkReader(null), [], 'nothing is said before an install');
+  const c = defaultConfig({ setting: 'team', workspaceRoot: h.workspace, agents: ['devin', 'claude'] });
+  const checks = checkReader(c, (a) => (a === 'claude' ? { program: '/usr/local/bin/claude', by: 'path' } : null));
+  assert.deepEqual(checks.map((x) => [x.name, x.status]), [['reader-devin', 'warn'], ['reader-claude', 'ok']]);
+  assert.equal(checks[1].message, 'a second reader can be started with Claude Code: /usr/local/bin/claude');
+  assert.match(checks[0].message, /^no `devin` command was found on this machine: it is not on PATH, /);
+  assert.match(checks[0].message, /cannot start a second reader with Devin: the second reading is done by a subagent or in the same session, and the report says which\.$/);
+  assert.equal(checks[0].fix, 'install the Devin command-line tool, run `devin auth login` once, then run harness doctor again');
+  // found, but not on PATH: the line says where
+  const off = checkReader(c, (a) => (a === 'devin' ? { program: '/home/ana/.local/bin/devin', by: 'install' } : { program: '/opt/claude', by: 'session' }));
+  assert.equal(off[0].message, 'a second reader can be started with Devin: /home/ana/.local/bin/devin (not on PATH; found where its installer puts it)');
+  assert.equal(off[1].message, 'a second reader can be started with Claude Code: /opt/claude (not on PATH; it is the program this session runs from)');
 });
 
 test('hookCommands collects command strings under every event', () => {

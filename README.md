@@ -582,6 +582,7 @@ Start with `harness doctor`. Every line is `ok`, `warn` or `fail`, and every
 | `db-allowlist: fail` (hash mismatch) | the allowlist was edited by hand; mark the entries again with `harness db mark` |
 | `hooks:<agent>: warn` | the hooks are not registered for that agent: re-run `harness install` with that agent in `--agents` |
 | `codex-hooks-trusted: warn` | open Codex, run `/hooks`, trust the harness entries, start a new session |
+| `reader-<agent>: warn`, or a report that says its second reading was done "in the same session" | the harness found no command line of that agent to start a second reader with. It looks on `PATH`, where the agent's installer puts its command, and at the program the session runs from. For Devin: install the Devin command-line tool (one line in Devin's documentation), run `devin auth login` once, then `harness doctor` again |
 | `scanner:...: warn` | an optional tool is missing; the checks that need it are skipped and reported |
 | `state-repo: warn` | `harness doctor --fix` makes `~/.harness` a git repository with no remote (your undo trail) |
 | An agent says "only the user runs it, in a terminal" | it hit the admin rail; run the command it quotes (after "ask the user to run:") yourself, in your own terminal |

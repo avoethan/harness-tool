@@ -208,10 +208,25 @@ last message. The pass line of `check` names this command, so the chain an agent
 - **What is run.** `claude -p <task> --output-format json --max-turns 80 --permission-mode
   default --add-dir <the work folder and the repositories> --disallowedTools Edit Write
   MultiEdit NotebookEdit`; `devin -p <task>`; `codex exec --skip-git-repo-check -o <file>
-  <task>`. The task is one line: read `second-reader.txt` and do exactly what it says. The
-  program is looked up on `PATH`; on Windows an `.exe` is run directly and a `.cmd` or `.bat`
-  through `cmd.exe` with the line quoted for it (a task that cannot be quoted safely is not
-  run). The variables that tie a command to the calling session are taken out of the reader's
+  <task>`. The task is one line: read `second-reader.txt` and do exactly what it says. On
+  Windows an `.exe` is run directly and a `.cmd` or `.bat` through `cmd.exe` with the line
+  quoted for it (a task that cannot be quoted safely is not run).
+- **Where the program is found.** A desktop app does not always run its commands with the
+  `PATH` a terminal has, so the program is looked for in three places, in this order: on
+  `PATH`; where the agent's own installer puts it (Devin: `%LOCALAPPDATA%\devin\cli\bin\devin.exe`
+  and the version folders beside it on Windows, `~/.local/bin/devin` and
+  `$XDG_DATA_HOME/devin/cli/_versions/` elsewhere, the newest version first; for every agent
+  `~/.local/bin`); and the program this very session runs from, when it carries the agent's
+  name (the harness walks up from its own process: `/proc` on Linux, one `ps` listing on macOS,
+  one PowerShell process listing on Windows). A desktop app may carry its agent's name, and
+  given a task it would open a window and answer nothing: a program found that way is passed
+  over when it is the main program of a macOS app bundle, when the files of a browser-based
+  app lie beside it (`resources.pak`, `icudtl.dat`, `resources/app.asar`), or, on Windows,
+  when it is not built as a command line. Found anywhere but on `PATH`, the command says
+  where. Found nowhere, it says so, names what brings the command (for Devin: its command-line
+  tool, signed in once with `devin auth login`) and the other way to do the reading.
+  `harness doctor` has a line `reader-<agent>` for each installed agent that says the same
+  before a reading is due. The variables that tie a command to the calling session are taken out of the reader's
   environment, so it is a session of its own. It starts in the folder of the reading (the
   checkout, a review's worktree, the first repository); a Devin reader called from a Devin
   session starts in that session's folder when the reading lies inside it, because Devin's
@@ -949,15 +964,21 @@ comments make a new round with its own id.
   the harness cannot say that somebody other than the writer read the replies.
 - The reader the harness starts (`verify --run`) was run for real with Claude Code on Linux.
   With Devin and Codex only stand-in programs were run, and on Windows only the command line
-  that would be started was tested. The agent's command line has to be on `PATH` and logged in;
+  that would be started was tested, and the listing of its processes only as text. The Devin
+  desktop app was not run: whether it brings a `devin` program the harness finds, and whether
+  that program's print mode is signed in, is not known. The agent's command line has to be
+  found (see "Where the program is found") and logged in;
   Devin's print mode ends in a folder it does not trust and at any prompt for approval, and the
   reader then brings no verdicts. In each case the command says so and names the other way.
 - A started reader is a full session of the agent: the user's always-on file and hooks load in
   it. Its text says that this is a reading and no task, and Claude Code's editing tools are off;
   for Devin and Codex nothing but the text and the hand-over's check keeps it from editing.
 - The reader that is started is the program called `claude`, `devin` or `codex` that comes first
-  on `PATH`, with the calling shell's environment, and its text is a file in the work folder,
-  which the writer can write. A writer that puts another program of that name in front, or
+  on `PATH` (or, when there is none, in the agent's install folder, or above this process),
+  with the calling shell's environment, and its text is a file in the work folder, which the
+  writer can write. The guard refuses a harness command with `XDG_DATA_HOME` or `LOCALAPPDATA`
+  set in front of it, as it does for the home folders; `PATH` it does not watch. A writer that
+  puts another program of that name in front, or
   changes that file in the moment before the reader opens it, is not told apart from a real
   reader, as with a hand-over through a helper.
 - The hook sees who hands the verdicts over, not who did the reading. A writer that fills in the

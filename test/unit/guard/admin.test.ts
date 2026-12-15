@@ -73,6 +73,9 @@ const DENY = [
   'env HARNESS_USER_HOME=/tmp/x harness intake --jira SHOP-1',
   'HOME=/tmp/x node /opt/tools/harness/dist/src/cli.js jira show SHOP-1',
   'XDG_CONFIG_HOME=/tmp/x harness status',
+  // where the program of a second reader is looked for
+  'XDG_DATA_HOME=/tmp/x harness investigate verify i-0123456789 --run',
+  'LOCALAPPDATA=/tmp/x harness investigate verify i-0123456789 --run',
   'HARNESS_JIRA_TOKEN=abc harness jira fetch --from SHOP-1',
   'HARNESS_HOME=$(mktemp -d) harness gate',
   'node /opt/tools/harness/dist/src/cli.js pr open --task T-003',

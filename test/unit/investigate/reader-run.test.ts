@@ -12,7 +12,7 @@ import { main } from '../../../src/commands/investigate';
 import { setHttpGet, setHttpPost, setHttpQuery, type HttpGet } from '../../../src/lib/http';
 import { saveGithubCredentials } from '../../../src/github/token';
 import { parseReport } from '../../../src/investigate/report';
-import { alive, cmdQuote, loadReaderResult, loadReaderRun, readerAnswer, readerCwd, readerArgs, readerFile, readerTask, readerTextPath, resolveAgentProgram, startPlan, verdictsIn, type ReaderRun } from '../../../src/investigate/readerrun';
+import { alive, ancestorPrograms, cmdQuote, findAgentProgram, installPlaces, loadReaderResult, loadReaderRun, looksLikeApp, newestFirst, noProgramReason, parseProcs, peSubsystem, readerAnswer, readerCwd, readerArgs, readerFile, readerTask, readerTextPath, resolveAgentProgram, startPlan, verdictsIn, type Proc, type ReaderRun } from '../../../src/investigate/readerrun';
 import { loadVerdicts, verifyPrompt } from '../../../src/investigate/verify';
 import { investigateCalls, isWriter, noteInvestigateCall } from '../../../src/investigate/who';
 import { promptSnapPath, repliesMdPath, reportPath, verdictsPath, workDir } from '../../../src/investigate/store';
@@ -340,7 +340,8 @@ test('no command of that agent on this machine: the harness says so and names th
   try {
     const r = await launch(id, '--run', '--agent', 'devin');
     assert.equal(r.code, 1);
-    assert.ok(r.stdout.includes('The harness could not start a reader itself: no `devin` command was found on this machine (it is not on PATH).'));
+    assert.ok(r.stdout.includes(`The harness could not start a reader itself: no \`devin\` command was found on this machine: it is not on PATH, it is not where its installer puts it (${path.join(h.userHome, '.local', 'bin', 'devin')}), and the program this session runs from is not called \`devin\`.`), r.stdout);
+    assert.ok(r.stdout.includes('the Devin command-line tool does'), 'what brings the command is named');
     assert.ok(r.stdout.includes(`Next: do the reading the other way. Print the reader's text and give it to a subagent or a new session: harness investigate verify ${id}`));
     // no agent named and none to be told
     const u = await launch(id, '--run');
@@ -353,6 +354,189 @@ test('no command of that agent on this machine: the harness says so and names th
   assert.equal(loadVerdicts(id), null);
   assert.equal(loadReaderRun(id), null);
   assert.equal(fs.existsSync(path.join(workDir(id), 'reviewed')), false, 'nothing is written for a reader that is not started');
+});
+
+test('devin is not on PATH but where its installer puts it: the reader is started from there, the newest version first, and the command says so', { skip }, async () => {
+  await fresh();
+  // a PATH with git, the lookup program and node (the stand-in is a node script), and no agent
+  const bare = path.join(h.root, 'bare-node');
+  fs.mkdirSync(bare, { recursive: true });
+  for (const n of ['git', 'which']) if (!fs.existsSync(path.join(bare, n))) fs.symlinkSync(which(n)!, path.join(bare, n));
+  if (!fs.existsSync(path.join(bare, 'node'))) fs.symlinkSync(process.execPath, path.join(bare, 'node'));
+  const data = path.join(h.userHome, 'data');
+  const versions = path.join(data, 'devin', 'cli', '_versions');
+  for (const v of ['3000.9.1', '3000.17.20']) {
+    fs.mkdirSync(path.join(versions, v, 'bin'), { recursive: true });
+    fs.writeFileSync(path.join(versions, v, 'bin', 'devin'), FAKE, { mode: 0o755 });
+  }
+  const xdg = process.env.XDG_DATA_HOME;
+  process.env.XDG_DATA_HOME = data;
+  process.env.PATH = bare;
+  try {
+    const newest = path.join(versions, '3000.17.20', 'bin', 'devin');
+    const r = await launch(id, '--run', '--agent', 'devin');
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.ok(r.stdout.includes(`(\`devin\` is not on PATH here; the harness found it where its installer puts it: ${newest})`), r.stdout);
+    assert.equal(calls().length, 1);
+    assert.equal(calls()[0].name, 'devin');
+    assert.equal(loadReaderRun(id)!.file, newest);
+    assert.ok(loadVerdicts(id), 'the verdicts of the reader that was started are recorded');
+  } finally {
+    process.env.PATH = `${bin}${path.delimiter}${path0}`;
+    if (xdg === undefined) delete process.env.XDG_DATA_HOME;
+    else process.env.XDG_DATA_HOME = xdg;
+    fs.rmSync(data, { recursive: true, force: true });
+  }
+});
+
+test('where a command line is looked for: PATH, then where its installer puts it, then the program this session runs from', () => {
+  // Devin on Windows: the entry copy, then the versions, the newest first; then the user's own bin folder
+  const win = installPlaces('devin', 'win32', { LOCALAPPDATA: 'C:\\Users\\Ana Lee\\AppData\\Local' }, 'C:\\Users\\Ana Lee', (dir) => (dir === 'C:\\Users\\Ana Lee\\AppData\\Local\\devin\\cli\\_versions' ? ['3000.9.1', '3000.17.20', 'tmp'] : []));
+  assert.deepEqual(win, [
+    'C:\\Users\\Ana Lee\\AppData\\Local\\devin\\cli\\bin\\devin.exe',
+    'C:\\Users\\Ana Lee\\AppData\\Local\\devin\\cli\\_versions\\3000.17.20\\bin\\devin.exe',
+    'C:\\Users\\Ana Lee\\AppData\\Local\\devin\\cli\\_versions\\3000.9.1\\bin\\devin.exe',
+    'C:\\Users\\Ana Lee\\.local\\bin\\devin.exe',
+  ]);
+  // elsewhere: the link in ~/.local/bin, the current version, then the versions
+  assert.deepEqual(installPlaces('devin', 'linux', {}, '/home/ana', (dir) => (dir === '/home/ana/.local/share/devin/cli/_versions' ? ['current', '3000.11.92'] : [])), [
+    '/home/ana/.local/bin/devin',
+    '/home/ana/.local/share/devin/cli/_versions/current/bin/devin',
+    '/home/ana/.local/share/devin/cli/_versions/3000.11.92/bin/devin',
+  ]);
+  assert.deepEqual(installPlaces('devin', 'darwin', { XDG_DATA_HOME: '/data' }, '/Users/ana', () => []), ['/Users/ana/.local/bin/devin', '/data/devin/cli/_versions/current/bin/devin']);
+  assert.deepEqual(installPlaces('claude', 'linux', {}, '/home/ana', () => []), ['/home/ana/.local/bin/claude']);
+  assert.deepEqual(installPlaces('devin', 'win32', {}, '', () => []), [], 'nothing is guessed without the folders');
+  assert.deepEqual(installPlaces('devin', 'linux', { XDG_DATA_HOME: '/data' }, '', () => []), ['/data/devin/cli/_versions/current/bin/devin']);
+  assert.deepEqual(newestFirst(['3000.9.1', 'current', '3000.17.20', '3000.17.3', 'x']), ['3000.17.20', '3000.17.3', '3000.9.1']);
+
+  // the order, and what counts
+  const there = (...files: string[]) => (f: string) => files.includes(f);
+  const none = () => [] as string[];
+  assert.deepEqual(findAgentProgram('devin', { platform: 'linux', lookup: () => ['/usr/bin/devin'], places: ['/i/devin'], ancestors: () => ['/s/devin'], isFile: () => true }), { program: '/usr/bin/devin', by: 'path' });
+  assert.deepEqual(findAgentProgram('devin', { platform: 'linux', lookup: none, places: ['/gone/devin', '/i/devin'], ancestors: () => ['/s/devin'], isFile: there('/i/devin', '/s/devin') }), { program: '/i/devin', by: 'install' });
+  assert.deepEqual(findAgentProgram('devin', { platform: 'linux', lookup: none, places: ['/gone/devin'], ancestors: () => ['/bin/bash', '/s/devin', '/opt/app/Devin Desktop'], isFile: there('/bin/bash', '/s/devin', '/opt/app/Devin Desktop'), isApp: () => false }), { program: '/s/devin', by: 'session' });
+  // Windows: the program itself, by its own name; a shell or the app above it is not the agent
+  const up = ['C:\\Windows\\System32\\cmd.exe', 'C:\\Apps\\Devin\\resources\\bin\\Devin.exe', 'C:\\Apps\\Devin\\Devin Desktop.exe'];
+  assert.deepEqual(findAgentProgram('devin', { platform: 'win32', lookup: none, places: [], ancestors: () => up, isFile: () => true, isApp: () => false }), { program: up[1], by: 'session' });
+  assert.equal(findAgentProgram('devin', { platform: 'win32', lookup: none, places: [], ancestors: () => [up[0], up[2], 'C:\\x\\devin-helper.exe', 'C:\\x\\devin'], isFile: () => true, isApp: () => false }), null);
+  // a desktop app that carries the agent's name is no command line: it is passed over, and the one above it may still be one
+  const app = 'C:\\Apps\\Devin\\Devin.exe';
+  const cli = 'C:\\Apps\\Devin\\resources\\cli\\bin\\devin.exe';
+  assert.equal(findAgentProgram('devin', { platform: 'win32', lookup: none, places: [], ancestors: () => [up[0], app], isFile: () => true, isApp: (f) => f === app }), null);
+  assert.deepEqual(findAgentProgram('devin', { platform: 'win32', lookup: none, places: [], ancestors: () => [up[0], app, cli], isFile: () => true, isApp: (f) => f === app }), { program: cli, by: 'session' });
+  assert.equal(findAgentProgram('devin', { platform: 'win32', lookup: none, places: [], ancestors: () => [cli], isFile: () => true }), null, 'a Windows program that cannot be read is not taken for a command line');
+  assert.equal(findAgentProgram('devin', { platform: 'linux', lookup: none, places: [], ancestors: () => ['/s/devin'], isFile: () => false, isApp: () => false }), null, 'a program that is gone is not started');
+  assert.equal(findAgentProgram('codex', { platform: 'linux', lookup: none, places: [], ancestors: () => ['/s/devin', '/usr/bin/node'], isFile: () => true, isApp: () => false }), null);
+
+  // what a desktop app's own program looks like
+  const pe = (subsystem: number): Buffer => {
+    const b = Buffer.alloc(0x200);
+    b.write('MZ', 0, 'latin1');
+    b.writeUInt32LE(0x80, 0x3c);
+    b.write('PE\0\0', 0x80, 'latin1');
+    b.writeUInt16LE(subsystem, 0x80 + 4 + 20 + 68);
+    return b;
+  };
+  assert.equal(peSubsystem(pe(3)), 3);
+  assert.equal(peSubsystem(pe(2)), 2);
+  assert.equal(peSubsystem(Buffer.from('#!/bin/sh\n')), null);
+  assert.equal(peSubsystem(Buffer.alloc(0)), null);
+  const nothing = () => false;
+  assert.equal(looksLikeApp('C:\\Users\\Ana Lee\\AppData\\Local\\devin\\cli\\bin\\devin.exe', 'win32', nothing, () => pe(3)), false, 'a command line');
+  assert.equal(looksLikeApp('C:\\Apps\\Devin\\Devin.exe', 'win32', nothing, () => pe(2)), true, 'built with windows');
+  assert.equal(looksLikeApp('C:\\Apps\\Devin\\Devin.exe', 'win32', (f) => f === 'C:\\Apps\\Devin\\resources.pak', () => pe(3)), true, 'the files of a browser-based app beside it');
+  assert.equal(looksLikeApp('/Applications/Devin.app/Contents/MacOS/Devin', 'darwin', nothing), true, 'the main program of an app bundle');
+  assert.equal(looksLikeApp('/Applications/Devin.app/Contents/Resources/app/bin/devin', 'darwin', nothing), false, 'a command line inside the bundle');
+  assert.equal(looksLikeApp('/usr/share/devin/devin', 'linux', (f) => f === '/usr/share/devin/resources/app.asar'), true);
+  assert.equal(looksLikeApp('/home/ana/.local/share/devin/cli/_versions/3000.17.20/bin/devin', 'linux', nothing), false);
+
+  // the processes above this one, from one listing; a listing that loops ends
+  const ps = parseProcs('  501   1 /sbin/launchd\n 7001 501 /Applications/Devin Desktop.app/Contents/MacOS/Devin Desktop\n 7002 7001 /Users/ana/.local/share/devin/cli/_versions/3000.17.20/bin/devin\n 7003 7002 /bin/zsh\n');
+  assert.deepEqual(ancestorPrograms('darwin', 7003, (pid) => ps.get(pid) ?? null), ['/bin/zsh', '/Users/ana/.local/share/devin/cli/_versions/3000.17.20/bin/devin', '/Applications/Devin Desktop.app/Contents/MacOS/Devin Desktop', '/sbin/launchd']);
+  const tasks = parseProcs('4|0|\r\n812|4|C:\\Program Files\\Devin\\Devin Desktop.exe\r\n900|812|C:\\Users\\Ana Lee\\AppData\\Local\\devin\\cli\\bin\\devin.exe\r\n901|900|C:\\Windows\\System32\\cmd.exe\r\n');
+  assert.deepEqual(ancestorPrograms('win32', 901, (pid) => tasks.get(pid) ?? null), ['C:\\Windows\\System32\\cmd.exe', 'C:\\Users\\Ana Lee\\AppData\\Local\\devin\\cli\\bin\\devin.exe', 'C:\\Program Files\\Devin\\Devin Desktop.exe']);
+  const loop = new Map<number, Proc>([[10, { ppid: 11, program: '/a' }], [11, { ppid: 10, program: '/b' }]]);
+  assert.deepEqual(ancestorPrograms('linux', 10, (pid) => loop.get(pid) ?? null), ['/a', '/b']);
+  assert.deepEqual(ancestorPrograms('linux', 10, () => null), []);
+
+  // what the command says when there is none
+  assert.equal(
+    noProgramReason('devin', 'win32', ['C:\\Users\\Ana Lee\\AppData\\Local\\devin\\cli\\bin\\devin.exe']),
+    "no `devin` command was found on this machine: it is not on PATH, it is not where its installer puts it (C:\\Users\\Ana Lee\\AppData\\Local\\devin\\cli\\bin\\devin.exe), and the program this session runs from is not called `devin`. The Devin desktop app may not bring this command with it; the Devin command-line tool does (its install is one line in Devin's documentation; sign in to it once with `devin auth login`). The harness then finds it, with nothing else to set.",
+  );
+  assert.equal(noProgramReason('codex', 'linux', ['/home/ana/.local/bin/codex']), 'no `codex` command was found on this machine: it is not on PATH, and the program this session runs from is not called `codex`.');
+});
+
+test('the program this session runs from is found by walking up from this process (a real process named devin)', { skip: process.platform === 'linux' ? false : 'the walk is read from /proc here; ps and PowerShell listings are tested as text' }, async () => {
+  const dir = path.join(h.root, 'session-program');
+  fs.mkdirSync(dir, { recursive: true });
+  const program = path.join(dir, 'devin');
+  try {
+    fs.linkSync(process.execPath, program);
+  } catch {
+    fs.copyFileSync(process.execPath, program);
+    fs.chmodSync(program, 0o755);
+  }
+  const mod = path.join(__dirname, '../../../src/investigate/readerrun.js');
+  // the program called devin starts a shell-like child, and the child asks who is above it
+  const inner = `const m = require(${JSON.stringify(mod)}); process.stdout.write(JSON.stringify({ up: m.ancestorPrograms(), found: m.findAgentProgram('devin', { lookup: () => [], places: [] }) }));`;
+  const outer = `const r = require('child_process').spawnSync(${JSON.stringify(process.execPath)}, ['-e', ${JSON.stringify(inner)}], { encoding: 'utf8' }); process.stdout.write(r.stdout); process.exit(r.status || 0);`;
+  const r = await runAsync(program, ['-e', outer], { cwd: dir, env: process.env, timeoutMs: 60_000 });
+  assert.equal(r.code, 0, r.stderr);
+  const got = JSON.parse(r.stdout) as { up: string[]; found: { program: string; by: string } | null };
+  assert.equal(got.up[0], program, 'the nearest program above the child is the one called devin');
+  assert.deepEqual(got.found, { program, by: 'session' });
+});
+
+/**
+ * A stand-in for an agent's command line that stays in the process list under its own name (a script would show as its
+ * interpreter): it runs node with one script and its own arguments, and waits. Given a task (`-p`) the script is the
+ * stand-in reader; given anything else it is the harness, as when a session runs a harness command.
+ */
+const STANDIN_C = `#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/wait.h>
+int main(int argc, char **argv) {
+  const char *node = getenv("STANDIN_NODE");
+  const char *script = getenv(argc > 1 && strcmp(argv[1], "-p") == 0 ? "STANDIN_READER" : "STANDIN_HARNESS");
+  if (!node || !script) return 64;
+  char **a = calloc(argc + 2, sizeof(char *));
+  a[0] = (char *)node;
+  a[1] = (char *)script;
+  for (int i = 1; i < argc; i++) a[i + 1] = argv[i];
+  pid_t pid = fork();
+  if (pid == 0) { execv(node, a); _exit(127); }
+  int st = 0;
+  waitpid(pid, &st, 0);
+  return WIFEXITED(st) ? WEXITSTATUS(st) : 1;
+}
+`;
+
+test('devin is nowhere to be found but it is the program that runs the command: the reader is a fresh session of that very program', { skip: process.platform !== 'linux' ? 'the walk is read from /proc here' : !which('cc') ? 'no C compiler for the stand-in program' : false }, async () => {
+  await fresh();
+  const dir = path.join(h.root, 'standin');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'devin.c'), STANDIN_C);
+  const program = path.join(dir, 'devin');
+  const cc = await runAsync('cc', ['-o', program, path.join(dir, 'devin.c')], { cwd: dir, timeoutMs: 60_000 });
+  assert.equal(cc.code, 0, cc.stderr);
+  // a PATH with git, the lookup program and node, and no agent; nothing where an installer would put one
+  const bare = path.join(h.root, 'bare-session');
+  fs.mkdirSync(bare, { recursive: true });
+  for (const n of ['git', 'which']) fs.symlinkSync(which(n)!, path.join(bare, n));
+  fs.symlinkSync(process.execPath, path.join(bare, 'node'));
+  const env = { ...process.env, PATH: bare, STANDIN_NODE: process.execPath, STANDIN_HARNESS: path.join(__dirname, '../../../src/cli.js'), STANDIN_READER: path.join(bin, 'devin') };
+  // the session's program runs the harness command, as an agent's shell tool does
+  const r = await runAsync(program, ['investigate', 'verify', id, '--run', '--agent', 'devin'], { cwd: h.workspace, env, timeoutMs: 120_000 });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.ok(r.stdout.includes(`(\`devin\` is not on PATH here; the harness found it as the program this session runs from: ${program})`), r.stdout);
+  assert.equal(calls().length, 1, 'one reader session was started');
+  assert.equal(calls()[0].name, 'devin');
+  assert.deepEqual(calls()[0].args.slice(0, 1), ['-p']);
+  assert.equal(loadReaderRun(id)!.file, program);
+  assert.ok(loadVerdicts(id), 'the verdicts of that reader are recorded');
 });
 
 test('a reader that changed the code it was reading is not taken at its word', { skip }, async () => {

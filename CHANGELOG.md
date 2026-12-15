@@ -3,6 +3,34 @@
 All notable changes to the harness. Versions follow semantic versioning; the
 version is in `package.json` and `harness version` prints it.
 
+## 0.17.1 (2026-12-15)
+
+- **The second reader is found where `PATH` does not show it.** A report on
+  a Windows laptop with the Devin desktop app said its second reading was
+  done "in the same session" because no `devin` command was on `PATH`.
+  `harness investigate verify --run` now looks for the agent's command line
+  in three places: on `PATH`; where the agent's own installer puts it (Devin:
+  `%LOCALAPPDATA%\devin\cli\bin\devin.exe` and the version folders beside
+  it, `~/.local/bin/devin` and `$XDG_DATA_HOME/devin/cli/_versions/`
+  elsewhere, the newest version first); and the program the calling session
+  itself runs from, when it carries the agent's name and is a command line (a
+  desktop app of that name is passed over: it would open a window). Found
+  anywhere but on
+  `PATH`, the command says where. Found nowhere, it says what was looked at
+  and what brings the command (for Devin: its command-line tool, signed in
+  once with `devin auth login`).
+- `harness doctor` has a line `reader-<agent>` for each installed agent: ok
+  with the program a second reader would be started from, or a warning with
+  the way on. A warning, never a failure: without the command the second
+  reading is done by a subagent or in the same session, and the report says
+  which.
+- The guard refuses a harness command with `XDG_DATA_HOME` or `LOCALAPPDATA`
+  set in front of it, as it does for the home folders: the reader's program
+  is looked for under them.
+- Not tested: Windows and the Devin desktop app. The folders are the ones in
+  Devin's own install scripts (read 2026-12-15); the walk up from the running
+  process was run for real on Linux and as text for macOS and Windows.
+
 ## 0.17.0 (2026-12-14)
 
 The replies release. Your agent answers the comments on your own pull

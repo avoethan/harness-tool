@@ -861,6 +861,9 @@ const HARNESS_FILE_FLAGS = new Set(['--from', '--draft', '--body-file', '--descr
 const HARNESS_HOOK_PATH_RE = /(^|[\\/])dist[\\/]src[\\/]hook(\.js)?$/i;
 const HARNESS_REDIRECT_ENV = new Set([
   'HARNESS_HOME', 'HARNESS_USER_HOME', 'HOME', 'USERPROFILE', 'XDG_CONFIG_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME',
+  // Where an agent's installer puts its command line: the harness looks there for the program a second reader is
+  // started from (src/investigate/readerrun.ts), and a folder the agent names would hold a program of its own.
+  'XDG_DATA_HOME', 'LOCALAPPDATA',
   // Variables that change what the harness process itself loads or whom it talks to: code run inside the process
   // that holds the tokens (`NODE_OPTIONS=--require=/tmp/x.js`, `NODE_PATH`, a preloaded library), certificates it
   // trusts, a proxy its requests go through.

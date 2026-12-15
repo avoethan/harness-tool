@@ -31,6 +31,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { run as runSync } from '../lib/exec';
 import { readJsonOr, writeJson, writeTextAtomic } from '../lib/fsx';
+import { userHome } from '../lib/paths';
 import { investigationsDir, validInvestigationId, workDir } from './store';
 
 export type ReaderAgent = 'claude' | 'devin' | 'codex';
@@ -129,6 +130,224 @@ function whereAll(cmd: string): string[] {
   const r = runSync(process.platform === 'win32' ? 'where' : 'which', [cmd], { timeoutMs: 5000 });
   if (r.code !== 0) return [];
   return r.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+}
+
+/** How an agent's command line was found. */
+export type FoundBy = 'path' | 'install' | 'session';
+
+export interface AgentProgram {
+  program: string;
+  by: FoundBy;
+}
+
+/** Version folder names, the newest first ("3000.17.20" before "3000.9.1"); names that are no version are left out. */
+export function newestFirst(names: string[]): string[] {
+  const parts = (n: string): number[] => n.split('.').map(Number);
+  return names
+    .filter((n) => /^\d+(\.\d+)*$/.test(n))
+    .sort((a, b) => {
+      const x = parts(a);
+      const y = parts(b);
+      for (let i = 0; i < Math.max(x.length, y.length); i++) {
+        const d = (y[i] ?? 0) - (x[i] ?? 0);
+        if (d) return d;
+      }
+      return 0;
+    });
+}
+
+function listNames(dir: string): string[] {
+  try {
+    return fs.readdirSync(dir);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Where an agent's own installer puts its command line, the likeliest first. `PATH` does not always show it: a desktop
+ * app that was started before the installer changed `PATH`, or from the dock, runs its commands with the old one.
+ *
+ * Devin (the install scripts of its command-line tool, read 2026-12-15): on Windows
+ * `%LOCALAPPDATA%\devin\cli\bin\devin.exe`, a copy of `...\cli\_versions\<version>\bin\devin.exe`; elsewhere
+ * `~/.local/bin/devin`, a link to `$XDG_DATA_HOME/devin/cli/_versions/current/bin/devin`. For every agent: the user's
+ * own `~/.local/bin`.
+ */
+export function installPlaces(
+  agent: ReaderAgent,
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = userHome(),
+  list: (dir: string) => string[] = listNames,
+): string[] {
+  const win = platform === 'win32';
+  const P = win ? path.win32 : path.posix;
+  const file = win ? `${agent}.exe` : agent;
+  const places: string[] = [];
+  if (agent === 'devin') {
+    const data = win ? env.LOCALAPPDATA : env.XDG_DATA_HOME || (home ? P.join(home, '.local', 'share') : '');
+    if (data && P.isAbsolute(data)) {
+      const root = P.join(data, 'devin', 'cli');
+      const versions = P.join(root, '_versions');
+      if (win) places.push(P.join(root, 'bin', file));
+      else places.push(...(home && P.isAbsolute(home) ? [P.join(home, '.local', 'bin', file)] : []), P.join(versions, 'current', 'bin', file));
+      for (const v of newestFirst(list(versions))) places.push(P.join(versions, v, 'bin', file));
+    }
+  }
+  if (home && P.isAbsolute(home)) places.push(P.join(home, '.local', 'bin', file));
+  return [...new Set(places)];
+}
+
+export interface Proc {
+  ppid: number;
+  /** The full path of the program the process runs; empty when it cannot be told. */
+  program: string;
+}
+
+/** Every process of the machine by id, from one listing: `ps` lines `pid ppid program`, or `pid|ppid|program` lines. */
+export function parseProcs(text: string): Map<number, Proc> {
+  const all = new Map<number, Proc>();
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^\s*(\d+)\s*[|\s]\s*(\d+)\s*[|\s]\s*(.*?)\s*$/.exec(line);
+    if (m) all.set(Number(m[1]), { ppid: Number(m[2]), program: m[3] });
+  }
+  return all;
+}
+
+/** How a process and its parent are looked up on this machine. */
+export function procLookup(platform: NodeJS.Platform = process.platform): (pid: number) => Proc | null {
+  if (platform === 'linux') {
+    return (pid) => {
+      try {
+        const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+        // the program's name sits in brackets and may hold anything: the fields are counted from the last one
+        const ppid = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
+        let program = '';
+        try {
+          program = fs.readlinkSync(`/proc/${pid}/exe`);
+        } catch {
+          /* another user's process */
+        }
+        return Number.isInteger(ppid) ? { ppid, program } : null;
+      } catch {
+        return null;
+      }
+    };
+  }
+  let all: Map<number, Proc> | null = null;
+  return (pid) => {
+    if (!all) {
+      const r =
+        platform === 'win32'
+          ? // an inline command: it runs where script files are switched off
+            runSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', "Get-CimInstance Win32_Process | ForEach-Object { '{0}|{1}|{2}' -f $_.ProcessId, $_.ParentProcessId, $_.ExecutablePath }"], { timeoutMs: 20_000 })
+          : runSync('ps', ['-axo', 'pid=,ppid=,comm='], { timeoutMs: 5000 });
+      all = r.code === 0 ? parseProcs(r.stdout) : new Map();
+    }
+    return all.get(pid) ?? null;
+  };
+}
+
+/**
+ * The programs above this process, the nearest first: the shell that ran the command, the agent that ran the shell,
+ * the app the agent runs in. An agent's session that calls the harness is one of them.
+ */
+export function ancestorPrograms(platform: NodeJS.Platform = process.platform, from: number = process.ppid, lookup: (pid: number) => Proc | null = procLookup(platform)): string[] {
+  const programs: string[] = [];
+  const seen = new Set<number>();
+  for (let pid = from, i = 0; pid > 1 && i < 24 && !seen.has(pid); i++) {
+    seen.add(pid);
+    const p = lookup(pid);
+    if (!p) break;
+    if (p.program) programs.push(p.program);
+    pid = p.ppid;
+  }
+  return programs;
+}
+
+function isProgramFile(file: string): boolean {
+  try {
+    return fs.statSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** What a Windows program is built as: 2 a program with windows, 3 a command line. Null when the file is no program. */
+export function peSubsystem(head: Buffer): number | null {
+  if (head.length < 0x40 || head.toString('latin1', 0, 2) !== 'MZ') return null;
+  const pe = head.readUInt32LE(0x3c);
+  // signature (4), file header (20), then the subsystem at byte 68 of the header that follows
+  const at = pe + 4 + 20 + 68;
+  if (pe <= 0 || at + 2 > head.length || head.toString('latin1', pe, pe + 4) !== 'PE\0\0') return null;
+  return head.readUInt16LE(at);
+}
+
+function readHead(file: string, bytes = 4096): Buffer {
+  try {
+    const fd = fs.openSync(file, 'r');
+    try {
+      const buf = Buffer.alloc(bytes);
+      return buf.subarray(0, fs.readSync(fd, buf, 0, bytes, 0));
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return Buffer.alloc(0);
+  }
+}
+
+/**
+ * A desktop app's own program and no command line: given a task it would open a window and answer nothing. A desktop
+ * app may carry its agent's name, so a program found above this process is not started when it is the main program of
+ * a macOS app bundle, when the files of a browser-based app lie beside it (`resources.pak`, `icudtl.dat`, a `resources`
+ * folder with the app in it), or, on Windows, when it is not built as a command line.
+ */
+export function looksLikeApp(program: string, platform: NodeJS.Platform = process.platform, exists: (file: string) => boolean = fs.existsSync, head: (file: string) => Buffer = readHead): boolean {
+  if (platform === 'darwin' && /\.app\/Contents\/MacOS\/[^/]+$/.test(program)) return true;
+  const P = platform === 'win32' ? path.win32 : path.posix;
+  const dir = P.dirname(program);
+  if (['resources.pak', 'icudtl.dat', P.join('resources', 'app.asar'), P.join('resources', 'app')].some((f) => exists(P.join(dir, f)))) return true;
+  return platform === 'win32' && peSubsystem(head(program)) !== 3;
+}
+
+export interface FindOptions {
+  platform?: NodeJS.Platform;
+  lookup?: (cmd: string) => string[];
+  places?: string[];
+  ancestors?: () => string[];
+  isFile?: (file: string) => boolean;
+  isApp?: (file: string) => boolean;
+}
+
+/**
+ * An agent's command line on this machine: the one on `PATH`; else the one where its installer puts it; else the
+ * program this very session runs from, when it carries the agent's name and is a command line (the agent called the
+ * harness, so a fresh session of the same program is a reader; a desktop app of that name is not one). Null when
+ * there is none.
+ */
+export function findAgentProgram(agent: ReaderAgent, o: FindOptions = {}): AgentProgram | null {
+  const platform = o.platform ?? process.platform;
+  const onPath = resolveAgentProgram(agent, platform, o.lookup);
+  if (onPath) return { program: onPath, by: 'path' };
+  const isFile = o.isFile ?? isProgramFile;
+  for (const p of o.places ?? installPlaces(agent, platform)) if (isFile(p)) return { program: p, by: 'install' };
+  const isApp = o.isApp ?? ((f: string) => looksLikeApp(f, platform));
+  const named = new RegExp(platform === 'win32' ? `^${agent}\\.exe$` : `^${agent}$`, 'i');
+  for (const p of (o.ancestors ?? (() => ancestorPrograms(platform)))()) {
+    if (named.test(p.split(/[\\/]/).pop() ?? '') && isFile(p) && !isApp(p)) return { program: p, by: 'session' };
+  }
+  return null;
+}
+
+/** Why no reader can be started with this agent, and what brings its command line. One paragraph for a message. */
+export function noProgramReason(agent: ReaderAgent, platform: NodeJS.Platform = process.platform, places: string[] = installPlaces(agent, platform)): string {
+  const where = agent === 'devin' && places[0] ? `, it is not where its installer puts it (${places[0]})` : '';
+  const how =
+    agent === 'devin'
+      ? " The Devin desktop app may not bring this command with it; the Devin command-line tool does (its install is one line in Devin's documentation; sign in to it once with `devin auth login`). The harness then finds it, with nothing else to set."
+      : '';
+  return `no \`${agent}\` command was found on this machine: it is not on PATH${where}, and the program this session runs from is not called \`${agent}\`.${how}`;
 }
 
 /** One argument for a cmd.exe command line. Null when it holds a character that cannot be passed safely. */

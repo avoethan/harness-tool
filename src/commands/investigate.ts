@@ -87,12 +87,14 @@ import {
   readerState,
   readerTask,
   readerTextPath,
-  resolveAgentProgram,
+  findAgentProgram,
+  noProgramReason,
   startPlan,
   startReader,
   verdictsIn,
   waitForReader,
   endReader,
+  type FoundBy,
   type ReaderAgent,
   type ReaderRun,
 } from '../investigate/readerrun';
@@ -1128,7 +1130,7 @@ async function verifyRun(inv: Investigation, p: ReturnType<typeof parseArgv>, js
   // The reader's text for this state of the report (and, for replies, of the checkout). Once its print is known: a
   // reader that reads this very state already is waited for; else one is started, when there is a command to start.
   let run: ReaderRun | null = null;
-  let who: { agent: ReaderAgent; program: string } | null = null;
+  let who: { agent: ReaderAgent; program: string; by: FoundBy } | null = null;
   let cannot = '';
   const again: Launch = {
     material: (print, reportHash, cited) => {
@@ -1141,12 +1143,12 @@ async function verifyRun(inv: Investigation, p: ReturnType<typeof parseArgv>, js
         cannot = agent.reason;
         return undefined;
       }
-      const program = resolveAgentProgram(agent.agent);
-      if (!program) {
-        cannot = `no \`${agent.agent}\` command was found on this machine (it is not on PATH).`;
+      const found = findAgentProgram(agent.agent);
+      if (!found) {
+        cannot = noProgramReason(agent.agent);
         return undefined;
       }
-      who = { agent: agent.agent, program };
+      who = { agent: agent.agent, program: found.program, by: found.by };
       return (isReplies(inv) ? writeReviewed(inv, checkout, cited) : null) ?? undefined;
     },
   };
@@ -1155,7 +1157,7 @@ async function verifyRun(inv: Investigation, p: ReturnType<typeof parseArgv>, js
   if (cannot) return other(cannot);
   run = run as ReaderRun | null;
   if (!run) {
-    const picked = who as { agent: ReaderAgent; program: string } | null;
+    const picked = who as { agent: ReaderAgent; program: string; by: FoundBy } | null;
     if (!picked) return other('no agent command was picked.');
     // a reader that reads an earlier state is not waited for: it is ended where that can be done
     if (pending && !pending.takenAt && readerState(pending).state === 'running') endReader(pending);
@@ -1183,7 +1185,7 @@ async function verifyRun(inv: Investigation, p: ReturnType<typeof parseArgv>, js
     if (!started.ok) return other(started.reason);
     run.pid = started.pid;
     instrument({ event: 'investigate.verify', ids: { investigation: inv.id, step: 'launched' }, counts: { findings: again.toRead ?? 0 } });
-    if (!json) process.stdout.write(`Started a second reader for ${inv.id}: a fresh ${picked.agent} session reads ${again.toRead === 1 ? 'the one entry' : `${again.toRead} entries`}. Waiting for it (up to ${sinceText(waitSec * 1000)}) ...\n`);
+    if (!json) process.stdout.write(`Started a second reader for ${inv.id}: a fresh ${picked.agent} session reads ${again.toRead === 1 ? 'the one entry' : `${again.toRead} entries`}${picked.by === 'path' ? '' : ` (\`${picked.agent}\` is not on PATH here; the harness found it ${picked.by === 'install' ? 'where its installer puts it' : 'as the program this session runs from'}: ${picked.program})`}. Waiting for it (up to ${sinceText(waitSec * 1000)}) ...\n`);
   } else if (!json) {
     process.stdout.write(`A second reader for ${inv.id} is on its way already (a ${run.agent} session, started ${sinceText(Date.now() - Date.parse(run.startedAt))} ago). Waiting for it (up to ${sinceText(waitSec * 1000)}) ...\n`);
   }
