@@ -654,7 +654,7 @@ export function renderCheck(inv: Investigation, res: CheckResult): string {
       for (const p of res.review.findings) L.push(`    ${p.n}. ${placeText(p)}${p.inline ? '' : ' (review body)'}   ${shownLine(p.lineText)}`);
     }
     L.push(`  ${inv.repos.length ? `No file changed in ${inv.repos.map((r) => r.name).join(', ')} since the start.` : 'No repository in scope.'}`);
-    L.push(`  Second reading: ${quick && res.reader === 'not checked a second time' ? 'none (a quick review has none)' : readerSummary(res)}.`);
+    L.push(`  Second reading: ${secondReadingText(res, quick)}.`);
   } else {
     L.push(`${what} ${inv.id}: report check FAILED (${plural(res.problems.length, 'problem')})`);
     L.push(`Report: ${res.reportPath}`);
@@ -670,9 +670,21 @@ export function renderCheck(inv: Investigation, res: CheckResult): string {
   }
   L.push('');
   if (!res.ok) L.push('Next: fix these, then run: harness investigate check');
-  else if (res.reader === 'not checked a second time' && res.counts.findings && !quick) L.push(`Next: harness investigate verify ${inv.id} --run   (the harness starts a second reader with fresh context itself and takes its verdicts), then: harness investigate finish ${inv.id}`);
+  else if (res.reader === 'not checked a second time' && res.counts.findings && !quick) L.push(`Next: harness investigate verify ${inv.id} --run   (the harness starts a second reader with fresh context itself and takes its verdicts; \`finish\` waits for that reading), then: harness investigate finish ${inv.id}`);
   else L.push(`Next: harness investigate finish ${inv.id}`);
   return L.join('\n') + '\n';
+}
+
+/**
+ * What a finished report says about its second reading: who read it and what held, or why nobody did. A quick review
+ * has none, and a report without findings has nothing to read; anything else is finished only after a reading
+ * (`harness investigate finish` refuses), so "not checked a second time" stands in no finished file.
+ */
+export function secondReadingText(res: Pick<CheckResult, 'reader' | 'held' | 'downgraded' | 'removed' | 'moved' | 'replies' | 'counts'>, quick = false): string {
+  if (res.reader !== 'not checked a second time') return readerSummary(res);
+  if (quick) return 'none (a quick review has none)';
+  if (!res.counts.findings) return 'none needed (there are no findings)';
+  return res.reader;
 }
 
 /** "a second reader with fresh context; 5 findings hold, 1 downgraded after the reading". */

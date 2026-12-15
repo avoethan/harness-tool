@@ -295,8 +295,9 @@ the personal setting `harness land`. Around them:
   nothing, and writes a report in which every finding says how it is known
   (stated, read, traced, ran, reproduced) and cites a file and a line that
   `harness investigate check` verifies; "inconclusive" is a legal answer. A
-  second reader with fresh context can check the findings; the harness
-  starts it itself (`harness investigate verify --run`). `harness investigate finish` writes the
+  second reader with fresh context then checks the findings; the harness
+  starts it itself (`harness investigate verify --run`), and a report with
+  findings is not finished before that reading. `harness investigate finish` writes the
   report in Jira markup and prints the
   `harness jira comment --key <KEY> --body-file <file>` line, which asks you
   before anything is posted. There is no gate and no brief; `harness intake
@@ -330,8 +331,12 @@ the personal setting `harness land`. Around them:
   review is written. When the pull request names no ticket, `--jira <KEY>`
   on the start names it. Files that touch security, privacy, authentication, billing, data
   or concurrency are listed for your own eyes; "no findings" is a legal
-  result. `harness investigate finish` writes `review.md` for you to read
-  and a draft, and posts nothing. The agent may then send it as comments
+  result. `harness investigate finish` waits for the second reading: a
+  review with comments that nobody else read is not written (a review
+  without findings needs none, and the short form has none). It then writes
+  `review.md` for you to read
+  and a draft, and posts nothing. Both say who read the comments a second
+  time: the last lines of `review.md`, and `checkedBy` in the draft. The agent may then send it as comments
   only, after your approval prompt; a verdict (`--verdict approve` or
   `--verdict request-changes`) is yours to send. Thorough by default; say
   "quick review" for the short form. See
@@ -582,6 +587,7 @@ Start with `harness doctor`. Every line is `ok`, `warn` or `fail`, and every
 | `db-allowlist: fail` (hash mismatch) | the allowlist was edited by hand; mark the entries again with `harness db mark` |
 | `hooks:<agent>: warn` | the hooks are not registered for that agent: re-run `harness install` with that agent in `--agents` |
 | `codex-hooks-trusted: warn` | open Codex, run `/hooks`, trust the harness entries, start a new session |
+| a review draft whose `checkedBy` says "not checked a second time" | it was finished by version 0.17.1 or older, which named the second reading as the next step and let a review finish without it. Later versions stop `harness investigate finish` for a review or an investigation with findings until they were read a second time, and name the command that starts the reader. Update, and run the review again |
 | `reader-<agent>: warn`, or a report that says its second reading was done "in the same session" | the harness found no command line of that agent to start a second reader with. It looks on `PATH`, where the agent's installer puts its command, and at the program the session runs from. For Devin: install the Devin command-line tool (one line in Devin's documentation), run `devin auth login` once, then `harness doctor` again |
 | `scanner:...: warn` | an optional tool is missing; the checks that need it are skipped and reported |
 | `state-repo: warn` | `harness doctor --fix` makes `~/.harness` a git repository with no remote (your undo trail) |

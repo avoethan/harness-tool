@@ -47,7 +47,7 @@ reply mode the agent changes the checkout with its own tools, the commands do no
 | `start` | Records the question, the repositories in scope and their state; prints the steps. `--jira` reads one issue (the read-only GET of `harness intake --jira`); `--from` reads a small plain file (not a link, not a secret by its name, not under the harness home). Without `--repo` the scope is every repository the harness knows in the workspace the session is in, else the one the session is in. |
 | `check` | The report check (below): exit 0 only when everything holds. Each problem is printed with its fix. |
 | `verify` | With `--run` the harness starts a second reader with fresh context itself (a new headless session of the agent's own command line), waits for it and takes its verdicts ("The harness starts the reader" below). Without it, it prints the prompt for such a reader; with `--from <file>` it takes that reader's verdicts. In reply mode a hand-over by the session that wrote the replies is refused; `--same-session` says the one who hands over cannot be told from the writer ("The second reading of replies" below). |
-| `finish` | Runs `check`; on a pass writes the report in Jira markup, marks the investigation done, and prints `harness jira comment --key <KEY> --body-file <path>`. |
+| `finish` | Runs `check`. A report that passes with findings nobody read a second time is not finished: the command says so (`no-second-reading`) and names `verify --run`. Otherwise it writes the report in Jira markup, marks the investigation done, and prints `harness jira comment --key <KEY> --body-file <path>`. |
 | `close` | Gives an investigation up: the record is marked closed and a review's worktree is removed (it is fine when it is gone already). The record and the folder stay. Starting it again resumes it with the repository state recorded at the first start, so a close followed by a start cannot hide an edit. |
 | `show`, `list` | The record, the paths, the sections the report needs; every investigation with its status. |
 
@@ -267,7 +267,13 @@ every allowed `investigate check` / `finish` (the author's side) and `investigat
 | not checked a second time | no verdicts |
 
 The label is printed by `check` and `finish`, kept in the record, and written at the end of the
-Jira text. It never blocks: a reading is optional, and the report says when there was none.
+Jira text. Which label it is never blocks: a reading by the same session is taken and said as
+that. Having none does: `finish` does not finish a report with findings that nobody read a second
+time (`no-second-reading`), in an investigation, a review and a round of replies alike, and names
+the command that starts the reader (`harness investigate verify <id> --run`; when that cannot
+start one, it names the other way). So "not checked a second time" stands in no finished file.
+Two reports have no reading and say why in that place: one without findings ("none needed (there
+are no findings)") and a quick review ("none (a quick review has none)").
 
 ## The Jira text
 
@@ -504,7 +510,9 @@ nothing credential-shaped, the user's checkout unchanged, the second reader's ve
 9. every finding and the summary are worded as a comment a teammate can take (the table above).
 
 The second reading (`investigate verify`) works as for an investigation; its prompt points the
-reader at the PR worktree. A quick review has none.
+reader at the PR worktree. A quick review has none. A full review with findings is not finished
+before it (`no-second-reading`), so `review.md` and the draft's `checkedBy` name who read the
+comments; a review without findings says "none needed (there are no findings)".
 
 ### `finish` in a review
 

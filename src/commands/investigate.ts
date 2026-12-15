@@ -63,7 +63,7 @@ import { readPrFiles } from '../github/files';
 import { cleanLine, readPrStatus } from '../github/status';
 import { readPrThreads } from '../github/threads';
 import { resolveGithubToken } from '../github/token';
-import { checkInvestigation, readReport, readerSummary, renderCheck, type CheckResult } from '../investigate/check';
+import { checkInvestigation, readReport, readerSummary, renderCheck, secondReadingText, type CheckResult } from '../investigate/check';
 import { MAX_JIRA_BODY_CHARS, reportToJira } from '../investigate/jiratext';
 import { playbook, reviewPlaybook, sectionLines, summaryLines } from '../investigate/playbook';
 import { labelOf } from '../investigate/report';
@@ -1229,6 +1229,13 @@ async function verifyRun(inv: Investigation, p: ReturnType<typeof parseArgv>, js
   return verify(inv, p, json, { text: verdicts, by: { sessionId: `reader-${run.run}`, agent: run.agent } });
 }
 
+/** `finish` without a second reading of what the report holds: not finished, and the one command that starts the reading. */
+function noSecondReading(inv: Investigation, json: boolean, what: 'Investigation' | 'Review' | 'Replies', message: string): number {
+  const fix = `Run: harness investigate verify ${inv.id} --run   (the harness starts a reader with fresh context itself and takes its verdicts; when it says it cannot, it names the other way).`;
+  say(json, { id: inv.id, ok: false, finished: false, problems: [{ code: 'no-second-reading', message, fix }] }, `${what} ${inv.id}: not finished\n1. ${message}\n   Fix: ${fix}\n\nNext: harness investigate verify ${inv.id} --run, then: harness investigate finish ${inv.id}\n`);
+  return 1;
+}
+
 function finish(inv: Investigation, json: boolean): number {
   // the hook's note of this very call is taken now, whatever the check says: a note is for one call
   const finisher = isReplies(inv) ? takeCall(inv.id, 'finish') : null;
@@ -1244,8 +1251,11 @@ function finish(inv: Investigation, json: boolean): number {
     process.stderr.write(`${!read.ok ? read.problem.message : !work.ok ? work.message : ''}\n`);
     return 1;
   }
-  if (isReview(inv)) return finishReview(inv, read.text, res, json);
   if (isReplies(inv)) return finishReplies(inv, read.text, res, json, finisher);
+  // What is handed to the user as checked is read first by someone who did not write it. A quick review has no second
+  // reading, and a report without findings has nothing to read; any other is not finished before one.
+  if (res.reader === 'not checked a second time' && res.counts.findings > 0 && !(isReview(inv) && inv.review.quick)) return noSecondReading(inv, json, isReview(inv) ? 'Review' : 'Investigation', 'The findings were not read a second time.');
+  if (isReview(inv)) return finishReview(inv, read.text, res, json);
   const jt = reportToJira(inv, read.text, res);
   if (jt.text.length > MAX_JIRA_BODY_CHARS) {
     const msg = `The report in Jira markup is ${jt.text.length} characters; a comment takes at most ${MAX_JIRA_BODY_CHARS}.\n   Fix: shorten the report (cut command output under "## Evidence" to the lines that matter), then run: harness investigate finish ${inv.id}\n`;
@@ -1265,7 +1275,7 @@ function finish(inv: Investigation, json: boolean): number {
   const post = `harness jira comment --key ${key ?? '<KEY>'} --body-file "${out}"`;
   const L = [`Investigation ${inv.id} is finished: ${inv.title}`];
   L.push(`  ${res.inconclusive ? 'Short answer: inconclusive. ' : ''}${res.counts.findings} finding${res.counts.findings === 1 ? '' : 's'}, ${res.counts.citations} citation${res.counts.citations === 1 ? '' : 's'}, ${res.counts.commands} command${res.counts.commands === 1 ? '' : 's'}.`);
-  L.push(`  Second reading: ${readerSummary(res)}.`);
+  L.push(`  Second reading: ${secondReadingText(res)}.`);
   L.push(`Report (Markdown):    ${res.reportPath}`);
   L.push(`Report (Jira markup): ${out}`);
   for (const r of jt.residual.slice(0, 5)) L.push(`  Note: line ${r.line} of the Jira text still reads as Markdown (${r.what}); it is posted as written.`);
@@ -1326,7 +1336,7 @@ function finishReview(inv: Investigation & { review: ReviewFacts }, report: stri
   const L = [`Review ${inv.id} is finished: ${reviewSubject(rv)}, head ${rv.headSha.slice(0, 12)}${rv.quick ? ' (quick review)' : ''}`];
   L.push(`  ${rc.findings.length ? `${rc.findings.length} finding${rc.findings.length === 1 ? '' : 's'}` : 'No findings (a legal result)'}: ${rc.inline} comment${rc.inline === 1 ? '' : 's'} on changed lines, ${rc.preExisting} pre-existing (in the review body).`);
   L.push(`  Proposed verdict: ${rc.verdict}. The user decides.`);
-  L.push(`  Second reading: ${rv.quick && res.reader === 'not checked a second time' ? 'none (a quick review has none)' : readerSummary(res)}.`);
+  L.push(`  Second reading: ${secondReadingText(res, rv.quick)}.`);
   L.push(`Review (for the user to read): ${mdPath}`);
   if (!isLocal) L.push(`Draft (what would be posted):  ${draftPath}`);
   L.push(gone.note ? `  Note: ${gone.note}` : `  The ${isLocal ? 'review' : 'PR'} worktree was removed; your checkout was never changed.`);
@@ -1374,12 +1384,7 @@ function sendHint(inv: Investigation & { replies: RepliesFacts }): string {
 
 function finishReplies(inv: Investigation & { replies: RepliesFacts }, report: string, res: CheckResult, json: boolean, me: Caller | null): number {
   // what is posted in the user's name is read by someone who did not write it, before it is handed to the user
-  if (res.reader === 'not checked a second time' && (res.parsed?.findings.length ?? 0) > 0) {
-    const message = 'The replies were not read a second time.';
-    const fix = `Run: harness investigate verify ${inv.id} --run   (the harness starts a reader with fresh context itself and takes its verdicts; when it says it cannot, it names the other way).`;
-    say(json, { id: inv.id, ok: false, finished: false, problems: [{ code: 'no-second-reading', message, fix }] }, `Replies ${inv.id}: not finished\n1. ${message}\n   Fix: ${fix}\n\nNext: harness investigate verify ${inv.id} --run, then: harness investigate finish ${inv.id}\n`);
-    return 1;
-  }
+  if (res.reader === 'not checked a second time' && (res.parsed?.findings.length ?? 0) > 0) return noSecondReading(inv, json, 'Replies', 'The replies were not read a second time.');
   // the session that finishes is on the writer's side: verdicts it handed over itself, without saying so, are no second reading
   const own = me ? (loadVerdicts(inv.id)?.verdicts ?? []).filter((v) => v.by && !v.self && !v.launched && sameCaller(v.by, me)).length : 0;
   if (me && own) {

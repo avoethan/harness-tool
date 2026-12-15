@@ -21,6 +21,7 @@ import { defaultConfig, saveConfig } from '../../../src/lib/config';
 import { sha256 } from '../../../src/lib/hash';
 import { capture } from '../commands/capture';
 import { git, tempHome, type TempHome } from '../lifecycle/helpers';
+import { secondReading } from './helpers';
 import { COMMENT_EMPTY, COMMENT_LOGGER, COMMENT_THRESHOLD, DEFAULT_FINDINGS, GH_TOKEN, HOST, PR_URL, fakeGithub, finding, prFixture, reviewReport, type PrFixture, type ReviewParts } from './review-helpers';
 
 let h: TempHome;
@@ -503,7 +504,7 @@ test('the second reader sees the line each comment is posted on and may name ano
   assert.deepEqual(JSON.parse((await run('check', id, '--json')).stdout).problems.map((x: { code: string }) => x.code), ['label-raised']);
 });
 
-test('finish writes the review and the draft from the checked report, removes the worktree and posts nothing', async () => {
+test('finish waits for a second reading of the findings, then writes the review and the draft from the checked report, removes the worktree and posts nothing', async () => {
   // a failing report writes nothing
   fs.writeFileSync(reportPath(id), reviewReport({ verdict: 'LGTM' }));
   const bad = await run('finish', id);
@@ -515,13 +516,23 @@ test('finish writes the review and the draft from the checked report, removes th
   fs.rmSync(path.join(h.harnessHome, 'investigations', id, 'verdicts.json'), { force: true });
   fs.writeFileSync(reportPath(id), reviewReport({ summary: 'The count works; thanks @alice and @acme/backend. Two things need a change: the empty list, and the threshold.' }));
   const before = { head: git(fx.app, ['rev-parse', 'HEAD']).stdout, status: git(fx.app, ['status', '--porcelain']).stdout };
+  // a review that passes the check, with findings nobody else has read: not finished, and the one command that starts the reading
+  const unread = await run('finish', id);
+  assert.equal(unread.code, 1);
+  assert.equal(unread.stdout, `Review ${id}: not finished\n1. The findings were not read a second time.\n   Fix: Run: harness investigate verify ${id} --run   (the harness starts a reader with fresh context itself and takes its verdicts; when it says it cannot, it names the other way).\n\nNext: harness investigate verify ${id} --run, then: harness investigate finish ${id}\n`);
+  assert.deepEqual(JSON.parse((await run('finish', id, '--json')).stdout).problems.map((x: { code: string }) => x.code), ['no-second-reading']);
+  assert.equal(fs.existsSync(reviewDraftPath(id)), false);
+  assert.equal(fs.existsSync(reviewMdPath(id)), false);
+  assert.ok(fs.existsSync(prWorktreeDir(id)), 'the worktree stays: the reader reads it');
+  assert.equal(loadInvestigation(id)!.status, 'open');
+  assert.equal((await secondReading(id, 'review', run)).code, 0);
   const r = await run('finish', id);
   assert.equal(r.code, 0, r.stdout + r.stderr);
   const draftFile = reviewDraftPath(id);
   const text = fs.readFileSync(draftFile, 'utf8');
   const d = JSON.parse(text);
   assert.deepEqual(Object.keys(d), ['host', 'owner', 'repo', 'number', 'headSha', 'proposedVerdict', 'body', 'comments', 'checkedBy', 'quick']);
-  assert.deepEqual([d.host, d.owner, d.repo, d.number, d.headSha, d.proposedVerdict, d.checkedBy, d.quick], [HOST, 'acme', 'app', 7, fx.headSha, 'request-changes', 'not checked a second time', false]);
+  assert.deepEqual([d.host, d.owner, d.repo, d.number, d.headSha, d.proposedVerdict, d.checkedBy, d.quick], [HOST, 'acme', 'app', 7, fx.headSha, 'request-changes', 'a second reader (the harness has no record of which session)', false]);
   // the body: the summary, then the pre-existing finding under its own heading; a mention notifies nobody
   assert.equal(
     d.body,
@@ -538,6 +549,7 @@ test('finish writes the review and the draft from the checked report, removes th
   assert.ok(md.startsWith(`# Review of acme/app#7 (head ${fx.headSha.slice(0, 12)})\n\n${PR_URL}\n\n## Pull request\n`));
   assert.match(md, /## Needs your eyes\n- `src\/auth\/session\.ts`: the session lifetime goes from one minute to one hour\./);
   assert.match(md, /\n---\nChecked by the harness: sections, certainty labels and class tags, 3 citations/);
+  assert.match(md, /\nSecond reading of the findings: a second reader \(the harness has no record of which session\); 3 findings hold\.\n/);
   assert.match(md, /If sent: 2 comments on changed lines, 1 pre-existing finding in the review body\. The verdict is yours; the report proposes "request changes"\. A review never authorizes merging\./);
 
   // the record: done, the worktree gone, and the draft's hash kept where an agent cannot write
@@ -580,6 +592,7 @@ test('a finished review started again begins afresh; a quick review with no find
   assert.match(r.stdout, /is finished: pull request acme\/app#7, head [0-9a-f]{12} \(quick review\)\n {2}No findings \(a legal result\): 0 comments on changed lines, 0 pre-existing \(in the review body\)\.\n {2}Proposed verdict: comment\. The user decides\.\n {2}Second reading: none \(a quick review has none\)\./);
   const d = JSON.parse(fs.readFileSync(reviewDraftPath(id), 'utf8'));
   assert.deepEqual([d.proposedVerdict, d.quick, d.comments, d.body], ['comment', true, [], 'I read the diff against the ticket and found nothing to change.']);
+  assert.equal(d.checkedBy, 'none (a quick review has none)');
   assert.match(fs.readFileSync(reviewMdPath(id), 'utf8'), /\(quick review: the diff and the acceptance criteria only; no test run, no second reading\)/);
   assert.equal(fs.existsSync(prWorktreeDir(id)), false);
   assert.deepEqual(posted, []);
@@ -605,6 +618,12 @@ test('what is posted reads as a person wrote it: the report\'s markers are taken
 test('what is posted keeps the comment\'s paragraphs: a range is named in its own sentence, a suggested change goes out as written, a finding outside the change is one list item', async () => {
   const again = await run('start', '--pr', PR_URL);
   assert.equal(again.code, 0, again.stderr);
+  // a full review that finds nothing has nothing to read a second time, and says that (not "not checked")
+  fs.writeFileSync(reportPath(id), reviewReport({ findings: 'None.', verdict: 'Comment: nothing stood out.', summary: 'I read the diff against the ticket and found nothing to change.', checked: 'Read the three changed files. No commands were run.' }));
+  const none = await run('check', id);
+  assert.equal(none.code, 0, none.stdout);
+  assert.match(none.stdout, /\n {2}Second reading: none needed \(there are no findings\)\.\n/);
+  assert.ok(none.stdout.endsWith(`\nNext: harness investigate finish ${id}\n`), none.stdout.slice(-200));
   const block = ['  ```suggestion', '  export const TTL = 600;', '  ```'].join('\n');
   fs.writeFileSync(
     reportPath(id),
@@ -618,6 +637,7 @@ test('what is posted keeps the comment\'s paragraphs: a range is named in its ow
       checked: 'Read every changed file. No commands were run.',
     }),
   );
+  assert.equal((await secondReading(id, 'review', run)).code, 0);
   const r = await run('finish', id);
   assert.equal(r.code, 0, r.stdout + r.stderr);
   const d = JSON.parse(fs.readFileSync(reviewDraftPath(id), 'utf8'));

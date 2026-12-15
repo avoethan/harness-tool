@@ -192,7 +192,7 @@ test('start --pr: the record is a review of that head commit, the head is fetche
     assert.ok(out.includes(line), `the steps say: ${line}`);
   }
   assert.match(out, /\n {2}## Needs your eyes +a list with one item for each sensitive file the start listed: the file, and what a person should look at in it \(needed: 1 sensitive file\)\n/);
-  assert.match(out, /\nNext: write the report, then run: harness investigate check\n$/);
+  assert.ok(out.endsWith(`\nNext: write the report, then run: harness investigate check\nThe check names each step after it: the second reading of the findings, which the harness starts itself\n(harness investigate verify ${id} --run), then the finish. A report with findings is not finished before that reading.\n`), out.slice(-400));
   assert.doesNotMatch(out, /—/, 'no em dash in what the user reads');
   assert.doesNotMatch(out, /quick/i, 'thorough by default: nothing about a quick review');
 });

@@ -16,7 +16,7 @@ import { defaultConfig, saveConfig } from '../../../src/lib/config';
 import { harnessHome, inboxHome } from '../../../src/lib/paths';
 import { capture } from '../commands/capture';
 import { git, tempHome, type TempHome } from '../lifecycle/helpers';
-import { appRepo, report, writeReport } from './helpers';
+import { appRepo, report, secondReading, writeReport } from './helpers';
 
 let h: TempHome;
 let app: string;
@@ -93,7 +93,7 @@ test('start --question: the record under the harness home, the work folder in th
     assert.ok(out.includes(line), `the steps say: ${line}`);
   }
   assert.doesNotMatch(out, /Follow-up tickets/, 'only a Spike needs follow-up tickets');
-  assert.match(out, /\nNext: write the report, then run: harness investigate check\n$/);
+  assert.ok(out.endsWith(`\nNext: write the report, then run: harness investigate check\nThe check names each step after it: the second reading of the findings, which the harness starts itself\n(harness investigate verify ${id} --run), then the finish. A report with findings is not finished before that reading.\n`), out.slice(-400));
   assert.doesNotMatch(out, /—/, 'no em dash in what the user reads');
 });
 
@@ -298,7 +298,7 @@ test('check, verify and finish: each prints the next command; finish writes the 
   assert.ok(shown.stdout.includes(`harness jira comment --key ABC-130 --body-file "${out}" --dry-run`));
 });
 
-test('finish without a second reading says so in the Jira text; a report too long for a comment is refused with the fix', async () => {
+test('finish waits for a second reading of the findings; a report without findings needs none and its Jira text says so; a report too long for a comment is refused with the fix', async () => {
   const q = 'Is the limit ever changed at run time?';
   await run('start', '--question', q, '--repo', app);
   const { id } = investigationId(q);
@@ -310,12 +310,33 @@ test('finish without a second reading says so in the Jira text; a report too lon
   assert.equal(done.code, 0);
   const j = JSON.parse(done.stdout);
   assert.deepEqual([j.finished, j.secondReading.reader, j.post], [true, 'not checked a second time', `harness jira comment --key <KEY> --body-file "${jiraTextPath(id)}"`]);
-  assert.match(fs.readFileSync(jiraTextPath(id), 'utf8'), /Second reading of the findings: not checked a second time\./);
+  assert.match(fs.readFileSync(jiraTextPath(id), 'utf8'), /Second reading of the findings: none needed \(there are no findings\)\./);
+  assert.doesNotMatch(fs.readFileSync(jiraTextPath(id), 'utf8'), /not checked a second time/);
+
+  // with findings, the report is not finished before somebody who did not write it has read them
+  const unread = 'Is the limit read once?';
+  await run('start', '--question', unread, '--repo', app);
+  const uid = investigationId(unread).id;
+  writeReport(uid, report());
+  const checked = await run('check', uid);
+  assert.ok(checked.stdout.includes(`Next: harness investigate verify ${uid} --run   (the harness starts a second reader with fresh context itself and takes its verdicts; \`finish\` waits for that reading), then: harness investigate finish ${uid}`), checked.stdout);
+  const waits = await run('finish', uid);
+  assert.equal(waits.code, 1);
+  assert.equal(waits.stdout, `Investigation ${uid}: not finished\n1. The findings were not read a second time.\n   Fix: Run: harness investigate verify ${uid} --run   (the harness starts a reader with fresh context itself and takes its verdicts; when it says it cannot, it names the other way).\n\nNext: harness investigate verify ${uid} --run, then: harness investigate finish ${uid}\n`);
+  const wj = JSON.parse((await run('finish', uid, '--json')).stdout);
+  assert.deepEqual([wj.ok, wj.finished, wj.problems.map((x: { code: string }) => x.code)], [false, false, ['no-second-reading']]);
+  assert.equal(fs.existsSync(jiraTextPath(uid)), false);
+  assert.equal(loadInvestigation(uid)!.status, 'open');
+  assert.equal((await secondReading(uid)).code, 0);
+  const read = await run('finish', uid);
+  assert.equal(read.code, 0, read.stdout);
+  assert.match(fs.readFileSync(jiraTextPath(uid), 'utf8'), /Second reading of the findings: a second reader \(the harness has no record of which session\); 3 findings hold\./);
 
   const long = 'How long may a report be?';
   await run('start', '--question', long, '--repo', app);
   const lid = investigationId(long).id;
   writeReport(lid, report({ notChecked: Array.from({ length: 400 }, (_, i) => `- Not looked at: module ${i} of the export pipeline and everything it imports from the shared folder.`).join('\n') }));
+  assert.equal((await secondReading(lid)).code, 0);
   const refused = await run('finish');
   assert.equal(refused.code, 1);
   assert.match(refused.stdout, /The report in Jira markup is \d+ characters; a comment takes at most 30000\.\n {3}Fix: shorten the report/);

@@ -138,7 +138,16 @@ test('investigation mode: the steps run unprompted, the record cannot be rewritt
     assert.equal(cli(sb, ['investigate', 'check'], repo).code, 1, 'a second start does not hide the edit');
     fs.writeFileSync(path.join(repo, 'src', 'config.js'), 'exports.RETRY_LIMIT = 3;\n');
 
-    // 4. finish posts nothing and prints the command; the preview prints the body without a token or the network
+    // 4. a report with a finding is not finished before a second reading; then finish posts nothing and prints the
+    //    command, and the preview prints the body without a token or the network
+    const unread = cli(sb, ['investigate', 'finish'], repo);
+    assert.equal(unread.code, 1, unread.stdout);
+    assert.match(unread.stdout, /: not finished\n1\. The findings were not read a second time\.\n {3}Fix: Run: harness investigate verify i-[0-9a-f]{10} --run /);
+    assert.equal(fs.existsSync(inv.paths.jiraText), false);
+    assert.equal(cli(sb, ['investigate', 'verify'], repo).code, 0);
+    fs.writeFileSync(inv.paths.verdictsDraft, JSON.stringify({ version: 1, investigation: inv.id, verdicts: parseReport(REPORT).findings.map((f) => ({ id: f.id, verdict: 'holds', why: 'line 1 sets the constant to 3' })) }));
+    const handed = cli(sb, ['investigate', 'verify', '--from', inv.paths.verdictsDraft], repo);
+    assert.equal(handed.code, 0, handed.stdout + handed.stderr);
     const done = cli(sb, ['investigate', 'finish'], repo);
     assert.equal(done.code, 0, done.stdout + done.stderr);
     assert.match(done.stdout, /Nothing was posted\./);
@@ -146,7 +155,9 @@ test('investigation mode: the steps run unprompted, the record cannot be rewritt
     const preview = cli(sb, ['jira', 'comment', '--key', 'ABC-123', '--body-file', inv.paths.jiraText, '--dry-run'], repo);
     assert.equal(preview.code, 0, preview.stderr);
     assert.match(preview.stdout, /^Dry run: would add this comment to ABC-123 \(\d+ characters, sent as written\); nothing was sent\.\n\nh2\. Investigation: Why do retries stop after three failures\?/);
-    assert.match(preview.stdout, /Second reading of the findings: not checked a second time\./);
+    // who read it is said (which label depends on the sessions the hook saw above); never "not checked"
+    assert.match(preview.stdout, /Second reading of the findings: a second reader[^;\n]*; 1 finding holds\./);
+    assert.doesNotMatch(preview.stdout, /not checked a second time/);
 
     // 5. Stop after the investigation: nothing was edited in a repository
     for (const d of DIALECTS) {

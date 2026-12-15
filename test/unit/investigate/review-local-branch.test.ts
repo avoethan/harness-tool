@@ -16,6 +16,7 @@ import { branchKeyOf, defaultBaseRef, readLocalBranch } from '../../../src/inves
 import { capture } from '../commands/capture';
 import { git, gitRepo, tempHome, type TempHome } from '../lifecycle/helpers';
 import { BASE_FILES, HEAD_FILES, reviewReport } from './review-helpers';
+import { secondReading } from './helpers';
 
 let h: TempHome;
 let app: string;
@@ -104,6 +105,11 @@ test('finish writes the review for the user and no draft; nothing can be sent, a
   const id = idOf(s.stdout);
   assert.match(s.stdout, /This review was already started/);
   fs.writeFileSync(reportPath(id), reviewReport());
+  // a local branch is read a second time like a pull request: the review is handed to the user as checked
+  const unread = await capture(() => main(['finish', id]));
+  assert.equal(unread.code, 1);
+  assert.match(unread.stdout, new RegExp(`^Review ${id}: not finished\\n1\\. The findings were not read a second time\\.`));
+  assert.equal((await secondReading(id, 'review')).code, 0);
   const f = await capture(() => main(['finish', id]));
   assert.equal(f.code, 0, f.stdout + f.stderr);
   assert.match(f.stdout, /is finished: branch feature\/low-stock-count of app \(local, compared with main\)/);

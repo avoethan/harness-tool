@@ -20,7 +20,7 @@
 import { secretLines } from '../jira/compose';
 import { stripHiddenUnicode } from '../lib/unicode';
 import { MAX_REVIEW_BODY_CHARS, MAX_REVIEW_COMMENTS, type ReviewDraft, type ReviewDraftComment, type SendVerdict } from '../github/review';
-import { readerSummary, type CheckResult } from './check';
+import { secondReadingText, type CheckResult } from './check';
 import { reportLines, sectionOf, type ParsedReport } from './report';
 import { type PlacedFinding } from './reviewcheck';
 import type { Investigation, ReviewFacts } from './store';
@@ -142,7 +142,7 @@ export function buildReview(inv: Investigation, report: string, res: CheckResult
   if (secret.length) problems.push({ message: `The review text holds ${secret.length} line${secret.length === 1 ? '' : 's'} that look like a credential (${secret[0].name}).`, fix: 'Remove the value from the report and say where it is kept instead; a review never holds one.' });
   if (problems.length) return { ok: false, problems };
 
-  const draft: ReviewDraft = { host: review.host, owner: review.owner, repo: review.repo, number: review.number, headSha: review.headSha, proposedVerdict: flagVerdict(rc.verdict), body, comments, checkedBy: res.reader, quick: review.quick };
+  const draft: ReviewDraft = { host: review.host, owner: review.owner, repo: review.repo, number: review.number, headSha: review.headSha, proposedVerdict: flagVerdict(rc.verdict), body, comments, checkedBy: res.reader === 'not checked a second time' ? secondReadingText(res, review.quick) : res.reader, quick: review.quick };
 
   // review.md: the report from its first section on, under the harness's own heading, then what was checked.
   const lines = reportLines(stripHiddenUnicode(report));
@@ -159,7 +159,7 @@ export function buildReview(inv: Investigation, report: string, res: CheckResult
     '',
     '---',
     `Checked by the harness: sections, certainty labels and class tags, ${c.citations} citation${c.citations === 1 ? '' : 's'} (file and line exist in the pull request's head commit, and each line is one the pull request changes or the finding is marked pre-existing), ${c.commands} command${c.commands === 1 ? '' : 's'} shown with output, every sensitive file named under "Needs your eyes", nothing that looks like a credential.`,
-    `Second reading of the findings: ${review.quick && res.reader === 'not checked a second time' ? 'none (a quick review has none)' : readerSummary(res)}.`,
+    `Second reading of the findings: ${secondReadingText(res, review.quick)}.`,
     review.local
       ? `${inline} finding${inline === 1 ? '' : 's'} on changed lines${pre.length ? `, ${pre.length} pre-existing` : ''}. The report's reading: "${rc.verdict}". A review never authorizes merging.`
       : `If sent: ${inline} comment${inline === 1 ? '' : 's'} on changed lines${pre.length ? `, ${pre.length} pre-existing finding${pre.length === 1 ? '' : 's'} in the review body` : ''}. The verdict is yours; the report proposes "${rc.verdict}". A review never authorizes merging.`,

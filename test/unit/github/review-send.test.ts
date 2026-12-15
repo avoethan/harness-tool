@@ -25,6 +25,7 @@ import { capture } from '../commands/capture';
 import { recordAsk } from '../../../src/lib/askrecord';
 import { tempHome, type TempHome } from '../lifecycle/helpers';
 import { API, COMMENT_EMPTY, COMMENT_THRESHOLD, GH_TOKEN, HOST, PR_URL, SUMMARY, fakeGithub, prFixture, pullJson, reviewReport, type PrFixture } from '../investigate/review-helpers';
+import { secondReading } from '../investigate/helpers';
 
 let h: TempHome;
 let fx: PrFixture;
@@ -79,6 +80,7 @@ async function finishedReview(): Promise<void> {
     assert.equal(s.code, 0, s.stderr);
     id = reviewId(HOST, 'acme', 'app', 7, fx.headSha).id;
     fs.writeFileSync(reportPath(id), reviewReport());
+    assert.equal((await secondReading(id, 'review')).code, 0);
     const f = await capture(() => investigate(['finish', id]));
     assert.equal(f.code, 0, f.stdout + f.stderr);
     draft = reviewDraftPath(id);

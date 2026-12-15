@@ -9,7 +9,7 @@
 import { markdownToWiki, residualMarkdown } from '../jira/compose';
 import { redactText } from '../lib/redact';
 import { stripHiddenUnicode } from '../lib/unicode';
-import { readerSummary, type CheckResult } from './check';
+import { secondReadingText, type CheckResult } from './check';
 import { reportLines } from './report';
 import type { Investigation } from './store';
 
@@ -43,7 +43,7 @@ export function reportToJira(inv: Investigation, report: string, res: CheckResul
     '',
     '----',
     `Checked by the harness: sections, certainty labels, ${c.citations} citation${c.citations === 1 ? '' : 's'} (file and line exist), ${c.commands} command${c.commands === 1 ? '' : 's'} shown with output, nothing that looks like a credential, ${repos}.`,
-    `Second reading of the findings: ${readerSummary(res)}.`,
+    `Second reading of the findings: ${secondReadingText(res)}.`,
     `Posted from harness investigate (${inv.id}).`,
   ];
   return { text: [...head, body, ...tail].join('\n') + '\n', residual: residualMarkdown(body).map((r) => ({ line: r.line + head.length, what: r.what })) };

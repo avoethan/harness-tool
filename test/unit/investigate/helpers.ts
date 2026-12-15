@@ -1,8 +1,11 @@
 /** Fixtures for the investigation tests: a temp home, small git repositories, a record and its report. */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { main as investigateMain } from '../../../src/commands/investigate';
+import { parseReport } from '../../../src/investigate/report';
 import { recordRepo } from '../../../src/investigate/scope';
-import { ensureWorkDir, investigationId, reportPath, saveInvestigation, setCurrentInvestigation, type Investigation } from '../../../src/investigate/store';
+import { ensureWorkDir, investigationId, readerDraftPath, reportPath, saveInvestigation, setCurrentInvestigation, type Investigation } from '../../../src/investigate/store';
+import { capture } from '../commands/capture';
 import { gitRepo, type TempHome } from '../lifecycle/helpers';
 
 export const APP_FILES: Record<string, string> = {
@@ -25,6 +28,22 @@ export function investigation(question: string, roots: string[], over: Partial<I
   const w = ensureWorkDir(id);
   if (!w.ok) throw new Error(w.message);
   return inv;
+}
+
+/**
+ * A second reading in which every finding of the report holds, handed over the way a reader does (`verify` prints the
+ * text, `verify --from` takes the verdicts). `finish` waits for a reading when the report has findings.
+ */
+export async function secondReading(
+  id: string,
+  kind?: 'review',
+  run: (...argv: string[]) => Promise<{ code: number; stdout: string; stderr: string }> = (...argv) => capture(() => investigateMain(argv)),
+): Promise<{ code: number; stdout: string; stderr: string }> {
+  const printed = await run('verify', id);
+  if (printed.code !== 0) return printed;
+  const ids = parseReport(fs.readFileSync(reportPath(id), 'utf8'), kind).findings.map((f) => f.id);
+  fs.writeFileSync(readerDraftPath(id), JSON.stringify({ version: 1, investigation: id, verdicts: ids.map((x) => ({ id: x, verdict: 'holds', why: 'the cited line does what the finding says' })) }));
+  return run('verify', id, '--from', readerDraftPath(id));
 }
 
 export function writeReport(id: string, text: string): string {

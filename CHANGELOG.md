@@ -3,6 +3,26 @@
 All notable changes to the harness. Versions follow semantic versioning; the
 version is in `package.json` and `harness version` prints it.
 
+## 0.17.2 (2026-12-15)
+
+- **A review is not finished without its second reading.** A review of a
+  pull request on a laptop ended with `"checkedBy": "not checked a second
+  time"` in its draft. The check named the second reading as the next step,
+  and `harness investigate finish` did not wait for it, so an agent that went
+  straight to the finish, or whose reader brought nothing, finished all the
+  same. Now `finish` stops a review or an investigation that has findings
+  nobody read a second time (`no-second-reading`, as a round of replies
+  already did) and names the one command that starts the reader:
+  `harness investigate verify <id> --run`. When no reader can be started,
+  that command names the other way, and the finished files say who read.
+- The steps that `harness investigate start` prints end with that path: the
+  check, the second reading the harness starts itself, then the finish.
+- Where there is no second reading, the finished files say why and no
+  longer "not checked a second time": "none needed (there are no findings)"
+  for a report without findings, "none (a quick review has none)" for a
+  quick review. This is the last line but one of `review.md` and of the Jira
+  text, and `checkedBy` in a review's draft.
+
 ## 0.17.1 (2026-12-15)
 
 - **The second reader is found where `PATH` does not show it.** A report on

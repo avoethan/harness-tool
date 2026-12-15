@@ -229,7 +229,7 @@ test('one command: the harness starts a fresh session, gives it the text as a fi
 test('the check and the reader text name the command first; the hook counts it as the author\'s step and tells the command which agent runs it', { skip }, async () => {
   await fresh();
   const c = await run('check', id);
-  assert.ok(c.stdout.includes(`Next: harness investigate verify ${id} --run   (the harness starts a second reader with fresh context itself and takes its verdicts), then: harness investigate finish ${id}`));
+  assert.ok(c.stdout.includes(`Next: harness investigate verify ${id} --run   (the harness starts a second reader with fresh context itself and takes its verdicts; \`finish\` waits for that reading), then: harness investigate finish ${id}`));
   const p = await run('verify', id);
   assert.ok(p.stdout.includes(`The harness can start this reader itself: \`harness investigate verify ${id} --run\`. When it cannot (it says so), give this`));
   assert.deepEqual(investigateCalls(`harness investigate verify ${id} --run`), [{ side: 'author', id, verb: 'verify' }]);

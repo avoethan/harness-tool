@@ -103,6 +103,8 @@ export function playbook(inv: Investigation, note?: string): string {
   L.push('A command is `$ <command>`, in backticks; C4 and C5 need one, and "## Evidence" must show it with its output.');
   L.push('');
   L.push('Next: write the report, then run: harness investigate check');
+  L.push('The check names each step after it: the second reading of the findings, which the harness starts itself');
+  L.push(`(harness investigate verify ${inv.id} --run), then the finish. A report with findings is not finished before that reading.`);
   return L.join('\n') + '\n';
 }
 
@@ -336,5 +338,9 @@ export function reviewPlaybook(inv: Investigation, note?: string): string {
   if (rv.quick) L.push('Under "## Not checked" write "Quick review: the tests were not run and the findings were not read a second time." A quick review cannot propose "approve".');
   L.push('');
   L.push('Next: write the report, then run: harness investigate check');
+  if (!rv.quick) {
+    L.push('The check names each step after it: the second reading of the findings, which the harness starts itself');
+    L.push(`(harness investigate verify ${inv.id} --run), then the finish. A report with findings is not finished before that reading.`);
+  }
   return L.join('\n') + '\n';
 }
