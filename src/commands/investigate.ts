@@ -73,6 +73,7 @@ import { changedThreads, checkoutState, repliesKey, repliesPlaybook, shownLogin,
 import { entryHashes, entryWhere, oldTestWords, replyReadingChecks } from '../investigate/replycheck';
 import {
   READER_AGENTS,
+  READER_QUIET_RESTARTS,
   READER_WAIT_MS,
   READER_WALL_MS,
   isReaderAgent,
@@ -93,6 +94,8 @@ import {
   waitsForSignIn,
   readerTask,
   readerTextPath,
+  staleFailure,
+  type ReaderEnd,
   agentPrograms,
   chooseAmong,
   commandOf,
@@ -1145,11 +1148,22 @@ async function verifyRun(inv: Investigation, p: ReturnType<typeof parseArgv>, js
   // other command lines of the agent that may work: tried when the first stops at its sign-in menu
   let spare: AgentProgram[] = [];
   let cannot = '';
+  let stale: { how: ReaderEnd; endedAt: number } | null = null;
+  // readers in a row that brought no verdicts and were told so, before the one this call starts
+  let failures = pending?.takenAt && pending.outcome === 'none' ? (pending.failedBefore ?? 0) + 1 : 0;
+  // and those replaced without a word of failure
+  let quiet = 0;
   const again: Launch = {
     material: (print, reportHash, cited) => {
       if (pending && !pending.takenAt && pending.print === print && pending.reportHash === reportHash) {
-        run = pending;
-        return undefined;
+        // one that ended without verdicts a while ago is past (the harness or the sign-in may have changed since): a
+        // new reader is started in its place, unless that was done some times in a row already
+        const old = (pending.quietRestarts ?? 0) < READER_QUIET_RESTARTS ? staleFailure(pending) : null;
+        if (!old) {
+          run = pending;
+          return undefined;
+        }
+        stale = old;
       }
       const agent = readerAgentFor(flagStr(p, 'agent'), note);
       if (!agent.ok) {
@@ -1170,6 +1184,20 @@ async function verifyRun(inv: Investigation, p: ReturnType<typeof parseArgv>, js
   };
   const first = verify(inv, p, json, again);
   if (first !== 0 || again.nothing || again.prompt === undefined) return first;
+  stale = stale as { how: ReaderEnd; endedAt: number } | null;
+  if (stale && pending) {
+    // taken as what it is (it brought nothing), and said in a line: the session need not act on it
+    failures = pending.failedBefore ?? 0;
+    quiet = (pending.quietRestarts ?? 0) + 1;
+    try {
+      writeJson(readerRunPath(inv.id), { ...pending, takenAt: new Date().toISOString(), outcome: 'none' });
+    } catch {
+      /* a run that stays is told by its print and its report */
+    }
+    const last = stale.how === 'timeout' ? readerTail(pending) : '';
+    const how = stale.how === 'timeout' ? `it did not finish within ${sinceText(pending.wallMs)} and was ended${last ? ` (what it printed last: ${JSON.stringify(last)})` : ''}` : stale.how === 'error' ? 'its command did not start' : stale.how === 'lost' ? 'its process ended without a result' : 'its last message held no verdicts';
+    if (!json) process.stdout.write(`An earlier reader for ${inv.id} (a ${pending.agent} session, started ${sinceText(Date.now() - Date.parse(pending.startedAt))} ago) brought no verdicts: ${how}. That is past, and nothing of it is recorded: the harness starts a new reader now.\n`);
+  }
   if (cannot) return other(cannot);
   run = run as ReaderRun | null;
   const sameAgain = `harness investigate verify ${inv.id} --run`;
@@ -1195,6 +1223,8 @@ async function verifyRun(inv: Investigation, p: ReturnType<typeof parseArgv>, js
       args: plan.args,
       ...(plan.verbatim ? { verbatim: true } : {}),
       program: picked.program,
+      ...(failures ? { failedBefore: failures } : {}),
+      ...(quiet ? { quietRestarts: quiet } : {}),
     };
     const started = startReader(made, again.prompt ?? '');
     if (!started.ok) return other(started.reason);
@@ -1240,9 +1270,9 @@ async function verifyRun(inv: Investigation, p: ReturnType<typeof parseArgv>, js
     return 0;
   }
   // whatever the run brought, it is taken once
-  const taken = (): void => {
+  const taken = (outcome: 'verdicts' | 'none' = 'none'): void => {
     try {
-      writeJson(readerRunPath(inv.id), { ...run, takenAt: new Date().toISOString() });
+      writeJson(readerRunPath(inv.id), { ...run, takenAt: new Date().toISOString(), outcome });
     } catch {
       /* a run that stays is told by its print and its report */
     }
@@ -1250,7 +1280,11 @@ async function verifyRun(inv: Investigation, p: ReturnType<typeof parseArgv>, js
   const failed = (why: string): number => {
     taken();
     instrument({ event: 'investigate.verify', ids: { investigation: inv.id, step: 'launch-failed' }, counts: {} });
-    say(json, { id: inv.id, launched: true, accepted: false, reason: why, next: sameAgain }, `The reader the harness started brought no verdicts: ${why}\n\nNothing was recorded. Next: start it again (${sameAgain}), or do the reading the other way: give the text that \`harness investigate verify ${inv.id}\` prints to a subagent or a new session.\n`);
+    // one reader that failed is no reason to give the reading up: the other way is named once a second one failed too
+    const before = run?.failedBefore ?? 0;
+    const otherWay = `give the text that \`harness investigate verify ${inv.id}\` prints to a subagent or a new session`;
+    const next = before === 0 ? `Next: start it again: ${sameAgain}\nOne reader that failed does not settle it, and this step is yours: do not hand it to the user. The other way (${otherWay}) is for when a second reader fails as well.` : `Next: start it again (${sameAgain}), or do the reading the other way: ${otherWay}.`;
+    say(json, { id: inv.id, launched: true, accepted: false, reason: why, failedBefore: before, next: sameAgain }, `The reader the harness started brought no verdicts: ${why}\n\nNothing was recorded. ${next}\n`);
     return 1;
   };
   if (state.state === 'lost') return failed('its process ended without a result.');
@@ -1279,7 +1313,7 @@ async function verifyRun(inv: Investigation, p: ReturnType<typeof parseArgv>, js
     const said = readerErrors(run);
     return failed(`${answer.trouble ?? `its last message holds no verdicts (the session ended with exit code ${result.code})`}${answer.denied ? `; ${answer.denied} of its tool calls ${answer.denied === 1 ? 'was' : 'were'} refused` : ''}.${said ? ` What it printed starts: ${JSON.stringify(said)}` : ''}`);
   }
-  taken();
+  taken('verdicts');
   if (!json) process.stdout.write(`The reader finished after ${sinceText(Date.parse(result.finishedAt) - Date.parse(run.startedAt))}${answer.turns !== undefined ? `, ${answer.turns} steps` : ''}${answer.denied ? ` (${answer.denied} of its tool calls ${answer.denied === 1 ? 'was' : 'were'} refused: it had no approval to ask for)` : ''}.\n`);
   // The reader is known by the harness's own name for the run: an agent's command line may give a session it starts
   // the id of the session it was started from, and that must not make the reader look like the writer.

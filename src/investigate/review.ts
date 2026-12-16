@@ -133,7 +133,7 @@ function noHooksDir(id: string): string {
 }
 
 /** The folder is the worktree of this review: a real folder at its own place in the inbox, with a `.git` file that points into `repo`. */
-function isOurWorktree(id: string, repo: string): { ok: true; dir: string } | { ok: false; why: string } {
+function isOurWorktree(id: string, repo: string): { ok: true; dir: string } | { ok: false; why: string; link?: true } {
   const dir = prWorktreeDir(id);
   let st: fs.Stats;
   try {
@@ -141,10 +141,10 @@ function isOurWorktree(id: string, repo: string): { ok: true; dir: string } | { 
   } catch {
     return { ok: false, why: 'missing' };
   }
-  if (st.isSymbolicLink() || !st.isDirectory()) return { ok: false, why: `${dir} is not a plain folder` };
+  if (st.isSymbolicLink() || !st.isDirectory()) return { ok: false, why: `${dir} is not a plain folder`, link: true };
   try {
     const real = fs.realpathSync.native(dir);
-    if (real !== path.join(fs.realpathSync.native(inboxHome()), 'investigations', id, 'pr-head')) return { ok: false, why: `${dir} leads to another place` };
+    if (real !== path.join(fs.realpathSync.native(inboxHome()), 'investigations', id, 'pr-head')) return { ok: false, why: `${dir} leads to another place`, link: true };
     const dotGit = path.join(dir, '.git');
     if (!fs.lstatSync(dotGit).isFile()) return { ok: false, why: `${dir} is not a git worktree` };
     const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dotGit, 'utf8'));
@@ -155,6 +155,85 @@ function isOurWorktree(id: string, repo: string): { ok: true; dir: string } | { 
     return { ok: false, why: `${dir} is not a git worktree` };
   }
   return { ok: true, dir };
+}
+
+/**
+ * Empty the review's own folder in the inbox when what it holds is not a
+ * worktree any more: what a removal left behind that could not finish. On
+ * Windows a folder some program still stands in cannot be removed, and git
+ * then leaves it, with or without files. Only the plain folder at the
+ * review's own place is touched; a repository of its own, or a worktree
+ * that some repository still keeps, is not the harness's to empty (`ours`:
+ * the caller has just seen that it is this review's worktree). The folder
+ * itself may stay, empty: a worktree can be added into it, and before an
+ * add it is not removed at all (`keepFolder`).
+ */
+function clearLeftover(id: string, o: { ours?: boolean; keepFolder?: boolean } = {}): { ok: true } | { ok: false; why: string; busy: boolean } {
+  const dir = prWorktreeDir(id);
+  const no = (why: string, busy = false): { ok: false; why: string; busy: boolean } => ({ ok: false, why, busy });
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(dir);
+  } catch {
+    return { ok: true };
+  }
+  if (st.isSymbolicLink() || !st.isDirectory()) return no('it is not a plain folder');
+  try {
+    if (fs.realpathSync.native(dir) !== path.join(fs.realpathSync.native(inboxHome()), 'investigations', id, 'pr-head')) return no('it leads to another place');
+  } catch {
+    return no('it could not be read');
+  }
+  if (!o.ours) {
+    const dotGit = path.join(dir, '.git');
+    let dg: fs.Stats | null = null;
+    try {
+      dg = fs.lstatSync(dotGit);
+    } catch {
+      dg = null;
+    }
+    if (dg?.isDirectory()) return no('it holds a repository of its own (a `.git` folder)');
+    if (dg && !dg.isFile()) return no('its `.git` is not a plain file');
+    if (dg) {
+      let target = '';
+      try {
+        const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dotGit, 'utf8'));
+        target = m ? path.resolve(dir, m[1].trim()) : '';
+      } catch {
+        return no('its `.git` file could not be read');
+      }
+      if (target && fs.existsSync(target)) return no('it is a worktree that a repository still keeps');
+    }
+  }
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return no('it could not be read');
+  }
+  for (const name of names) {
+    try {
+      fs.rmSync(path.join(dir, name), { recursive: true, force: true, maxRetries: 2, retryDelay: 150 });
+    } catch {
+      // counted below, from what is still there
+    }
+  }
+  let left: string[] = [];
+  try {
+    left = fs.readdirSync(dir);
+  } catch {
+    left = [];
+  }
+  if (left.length > 0) {
+    const some = left.slice(0, 3).join(', ') + (left.length > 3 ? ', ...' : '');
+    return no(`${left.length === 1 ? 'one entry in it' : `${left.length} entries in it`} could not be removed (${some}); a program still uses ${left.length === 1 ? 'it' : 'them'}, or ${left.length === 1 ? 'it is' : 'they are'} protected`, true);
+  }
+  if (o.keepFolder) return { ok: true };
+  try {
+    fs.rmdirSync(dir);
+  } catch {
+    // a folder some program still stands in stays, empty
+  }
+  return { ok: true };
 }
 
 function headOf(dir: string): string | null {
@@ -176,7 +255,15 @@ export function addWorktree(id: string, repo: string, headSha: string, name: str
     if (headOf(dir) === headSha) return record(false);
     return { ok: false, message: `${dir} is a worktree on another commit than the pull request's head. Remove it with \`harness investigate close ${id}\`, then run the start command again.` };
   }
-  if (have.why !== 'missing') return { ok: false, message: `${have.why}; the harness will not use it. Remove it (it is in the inbox), then run the start command again.` };
+  if (have.link) return { ok: false, message: `${have.why}; the harness will not use it. Remove it (it is in the inbox), then run the start command again.` };
+  if (have.why !== 'missing') {
+    // what an earlier removal could not finish is cleared here, not handed to the person
+    const cleared = clearLeftover(id, { keepFolder: true });
+    if (!cleared.ok) {
+      const fix = cleared.busy ? `Close what still uses that folder (a terminal standing in it, an editor, a test still running; when your own shell stands in it, change to another folder first), then run the start command again; it clears the rest.` : `Remove it by hand (it is in the inbox), then run the start command again.`;
+      return { ok: false, message: `${have.why}, and the harness ${cleared.busy ? 'could not clear all of it' : 'will not clear it'}: ${cleared.why}. ${fix}` };
+    }
+  }
   // a worktree that was deleted by hand leaves its entry behind: prune it, or the add is refused
   git(repo, ['worktree', 'prune'], 30_000);
   const r = git(repo, ['-c', `core.hooksPath=${noHooksDir(id)}`, 'worktree', 'add', '--detach', dir, headSha], WORKTREE_TIMEOUT_MS);
@@ -188,34 +275,41 @@ export function addWorktree(id: string, repo: string, headSha: string, name: str
 
 /**
  * Remove the review's worktree (at `finish` and `close`). Tolerates it being
- * gone already. Only this review's own folder is ever removed: a link, or a
- * folder that is not a worktree of the recorded repository, is left alone
- * and reported.
+ * gone already, and clears what an earlier removal left behind. Only this
+ * review's own folder is ever emptied: a link, a repository of its own, or a
+ * worktree some other repository keeps, is left alone and reported. The
+ * folder itself may stay, empty, while a program stands in it (Windows).
  */
 export function removeWorktree(inv: Pick<Investigation, 'id' | 'review'>): { removed: boolean; note?: string } {
   const repo = inv.review?.localRepo;
   const dir = prWorktreeDir(inv.id);
   if (!repo) return { removed: false };
+  // the entry git keeps for a worktree that is gone is cleared too
+  const prune = (): void => {
+    if (fs.existsSync(path.join(repo, '.git'))) git(repo, ['worktree', 'prune'], 30_000);
+  };
   const have = isOurWorktree(inv.id, repo);
   if (!have.ok) {
-    // gone already: clear the entry git keeps for it
     if (have.why === 'missing') {
-      if (fs.existsSync(path.join(repo, '.git'))) git(repo, ['worktree', 'prune'], 30_000);
+      prune();
       return { removed: false };
     }
-    return { removed: false, note: `${have.why}; it was left as it is. Remove it by hand if it is not needed.` };
+    if (have.link) return { removed: false, note: `${have.why}; it was left as it is. Remove it by hand if it is not needed.` };
+    // what an earlier removal could not finish: cleared now
+    const cleared = clearLeftover(inv.id);
+    prune();
+    if (cleared.ok) return { removed: true };
+    return { removed: false, note: `${have.why}; it was left as it is (${cleared.why}). Remove it by hand if it is not needed.` };
   }
   // --force: a test run leaves files git does not track (build output, installed dependencies)
   const r = git(repo, ['worktree', 'remove', '--force', dir], WORKTREE_TIMEOUT_MS);
-  if (r.code !== 0) {
-    try {
-      fs.rmSync(dir, { recursive: true, force: true });
-    } catch {
-      return { removed: false, note: `The PR worktree at ${dir} could not be removed; remove the folder by hand.` };
-    }
-    git(repo, ['worktree', 'prune'], 30_000);
+  if (r.code !== 0 || fs.existsSync(dir)) {
+    // git could not finish (on Windows: a file held open, a program standing in the folder): the folder is emptied here
+    const cleared = clearLeftover(inv.id, { ours: true });
+    prune();
+    if (!cleared.ok) return { removed: false, note: `The PR worktree at ${dir} could not be removed all the way: ${cleared.why}. The next start of this review clears the rest; or remove the folder by hand.` };
   }
-  return { removed: !fs.existsSync(dir) };
+  return { removed: true };
 }
 
 // ---------------------------------------------------------------------------

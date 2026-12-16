@@ -71,6 +71,12 @@ export interface ReaderRun {
   pid?: number;
   /** When `verify --run` took what the run brought: a run is taken once. */
   takenAt?: string;
+  /** What it brought when it was taken: verdicts, or none. */
+  outcome?: 'verdicts' | 'none';
+  /** How many readers in a row brought no verdicts, and were told so, before this one was started. */
+  failedBefore?: number;
+  /** How many readers in a row were replaced without a word of failure (each had ended long before) up to this one. */
+  quietRestarts?: number;
 }
 
 export interface ReaderResult {
@@ -654,6 +660,41 @@ export function readerState(run: ReaderRun, now: Date = new Date()): ReaderState
   // the wrapper may have written the result between the two looks
   const late = loadReaderResult(run.investigation, run.run);
   return late ? { state: 'done', result: late } : { state: 'lost' };
+}
+
+/** A reader that ended this long ago without verdicts is past: the next `verify --run` starts a new one. */
+export const READER_STALE_MS = 10 * 60_000;
+/** After this many replacements in a row, a reader that ended long ago is told as a failure again, not replaced. */
+export const READER_QUIET_RESTARTS = 2;
+
+export type ReaderEnd = 'lost' | 'error' | 'timeout' | 'no-verdicts';
+
+/**
+ * A run that ended without verdicts a while ago and was never taken (the session that started it went another way,
+ * or the review was left and started again). Its failure is not news of this reading: the harness, the sign-in or
+ * the machine may have changed since, so the caller starts a new reader. `null` when the run is not that: still
+ * going, ended a moment ago (the session that waits for it is told), or ended with verdicts (they are taken, however
+ * old).
+ */
+export function staleFailure(run: ReaderRun, now: Date = new Date()): { how: ReaderEnd; endedAt: number } | null {
+  const s = readerState(run, now);
+  if (s.state === 'running') return null;
+  let how: ReaderEnd;
+  let endedAt: number;
+  if (s.state === 'lost') {
+    // when it went is not known: not before its start, and it is past for sure once its time limit is long over
+    how = 'lost';
+    endedAt = Date.parse(run.startedAt) + run.wallMs;
+  } else {
+    const done = Date.parse(s.result.finishedAt);
+    endedAt = Number.isFinite(done) ? done : Date.parse(run.startedAt);
+    if (s.result.error) how = 'error';
+    else if (s.result.timedOut) how = 'timeout';
+    else if (verdictsIn(readerAnswer(run).text)) return null;
+    else how = 'no-verdicts';
+  }
+  if (!Number.isFinite(endedAt) || now.getTime() - endedAt < READER_STALE_MS) return null;
+  return { how, endedAt };
 }
 
 export async function waitForReader(run: ReaderRun, waitMs: number, tickMs = 400, stuck: () => boolean = () => false): Promise<ReaderState> {

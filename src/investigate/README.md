@@ -48,7 +48,7 @@ reply mode the agent changes the checkout with its own tools, the commands do no
 | `check` | The report check (below): exit 0 only when everything holds. Each problem is printed with its fix. |
 | `verify` | With `--run` the harness starts a second reader with fresh context itself (a new headless session of the agent's own command line), waits for it and takes its verdicts ("The harness starts the reader" below). Without it, it prints the prompt for such a reader; with `--from <file>` it takes that reader's verdicts. In reply mode a hand-over by the session that wrote the replies is refused; `--same-session` says the one who hands over cannot be told from the writer ("The second reading of replies" below). |
 | `finish` | Runs `check`. A report that passes with findings nobody read a second time is not finished: the command says so (`no-second-reading`) and names `verify --run`. Otherwise it writes the report in Jira markup, marks the investigation done, and prints `harness jira comment --key <KEY> --body-file <path>`. |
-| `close` | Gives an investigation up: the record is marked closed and a review's worktree is removed (it is fine when it is gone already). The record and the folder stay. Starting it again resumes it with the repository state recorded at the first start, so a close followed by a start cannot hide an edit. |
+| `close` | Gives an investigation up: the record is marked closed and a review's worktree is removed (it is fine when it is gone already, and what an earlier removal left behind is cleared). The record and the folder stay. Starting it again resumes it with the repository state recorded at the first start, so a close followed by a start cannot hide an edit. |
 | `show`, `list` | The record, the paths, the sections the report needs; every investigation with its status. |
 
 ## Where things live
@@ -258,6 +258,13 @@ last message. The pass line of `check` names this command, so the chain an agent
   the agent to keep running the command until it brings the answer: the waiting is the agent's
   step, not one to hand to the user. A reader started for an earlier state of the report is ended and a new one
   started.
+- **A reader from long ago.** A reader that ended without verdicts more than ten minutes ago
+  and was never taken (the session that started it went another way, or the review was left
+  and taken up again later) is not this reading's failure: the harness, the sign-in or the
+  machine may have changed since. `verify --run` says so in one line ("An earlier reader ...
+  brought no verdicts: ... That is past") and starts a new reader in the same call. A reader
+  that ended a moment ago is told as the failure it is; one that ended with verdicts is taken,
+  however old; and after two such replacements in a row the next old one is told as a failure.
 - **The verdicts.** The last JSON object with a `verdicts` list in the reader's last message.
   They go through the same hand-over as `--from`, so everything that binds a verdict to what was
   read applies (the print's name, the code as printed, every entry once). Each is stored as
@@ -271,8 +278,11 @@ last message. The pass line of `check` names this command, so the chain an agent
   edits code brings verdicts the harness does not take.
 - **When it cannot.** No command line of the agent on `PATH`, or the reader ends without
   verdicts (not logged in, a folder it does not trust, a prompt nobody could answer, the time
-  limit): the command says which, records nothing, exits 1 and names the other way, the printed
-  text and `--from`. For a reader that was ended at the time limit it shows the last thing the
+  limit): the command says which, records nothing and exits 1. When no reader could be started
+  it names the other way, the printed text and `--from`. When a reader was started and brought
+  no verdicts, the next step is to start it again with the same command (the agent's step, not
+  the user's); the other way is named once a second reader in a row has failed as well. For a
+  reader that was ended at the time limit it shows the last thing the
   session printed (at most 300 characters), or says that it printed nothing: a session that
   waited for an answer nobody could give is told from one that was slow. Verdicts that are refused are printed with the reason, as for a hand-over.
 - **Signed in or not.** A Devin command line that nobody is signed in to answers a task with
@@ -375,6 +385,13 @@ merge)."), and the start prints the steps.
    `~/.harness-inbox/investigations/<id>/pr-head`, with the repository's git hooks off
    (`core.hooksPath` pointed at an empty folder for that one command: checking out someone
    else's commit runs nothing). **The user's own checkout is never switched or changed.**
+   A folder that is already at that place and is not a worktree (what a removal left behind
+   that could not finish: on Windows a folder some program still stands in cannot be removed)
+   is emptied first, by the harness; nobody is asked to remove it. The harness will not empty
+   a link, a repository of its own (a `.git` folder), or a worktree another repository still
+   keeps: then the start says which it is and stops. When an entry in the folder cannot be
+   removed because a program still uses it, the start says so, and the same start clears the
+   rest once that program is closed.
 6. Lists the sensitive files (below), writes `pull-request.txt`, and prints the steps.
 
 The record gets `kind: 'review'` and a `review` object: host, owner, repository, number, base and
@@ -554,7 +571,10 @@ comments; a review without findings says "none needed (there are no findings)".
 ### `finish` in a review
 
 On a pass it writes two files in the inbox folder, removes the PR worktree, marks the record
-done, and prints the ways to post. It posts nothing.
+done, and prints the ways to post. It posts nothing. When git cannot remove the worktree all the
+way (Windows: a program still stands in the folder, or holds a file in it), the harness empties
+the folder itself and clears the entry git keeps; the empty folder may stay, and the next start
+of the same review adds the worktree into it.
 
 - `review.md`: the report as the user reads it, then what the harness checked, who read the
   findings a second time, and how many comments would be posted.

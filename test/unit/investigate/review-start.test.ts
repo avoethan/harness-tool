@@ -19,7 +19,7 @@ import { currentInvestigation, investigationId, loadInvestigation, prWorktreeDir
 import { defaultConfig, saveConfig } from '../../../src/lib/config';
 import { harnessHome, inboxHome } from '../../../src/lib/paths';
 import { capture } from '../commands/capture';
-import { git, tempHome, type TempHome } from '../lifecycle/helpers';
+import { git, gitRepo, tempHome, type TempHome } from '../lifecycle/helpers';
 import { API, GH_TOKEN, HOST, PR_URL, fakeGithub, prFixture, pullJson, pushPrHead, type PrFixture } from './review-helpers';
 
 let h: TempHome;
@@ -261,6 +261,72 @@ test('close removes the worktree and tolerates it being gone; starting again res
   assert.equal(fs.readFileSync(path.join(victim, 'keep.txt'), 'utf8'), 'x');
   fs.rmSync(wt, { force: true });
   git(fx.app, ['worktree', 'prune']);
+});
+
+test('a folder left where the worktree goes (a removal that could not finish) is cleared by the next start and by close; a repository of its own, or a worktree another repository keeps, is not touched', async () => {
+  const id = rid(fx.headSha);
+  const wt = prWorktreeDir(id);
+  const entries = () => git(fx.app, ['worktree', 'list']).stdout.trim().split('\n').length;
+  assert.equal(fs.existsSync(wt), false, 'the test before left no worktree');
+
+  // files and no `.git`: what a removal leaves on Windows when a program still stands in the folder
+  fs.mkdirSync(path.join(wt, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(wt, 'src', 'left-behind.ts'), 'old\n');
+  const a = await run(fakeGithub(fx), 'start', '--pr', PR_URL);
+  assert.equal(a.code, 0, a.stderr);
+  assert.equal(git(wt, ['rev-parse', 'HEAD']).stdout.trim(), fx.headSha, 'the worktree is added');
+  assert.equal(fs.existsSync(path.join(wt, 'src', 'left-behind.ts')), false, 'what was left is gone');
+  assert.equal(git(wt, ['status', '--porcelain']).stdout, '');
+
+  // the worktree lost its `.git` file (git removed part of it): close clears the rest and the entry git keeps
+  fs.rmSync(path.join(wt, '.git'));
+  const c = await run(fakeGithub(fx), 'close', id);
+  assert.equal(c.code, 0, c.stderr);
+  assert.match(c.stdout, /The PR worktree was removed\./);
+  assert.doesNotMatch(c.stdout, /Note:/);
+  assert.equal(fs.existsSync(wt), false);
+  assert.equal(entries(), 1, 'the stale entry is pruned');
+
+  // an empty folder (all that stays while a program stands in it), then one whose `.git` file points nowhere
+  fs.mkdirSync(wt, { recursive: true });
+  const b = await run(fakeGithub(fx), 'start', '--pr', PR_URL);
+  assert.equal(b.code, 0, b.stderr);
+  assert.equal(git(wt, ['rev-parse', 'HEAD']).stdout.trim(), fx.headSha);
+  await run(fakeGithub(fx), 'close', id);
+  fs.mkdirSync(wt, { recursive: true });
+  fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${path.join(h.root, 'no-such-repo', '.git', 'worktrees', 'pr-head')}\n`);
+  fs.writeFileSync(path.join(wt, 'stale.txt'), 'old\n');
+  const d = await run(fakeGithub(fx), 'start', '--pr', PR_URL);
+  assert.equal(d.code, 0, d.stderr);
+  assert.equal(git(wt, ['rev-parse', 'HEAD']).stdout.trim(), fx.headSha);
+  assert.equal(fs.existsSync(path.join(wt, 'stale.txt')), false);
+  await run(fakeGithub(fx), 'close', id);
+  assert.equal(fs.existsSync(wt), false);
+
+  // a repository of its own in that place is not the harness's to empty: start and close say so and leave it
+  fs.mkdirSync(path.join(wt, '.git'), { recursive: true });
+  fs.writeFileSync(path.join(wt, 'keep.txt'), 'x');
+  const own = await run(fakeGithub(fx), 'start', '--pr', PR_URL);
+  assert.equal(own.code, 1);
+  assert.match(own.stderr, /is not a git worktree, and the harness will not clear it: it holds a repository of its own \(a `\.git` folder\)\. Remove it by hand \(it is in the inbox\), then run the start command again\./);
+  assert.equal(fs.readFileSync(path.join(wt, 'keep.txt'), 'utf8'), 'x');
+  const ownClose = await run(fakeGithub(fx), 'close', id);
+  assert.equal(ownClose.code, 0);
+  assert.match(ownClose.stdout, /is not a git worktree; it was left as it is \(it holds a repository of its own \(a `\.git` folder\)\)\. Remove it by hand if it is not needed\./);
+  assert.equal(fs.readFileSync(path.join(wt, 'keep.txt'), 'utf8'), 'x');
+  fs.rmSync(wt, { recursive: true, force: true });
+
+  // a worktree another repository still keeps: left alone as well
+  const other = gitRepo(path.join(h.root, 'other-repo'));
+  assert.equal(git(other, ['worktree', 'add', '-q', '--detach', wt]).code, 0);
+  fs.writeFileSync(path.join(wt, 'theirs.txt'), 'x');
+  const theirs = await run(fakeGithub(fx), 'start', '--pr', PR_URL);
+  assert.equal(theirs.code, 1);
+  assert.match(theirs.stderr, /is not a worktree of .*, and the harness will not clear it: it is a worktree that a repository still keeps\./);
+  assert.equal(fs.readFileSync(path.join(wt, 'theirs.txt'), 'utf8'), 'x');
+  assert.equal(git(other, ['worktree', 'remove', '--force', wt]).code, 0);
+  assert.equal(fs.existsSync(wt), false);
+  await run(fakeGithub(fx), 'close', id);
 });
 
 test('text from the pull request cannot leave the data block of pull-request.txt or pose as the harness\'s words: a forged end marker, and a file name that reads as an instruction', async () => {

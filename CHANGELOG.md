@@ -3,6 +3,43 @@
 All notable changes to the harness. Versions follow semantic versioning; the
 version is in `package.json` and `harness version` prints it.
 
+## 0.17.4 (2026-12-16)
+
+- **A review can be run again after its worktree could not be removed all
+  the way.** On a Windows laptop the same pull request was reviewed a second
+  time, and `harness investigate start --pr` stopped: the folder where the
+  pull request's files go (`pr-head` in the inbox) was still there from the
+  first review and was not a git worktree any more, and the command asked
+  for it to be removed by hand. The agent left it, so the report check then
+  failed ("The PR worktree is not there") and no second reader was started.
+  On Windows a folder that a program still stands in cannot be removed, so
+  the removal at `finish` had left it. Now the harness clears it itself:
+  `start` empties a folder at that place that is not a worktree and adds
+  the worktree; `finish` and `close` empty the folder themselves when git
+  cannot remove it all the way, and clear the entry git keeps. An empty
+  folder may stay; a worktree is added into it. The harness still will not
+  empty a link, a repository of its own, or a worktree another repository
+  keeps, and says which it is. When an entry cannot be removed because a
+  program still uses it, the message says to close that program and run
+  the same command again.
+- **A reader from hours ago is no longer taken for the current one.** On
+  that laptop, after the update, `harness investigate verify --run` said "A
+  second reader is on its way already (a devin session, started 146 min 15 s
+  ago)" and then reported that reader's failure (ended at the 20 minute
+  limit, at Devin's sign-in menu). It was the reader an earlier version had
+  started with a command line nobody was signed in to; its result had never
+  been taken. The agent took the failure for the current one and did the
+  second reading in its own session, so the new reader was never started.
+  Now a reader that ended without verdicts more than ten minutes ago is
+  said to be past in one line, and a new reader is started in the same
+  call.
+- **One failed reader does not end the separate reading.** The message for
+  a reader that brought no verdicts named two next steps side by side:
+  start it again, or do the reading the other way. An agent took the other
+  way at once. Now the first failure names one next step, the same command
+  again, as the agent's own step; the other way is named once a second
+  reader in a row has failed as well.
+
 ## 0.17.3 (2026-12-15)
 
 - **The agent waits for the second reader itself.** On a laptop a Devin

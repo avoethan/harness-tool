@@ -12,7 +12,7 @@ import { main } from '../../../src/commands/investigate';
 import { setHttpGet, setHttpPost, setHttpQuery, type HttpGet } from '../../../src/lib/http';
 import { saveGithubCredentials } from '../../../src/github/token';
 import { parseReport } from '../../../src/investigate/report';
-import { agentPrograms, alive, ancestorPrograms, chooseAmong, commandNames, commandOf, cmdQuote, findAgentProgram, installPlaces, loadReaderResult, loadReaderRun, looksLikeApp, newestFirst, noProgramReason, notSignedInReason, parseProcs, peSubsystem, readerAnswer, readerCwd, readerRoom, readerRoomWorked, refusedUntrusted, noteReaderRoom, trustSteps, untrustedReason, userPathDirs, readerArgs, readerFile, readerTask, readerTextPath, resolveAgentProgram, signInOf, signedIn, startPlan, verdictsIn, type Proc, type ReaderRun, waitsForSignIn, type SignIn } from '../../../src/investigate/readerrun';
+import { agentPrograms, alive, ancestorPrograms, chooseAmong, readerRunPath, staleFailure, commandNames, commandOf, cmdQuote, findAgentProgram, installPlaces, loadReaderResult, loadReaderRun, looksLikeApp, newestFirst, noProgramReason, notSignedInReason, parseProcs, peSubsystem, readerAnswer, readerCwd, readerRoom, readerRoomWorked, refusedUntrusted, noteReaderRoom, trustSteps, untrustedReason, userPathDirs, readerArgs, readerFile, readerTask, readerTextPath, resolveAgentProgram, signInOf, signedIn, startPlan, verdictsIn, type Proc, type ReaderRun, waitsForSignIn, type SignIn } from '../../../src/investigate/readerrun';
 import { loadVerdicts, verifyPrompt } from '../../../src/investigate/verify';
 import { investigateCalls, isWriter, noteInvestigateCall } from '../../../src/investigate/who';
 import { promptSnapPath, repliesMdPath, reportPath, verdictsPath, workDir } from '../../../src/investigate/store';
@@ -20,6 +20,7 @@ import { defaultConfig, saveConfig } from '../../../src/lib/config';
 import { runAsync, which } from '../../../src/lib/exec';
 import { capture } from '../commands/capture';
 import { git, tempHome, type TempHome } from '../lifecycle/helpers';
+import { FAKE } from './fake-agent';
 import { appRepo, investigation, report, writeReport } from './helpers';
 import { GH_TOKEN, HOST, PR_URL, type PrFixture } from './review-helpers';
 import { STOCK_FIXED, repliesFixture, repliesGithub, repliesQuery, repliesReport, threadsJson } from './replies-helpers';
@@ -47,70 +48,6 @@ setHttpPost(async (url) => {
 });
 setHttpQuery(repliesQuery());
 
-/**
- * The stand-in for an agent's command line. It reads the reader's text from the file its task names, fills the
- * template in it ("holds" for every entry), and answers the way the program it stands for does.
- */
-const FAKE = `#!/usr/bin/env node
-const fs = require('fs');
-const path = require('path');
-const args = process.argv.slice(2);
-const name = path.basename(process.argv[1]);
-// what this stand-in does can be set for one name alone (FAKE_READER_DEVIN_FED, FAKE_READER_AUTH_DEVIN_FED)
-const own = name.toUpperCase().replace(/[^A-Z0-9]/g, '_');
-const mode = process.env['FAKE_READER_' + own] || process.env.FAKE_READER || 'holds';
-const auth = process.env['FAKE_READER_AUTH_' + own] || process.env.FAKE_READER_AUTH || '';
-// \`devin auth status\`: no session, no reading; the words are the answer (the exit code is 0 either way)
-if (args[0] === 'auth') {
-  process.stdout.write(auth === 'out' ? 'Not logged in.\\n  Credentials path: /x/devin/credentials.toml\\nRun \`devin auth login\` to authenticate.\\n' : auth === 'silent' ? '' : 'Logged in as reader@example.test\\n');
-  process.exit(0);
-}
-// a session nobody is signed in to: the sign-in menu, and then it waits
-if (mode === 'menu') {
-  process.stdout.write('How would you like to log in?\\n\\n  1. Log in with browser\\n  2. Paste a token manually\\n  3. Log in with Windsurf for enterprise\\n');
-  setTimeout(() => process.exit(0), 60000);
-  return;
-}
-if (process.env.FAKE_READER_LOG) fs.appendFileSync(process.env.FAKE_READER_LOG, JSON.stringify({ name, args, pid: process.pid, cwd: process.cwd(), reader: process.env.HARNESS_READER || '', agent: process.env.HARNESS_AGENT || '', claudecode: process.env.CLAUDECODE || '' }) + '\\n');
-const i = args.indexOf('-p');
-const task = i >= 0 ? args[i + 1] : args[args.length - 1];
-const file = /Read the file (.+) and do exactly what it says/.exec(task)[1];
-const text = fs.readFileSync(file, 'utf8');
-const inv = /"investigation": "(i-[0-9a-f]{10})"/.exec(text)[1];
-const print = (/"print": "([0-9a-f]+)"/.exec(text) || [])[1];
-const verdicts = text.split('\\n').filter((l) => /^\\s+\\{ "id": "[0-9a-f]{8}"/.test(l)).map((l) => {
-  const v = { id: /"id": "([0-9a-f]{8})"/.exec(l)[1] };
-  if (l.includes('"asks"')) v.asks = 'One point: what the comment says.';
-  if (l.includes('"asked"')) v.asked = 'yes';
-  if (l.includes('"agrees"')) v.agrees = 'rightly';
-  v.verdict = 'holds';
-  v.why = 'The cited line shows it.';
-  return v;
-});
-if (mode === 'wrong') Object.assign(verdicts[0], { verdict: 'does not hold', why: 'The cited line shows something else.' });
-const answer = Object.assign({ version: 1, investigation: inv }, print ? { print } : {}, { verdicts });
-function go() {
-  if (mode === 'fail') {
-    process.stderr.write('error: not logged in. Run the login command first.\\n');
-    process.exit(3);
-  }
-  // Devin in a folder it was not told to trust: it ends at once, with these words (wording of its program)
-  if (mode === 'untrusted') {
-    process.stderr.write('Error: Refusing to run in an untrusted workspace ' + process.cwd() + '\\n\\nStart \`' + name + '\` interactively in this directory to trust it, or set \`respect_workspace_trust: false\` in your config to restore the previous behavior\\n');
-    process.exit(1);
-  }
-  if (mode === 'edits') fs.appendFileSync(process.env.FAKE_READER_EDIT, '\\n// touched while reading\\n');
-  const said = mode === 'nojson' ? 'I read every entry and they look fine to me.' : 'Here is what I found: { not json }.\\n\\n\`\`\`json\\n' + JSON.stringify(answer, null, 2) + '\\n\`\`\`\\n';
-  if (name === 'claude') process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: said, session_id: 'sess-main', num_turns: 4, total_cost_usd: 0.01, permission_denials: [] }) + '\\n');
-  else if (name === 'codex') {
-    fs.writeFileSync(args[args.indexOf('-o') + 1], said);
-    process.stdout.write('working ...\\n');
-  } else process.stdout.write(said);
-}
-const delay = Number(process.env.FAKE_READER_DELAY_MS || 0);
-if (delay) setTimeout(go, delay);
-else go();
-`;
 
 async function run(...argv: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
   const get: HttpGet = repliesGithub(fx, threadsJson(fx), {});
@@ -348,7 +285,8 @@ test('a reader that was ended at its time limit: the message shows what it print
   const waiting = await ended(`${'Reading the report. '.repeat(40)}\n\x1b[33mAllow this command?\x1b[0m (y/n) `);
   assert.equal(waiting.code, 1);
   assert.match(waiting.stdout, /The reader the harness started brought no verdicts: it did not finish within 20 min 0 s and was ended\. What it printed last: "[^"]{250,300}Allow this command\? \(y\/n\)"\n/);
-  assert.ok(waiting.stdout.includes(`Nothing was recorded. Next: start it again (harness investigate verify ${id} --run), or do the reading the other way`));
+  // one reader that failed: the next step is to start it again, and the other way is for a second failure
+  assert.ok(waiting.stdout.endsWith(`Nothing was recorded. Next: start it again: harness investigate verify ${id} --run\nOne reader that failed does not settle it, and this step is yours: do not hand it to the user. The other way (give the text that \`harness investigate verify ${id}\` prints to a subagent or a new session) is for when a second reader fails as well.\n`), waiting.stdout);
   assert.equal(loadVerdicts(id), null);
   assert.ok(loadReaderRun(id)!.takenAt, 'what a run brought is taken once');
   const silent = await ended('');
@@ -481,14 +419,18 @@ test('a reader that brings no verdicts, or cannot log in, records nothing; the m
   const r = await launch(id, '--run', '--agent', 'claude');
   assert.equal(r.code, 1);
   assert.match(r.stdout, /The reader the harness started brought no verdicts: its last message holds no verdicts \(the session ended with exit code 0\)\./);
-  assert.ok(r.stdout.includes(`Nothing was recorded. Next: start it again (harness investigate verify ${id} --run), or do the reading the other way: give the text that \`harness investigate verify ${id}\` prints to a subagent or a new session.`));
+  assert.ok(r.stdout.endsWith(`Nothing was recorded. Next: start it again: harness investigate verify ${id} --run\nOne reader that failed does not settle it, and this step is yours: do not hand it to the user. The other way (give the text that \`harness investigate verify ${id}\` prints to a subagent or a new session) is for when a second reader fails as well.\n`), r.stdout);
   assert.equal(loadVerdicts(id), null);
   assert.ok(loadReaderRun(id)!.takenAt, 'what a run brought is taken once');
+  assert.equal(loadReaderRun(id)!.outcome, 'none');
 
   fake({ FAKE_READER: 'fail' });
   const f = await launch(id, '--run', '--agent', 'devin');
   assert.equal(f.code, 1);
   assert.match(f.stdout, /brought no verdicts: its last message holds no verdicts \(the session ended with exit code 3\)\. What it printed starts: "error: not logged in\. Run the login command first\."/);
+  // the second reader in a row that failed: now both ways are named
+  assert.ok(f.stdout.endsWith(`Nothing was recorded. Next: start it again (harness investigate verify ${id} --run), or do the reading the other way: give the text that \`harness investigate verify ${id}\` prints to a subagent or a new session.\n`), f.stdout);
+  assert.equal(loadReaderRun(id)!.failedBefore, 1);
   assert.equal(loadVerdicts(id), null);
 
   // the next run starts a new reader
@@ -496,6 +438,66 @@ test('a reader that brings no verdicts, or cannot log in, records nothing; the m
   const ok = await launch(id, '--run', '--agent', 'claude');
   assert.equal(ok.code, 0, ok.stdout);
   assert.equal(calls().length, 3);
+  assert.deepEqual([loadReaderRun(id)!.outcome, loadReaderRun(id)!.failedBefore], ['verdicts', 2]);
+});
+
+test('a reader that ended long ago without verdicts and was never taken is past: the same command says so in a line and starts a new reader', { skip }, async () => {
+  await fresh();
+  fake({ FAKE_READER_DELAY_MS: '300' });
+  assert.equal((await launch(id, '--run', '--agent', 'devin', '--wait', '0')).code, 0);
+  const old = loadReaderRun(id)!;
+  const resultFile = readerFile(id, old.run, 'result.json');
+  for (let i = 0; i < 150 && !fs.existsSync(resultFile); i++) await new Promise((r) => setTimeout(r, 100));
+  const result = JSON.parse(fs.readFileSync(resultFile, 'utf8'));
+  const ago = (min: number): string => new Date(Date.now() - min * 60_000).toISOString();
+  // as it was on a laptop: started by an earlier version with a command line nobody was signed in to, ended at its
+  // time limit at the sign-in menu, and never taken; the same review is taken up again hours later
+  const menu = 'How would you like to log in?\n  1. Log in with browser\n  2. Paste a token manually\n  3. Log in with Windsurf for Enterprise\n';
+  const past = (run: object, startedMin: number, endedMin: number): void => {
+    fs.writeFileSync(readerRunPath(id), JSON.stringify({ ...run, startedAt: ago(startedMin) }));
+    fs.writeFileSync(resultFile, JSON.stringify({ ...result, code: null, timedOut: true, finishedAt: ago(endedMin) }));
+    fs.writeFileSync(readerFile(id, old.run, 'out'), menu);
+    fs.writeFileSync(readerFile(id, old.run, 'err'), '');
+  };
+  past(old, 146, 126);
+  assert.deepEqual(staleFailure(loadReaderRun(id)!)?.how, 'timeout');
+  fake();
+  const r = await launch(id, '--run', '--agent', 'devin', '--wait', '30');
+  assert.equal(r.code, 0, r.stdout);
+  assert.match(r.stdout, new RegExp(`^An earlier reader for ${id} \\(a devin session, started 146 min \\d+ s ago\\) brought no verdicts: it did not finish within 20 min 0 s and was ended \\(what it printed last: "How would you like to log in\\? 1\\. Log in with browser 2\\. Paste a token manually 3\\. Log in with Windsurf for Enterprise"\\)\\. That is past, and nothing of it is recorded: the harness starts a new reader now\\.\\nStarted a second reader for ${id}: `));
+  assert.doesNotMatch(r.stdout, /on its way already|The reader the harness started brought no verdicts/);
+  assert.match(r.stdout, /Recorded the second reading/);
+  assert.equal(calls().length, 2, 'a new reader was started');
+  const now = loadReaderRun(id)!;
+  assert.notEqual(now.run, old.run);
+  assert.deepEqual([now.outcome, now.quietRestarts, now.failedBefore], ['verdicts', 1, undefined]);
+  assert.ok(loadVerdicts(id));
+
+  // one that ended a moment ago is this reading's news: it is told as the failure it is, not replaced
+  await fresh();
+  fake({ FAKE_READER_DELAY_MS: '300' });
+  assert.equal((await launch(id, '--run', '--agent', 'devin', '--wait', '0')).code, 0);
+  const b = loadReaderRun(id)!;
+  const bFile = readerFile(id, b.run, 'result.json');
+  for (let i = 0; i < 150 && !fs.existsSync(bFile); i++) await new Promise((r) => setTimeout(r, 100));
+  fs.writeFileSync(bFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(bFile, 'utf8')), code: null, timedOut: true, finishedAt: ago(3) }));
+  assert.equal(staleFailure(loadReaderRun(id)!), null);
+  // and one that brought verdicts is taken, however old
+  await fresh();
+  fake();
+  assert.equal((await launch(id, '--run', '--agent', 'claude', '--wait', '0')).code, 0);
+  const c = loadReaderRun(id)!;
+  const cFile = readerFile(id, c.run, 'result.json');
+  for (let i = 0; i < 150 && !fs.existsSync(cFile); i++) await new Promise((r) => setTimeout(r, 100));
+  fs.writeFileSync(cFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(cFile, 'utf8')), finishedAt: ago(300) }));
+  assert.equal(staleFailure(loadReaderRun(id)!), null);
+  // after two replacements in a row, the next old one is told as a failure again
+  fs.writeFileSync(readerRunPath(id), JSON.stringify({ ...b, quietRestarts: 2, startedAt: ago(146) }));
+  fs.writeFileSync(bFile, JSON.stringify({ ...result, run: b.run, code: null, timedOut: true, finishedAt: ago(126) }));
+  const told = await launch(id, '--run', '--agent', 'devin', '--wait', '5');
+  assert.equal(told.code, 1, told.stdout);
+  assert.match(told.stdout, /on its way already/);
+  assert.match(told.stdout, /The reader the harness started brought no verdicts: it did not finish within 20 min 0 s and was ended\./);
 });
 
 test('no command of that agent on this machine: the harness says so and names the other way; nothing is started', { skip }, async () => {
