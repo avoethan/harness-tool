@@ -35,6 +35,8 @@ export interface StatusTask {
 
 export interface StatusInfo {
   installed: boolean;
+  /** When the harness was turned off (`harness off`); absent when it is on. */
+  offAt?: string;
   setting?: Setting;
   agents: AgentId[];
   workspaceRoot?: string;
@@ -131,7 +133,8 @@ export function buildStatus(st: HarnessState, now: Date = new Date()): StatusInf
   const capped = open.find((t) => t.capReached);
   const unrun = open.find((t) => t.verdict === 'none' && t.current);
   const pendingCheck = selfcheck.find((s) => s.recorded < s.steps);
-  if (!c) next = 'Install the harness: `harness install --setting team --agents devin` (or `--setting personal`); the `setup` skill can prepare it in the chat.';
+  if (c && st.offAt) next = `The harness is off (since ${st.offAt.slice(0, 16).replace('T', ' ')} UTC): turn it back on with \`harness on\`.`;
+  else if (!c) next = 'Install the harness: `harness install --setting team --agents devin` (or `--setting personal`); the `setup` skill can prepare it in the chat.';
   else if (!v.ok) next = `Run \`harness doctor\`: the integrity check fails (${v.reason}), so the hooks refuse to work until it is fixed.`;
   else if (!st.ledger) next = 'Build the standards ledger: `harness discover`.';
   else if (db.hashOk === false) next = 'Run `harness doctor`: the database allowlist was edited outside `harness db mark`, so every database command is denied.';
@@ -146,6 +149,7 @@ export function buildStatus(st: HarnessState, now: Date = new Date()): StatusInf
 
   return {
     installed: !!c,
+    ...(st.offAt ? { offAt: st.offAt } : {}),
     setting: c?.setting,
     agents,
     workspaceRoot: c?.workspaceRoot,
@@ -178,7 +182,7 @@ export function renderStatus(s: StatusInfo): string {
   if (!s.installed) {
     L.push('harness status: not installed on this machine (no config.json in the harness state folder).');
   } else {
-    L.push(`harness status: ${s.setting} setting; agents ${s.agents.join(', ') || 'none'}`);
+    L.push(`harness status: ${s.setting} setting; agents ${s.agents.join(', ') || 'none'}${s.offAt ? '; OFF (`harness on` turns it back on)' : ''}`);
     L.push(`  Workspace    ${s.workspaceRoot ?? 'not set'} (${s.repos} repo${s.repos === 1 ? '' : 's'})`);
   }
   L.push(`  Ledger       ${s.ledger.present ? `${s.ledger.records} standard(s), ${s.ledger.blocking} blocking; discovered ${age(s.ledger.ageDays)}` : 'none yet'}`);

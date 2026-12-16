@@ -1434,14 +1434,14 @@ function finishReview(inv: Investigation & { review: ReviewFacts }, report: stri
   for (const n of res.notes) L.push(`  Note: ${n}`);
   L.push('');
   if (isLocal) {
-    L.push(`Nothing was posted and nothing can be: this was a review of a local branch. Show the user the findings${rv.sensitive.length ? ' and the files that need their eyes' : ''} (the review file above).`);
+    L.push(`Nothing was posted and nothing can be: this was a review of a local branch. Show the user the findings${rv.sensitive.length ? ' and the files that need their eyes' : ''}, and give them the path of the review file above, written out in full.`);
     L.push('Fixing what it found is the user\'s call: ask before you change anything. After new commits, run the review again: harness investigate start --branch ' + rv.headRef);
     L.push('A review never authorizes merging or pushing; both stay with the user.');
     say(json, { id: inv.id, ok: true, finished: true, local: true, report: res.reportPath, review: mdPath, proposedVerdict: b.built.draft.proposedVerdict, counts: res.counts, comments: rc.inline, preExisting: rc.preExisting, byClass: rc.byClass, quick: rv.quick, secondReading: { reader: res.reader, held: res.held, downgraded: res.downgraded, removed: res.removed } }, L.join('\n') + '\n');
     return 0;
   }
-  L.push(`Nothing was posted. Show the user the proposed verdict, the findings${rv.sensitive.length ? ' and the files that need their eyes' : ''}.`);
-  L.push('To see exactly what would be posted:');
+  L.push(`Nothing was posted. Show the user the proposed verdict, the findings${rv.sensitive.length ? ' and the files that need their eyes' : ''}, and give them the paths of the review and the draft above, written out in full.`);
+  L.push('To see exactly what would be posted (it posts nothing: run it now and show the user what it prints):');
   L.push(`  ${send.dry}`);
   L.push('To post it as comments only, without a verdict (you may run it; the user approves the prompt):');
   L.push(`  ${send.agent}`);

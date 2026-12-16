@@ -36,6 +36,8 @@ export const COMMANDS: Array<[string, string, string]> = [
   ['apply', 'apply', 'Apply a plan with backup and a manifest'],
   ['undo', 'undo', 'Restore the files a plan changed'],
   ['uninstall', 'uninstall', 'Undo everything the manifest owns'],
+  ['off', 'off', 'Take the harness out of the agents for a while (`harness on` puts it back exactly)'],
+  ['on', 'on', 'Put the harness back after `harness off`, exactly as it was'],
   ['changes', 'changes', 'List the files the harness added, changed or removed, and agent files changed since your record'],
   ['db', 'db', 'Mark databases as test / read-only / not-test (the safety allowlist)'],
   ['config', 'config', 'Read or change harness settings from an interactive terminal'],

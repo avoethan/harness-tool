@@ -35,6 +35,7 @@ import { splitKey, verifyWritten } from './apply';
 import { listPlanIds, listPlanStamps, loadPlanRecord, restoreFromBackup, savePlanRecord, type PlanRecord } from './backup';
 import { emptyManifest, loadManifest, manifestPathFor, pathKey, resignIntegrity, samePath, saveManifest } from './manifest';
 import { planFilePath } from './plans';
+import { offRefusal } from './offstate';
 import { loadLesson } from '../learn/store';
 import type { Manifest } from '../types';
 
@@ -144,6 +145,8 @@ export async function undoPlan(planId?: string, opts: UndoOptions = {}): Promise
   if (agent) return { ok: false, error: agent };
   const rec = loadPlanRecord(id);
   if (!rec) return { ok: false, error: `no apply record for plan "${id}" under ${backupsDir()} (was it applied?)` };
+  const off = offRefusal(rec.manifestPath);
+  if (off) return { ok: false, error: off };
   return undoRecord(rec, opts);
 }
 
@@ -497,6 +500,8 @@ export async function uninstall(opts: UninstallOptions = {}): Promise<UninstallR
     return { ok: false, error: (e as Error).message };
   }
   const dryRun = !!opts.dryRun;
+  const off = offRefusal(manifestP);
+  if (off) return { ok: false, error: off };
   const res: UninstallResult = {
     ok: true,
     setting,

@@ -3,6 +3,27 @@
 All notable changes to the harness. Versions follow semantic versioning; the
 version is in `package.json` and `harness version` prints it.
 
+## 0.17.5 (2026-12-16)
+
+- **`harness off` and `harness on`.** For a live demo of the plain agent:
+  `harness off` keeps a copy of every file the install wrote, then puts each
+  one back the way it was before the install (in a settings file, only the
+  harness's own entries are taken out); `harness on` puts back exactly what
+  was there. A settings file changed while off (an "always allow" given
+  during the demo) keeps what was added; any other file changed while off
+  gets its copy back and the changed version is kept and named. While off,
+  `install`, `apply`, `self-update`, `undo` and `uninstall` refuse with the
+  way back, `status` and `doctor` say it is off, and the guard keeps both
+  commands the user's.
+- **The finished review's files are handed to the user.** On the laptop a
+  review finished and the agent did not say where the review and the draft
+  of the comments were: `finish` prints both paths, but told the agent only
+  to show the verdict and the findings. Now it tells the agent to give the
+  user both paths written out in full, and to run the preview of what
+  would be posted (`harness github review send ... --dry-run`, which posts
+  nothing) and show what it prints. A review of a local branch: the path of
+  its review file.
+
 ## 0.17.4 (2026-12-16)
 
 - **A review can be run again after its worktree could not be removed all

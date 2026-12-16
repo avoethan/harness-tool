@@ -19,6 +19,12 @@ const DENY = [
   'harness apply --plan p1',
   'harness undo',
   'harness uninstall --yes',
+  // the harness off takes the rails away; on is the user's too
+  'harness off',
+  'harness off --dry-run',
+  'node /opt/tools/harness/dist/src/cli.js off',
+  'harness on',
+  'harness on --force',
   'harness self-update',
   'harness config set caps.turns 200',
   'harness db mark --server prod-db --test',

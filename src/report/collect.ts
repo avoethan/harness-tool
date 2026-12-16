@@ -22,6 +22,7 @@ import { readJsonOr, readTextOr } from '../lib/fsx';
 import { loadConfig } from '../lib/config';
 import { listBriefs, type BriefFile } from '../intake/brief';
 import { readWorklog, type Worklog } from './worklog';
+import { loadOffRecord } from '../lifecycle/offstate';
 
 export interface RunRecord {
   /** Repo id (folder under runs/). */
@@ -64,6 +65,8 @@ export interface HarnessState {
   worklog: Worklog | null;
   /** current-task pointer per repo id. */
   currentTasks: Record<string, string>;
+  /** When the harness was turned off (`harness off`), for the team setting; absent when it is on. */
+  offAt?: string;
 }
 
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
@@ -156,6 +159,7 @@ export function collectState(opts: { worklog?: string } = {}): HarnessState {
   const { index, specs } = readCheckIndex();
   const { events, bad } = readEvents();
   const { runs, currentTasks } = readRuns();
+  const off = loadOffRecord('team', null);
   return {
     home: harnessHome(),
     config: loadConfig(),
@@ -171,5 +175,6 @@ export function collectState(opts: { worklog?: string } = {}): HarnessState {
     proposals: countProposals(),
     worklog: readWorklog(opts.worklog),
     currentTasks,
+    ...(off ? { offAt: off.offAt } : {}),
   };
 }

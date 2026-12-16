@@ -41,6 +41,7 @@ import { posix, showHidden, upsertBlock } from '../render/model';
 import { applyMovedState, formatPlan, loadRejections, newPlanId, prepareContext, renderedToTarget, type TargetBuilding } from '../render/propose';
 import { ownedArrayElements, pruneStaleOwned, userBacksRetired } from '../lifecycle/owned';
 import { runAssess } from '../assess/index';
+import { offRefusal } from '../lifecycle/offstate';
 import { parseJsonc, unionJson } from '../lib/jsonc';
 
 export const meta: CommandMeta = {
@@ -72,10 +73,12 @@ function objectOf(text: string | null): Record<string, unknown> | null {
 }
 
 /** Build the update plan: what changes and what is only reported. */
-export function buildUpdate(setting: Setting, repoRoot: string | null): { plan: Plan; report: UpdateReport } | { error: string } {
+export function buildUpdate(setting: Setting, repoRoot: string | null): { plan: Plan; report: UpdateReport } | { error: string; off?: true } {
   const manifestP = manifestPathFor(setting, repoRoot);
   const m = loadManifest(manifestP);
   if (!m) return { error: `nothing installed: no manifest at ${manifestP}` };
+  const off = offRefusal(manifestP);
+  if (off) return { error: off, off: true };
   const cfg = setting === 'personal' && repoRoot ? resolveConfig(repoRoot).config : loadConfig();
   if (!cfg) return { error: 'no harness config; run `harness install` first' };
   const repoCfg = repoRoot ? readJsonOr<{ agents?: AgentId[] } | null>(path.join(repoRoot, '.harness', 'config.json'), null) : null;
@@ -191,7 +194,7 @@ export async function main(argv: string[]): Promise<number> {
   const r = buildUpdate(setting, repoRoot);
   if ('error' in r) {
     process.stdout.write(`self-update: ${r.error}\n`);
-    return 0;
+    return r.off ? 1 : 0;
   }
   const { plan, report } = r;
   if (!json) {

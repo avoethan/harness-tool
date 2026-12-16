@@ -73,6 +73,8 @@ const NON_GIT_PREFIXES: Partial<Record<RailId, string[][]>> = {
     ['harness', 'apply'],
     ['harness', 'undo'],
     ['harness', 'uninstall'],
+    ['harness', 'off'],
+    ['harness', 'on'],
     ['harness', 'self-update'],
     ['harness', 'pr'],
     ['harness', 'hook'],

@@ -26,6 +26,7 @@ import { remotes, rawGit } from '../lib/git';
 import { integrityPath, verifyIntegrity } from '../lib/integrity';
 import { agentPrograms, chooseAmong, commandOf, ensureReaderRoom, noProgramReason, readerRoomWorked, signedIn, trustSteps, type AgentProgram, type SignIn } from '../investigate/readerrun';
 import { tryParseJsonc } from '../lib/jsonc';
+import { loadOffRecord, offSince } from '../lifecycle/offstate';
 import { agentHome, configPath, harnessHome, hookEntryPath, isWindows, logsDir, packageRoot, stateDir, toPosix } from '../lib/paths';
 
 export const meta: CommandMeta = {
@@ -362,6 +363,8 @@ export async function runDoctor(opts: DoctorOptions = {}): Promise<DoctorReport>
     if (Array.isArray(x)) checks.push(...x);
     else checks.push(x);
   };
+  const off = loadOffRecord(c?.setting === 'personal' ? 'personal' : 'team', null);
+  if (off) add({ name: 'off', status: 'warn', message: `the harness is off since ${offSince(off)} (\`harness off\`): its instructions, skills, hooks and rules are out of the agents`, fix: '`harness on` puts them back' });
   add(checkNode());
   add(checkBuilt());
   add(checkIntegrity());
@@ -371,7 +374,7 @@ export async function runDoctor(opts: DoctorOptions = {}): Promise<DoctorReport>
   add(checkRepoScanners(c));
   add(checkSqlcmd());
   add(checkSemgrep());
-  add(checkHooks(c));
+  add(off ? { name: 'hooks', status: 'warn', message: 'not checked: the harness is off, so the agents have none of its hooks', fix: '`harness on`' } : checkHooks(c));
   add(checkStateRepo(!!opts.fix));
   add(checkCodexHeartbeat(c));
   add(checkHooksSeen(c));

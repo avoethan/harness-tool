@@ -779,6 +779,18 @@ harness undo --plan <id> # a specific install (the id is printed at install time
 harness uninstall        # removes everything the harness added, for every install
 ```
 
+To show the plain agent for a while (a demo, say), turn the harness off
+and back on instead of uninstalling:
+
+```powershell
+harness off              # your agents as they were before the install; a copy of every file is kept
+harness on               # everything back exactly as it was
+```
+
+While it is off, the agents have none of its instructions, skills, hooks
+or rules, so its checks and blocks are off too. Start a new agent session
+after each command so the agent loads what changed.
+
 Your own entries in agent settings files are never removed; backups stay
 under `~/.harness\backups` until you delete them.
 

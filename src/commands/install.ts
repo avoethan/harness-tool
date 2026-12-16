@@ -49,7 +49,8 @@ import { buildPlan, formatPlan, hunkCounts, recordRejections, rejectablePairs, t
 import { savePlan } from '../lifecycle/plans';
 import { applyPlan } from '../lifecycle/apply';
 import { formatApply } from '../lifecycle/format';
-import { resignIntegrity } from '../lifecycle/manifest';
+import { manifestPathFor, resignIntegrity } from '../lifecycle/manifest';
+import { offRefusal } from '../lifecycle/offstate';
 import { loadAgentFilesRecord, recordAgentFiles } from '../lifecycle/agentfiles';
 import { parseReject } from './propose';
 
@@ -124,6 +125,11 @@ export async function main(argv: string[]): Promise<number> {
     const root = nearestRepoRoot(workspace);
     if (!root) return usage(`personal setting: ${workspace} is not inside a git repository (the harness lives in the repo and lands work on main)`);
     workspace = root;
+  }
+  const off = offRefusal(manifestPathFor(setting, setting === 'personal' ? workspace : null));
+  if (off) {
+    process.stderr.write(`error: ${off}\n`);
+    return 1;
   }
   const dbFlags = flagValues(a, 'db-test');
   const dbTargets: DbTarget[] = [];

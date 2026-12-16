@@ -521,6 +521,13 @@ Files are restored from their backups by content hash; a file you edited
 since is kept and listed, and only the settings entries the harness added are
 removed. `harness undo --plan <id> --yes` undoes a specific plan.
 
+**Turn it off for a while:** `harness off` takes the harness out of your
+agents (for a demo of the plain agent, say): every file it installed goes
+back to how it was before, after a copy of each is kept. `harness on` puts
+everything back exactly. While it is off, the agents have none of its
+instructions, skills, hooks or rules, and `install`, `self-update`, `undo`
+and `uninstall` wait for `harness on`.
+
 **Uninstall:** `harness uninstall --dry-run`, then `harness uninstall --yes`
 (personal: add `--repo .`). It removes everything the manifest says the
 harness owns. Backups are kept in `~/.harness/backups/`. Delete

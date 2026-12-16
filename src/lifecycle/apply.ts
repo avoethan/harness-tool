@@ -43,6 +43,7 @@ import {
   saveManifest,
 } from './manifest';
 import { backupFile, backupRoot, newBackupStamp, savePlanRecord, type PlanRecord } from './backup';
+import { offRefusal } from './offstate';
 
 export interface ApplyOptions {
   /** Report what would happen; write nothing. */
@@ -137,6 +138,8 @@ export async function applyPlan(plan: Plan, opts: ApplyOptions = {}): Promise<Ap
     return refuseAll(res, targets, (e as Error).message);
   }
   res.manifestPath = manifestP;
+  const off = offRefusal(manifestP);
+  if (off) return refuseAll(res, targets, off);
   const workspaceRoot = path.resolve(opts.workspaceRoot ?? resolveConfig(repoRoot ?? process.cwd()).config.workspaceRoot);
 
   // --- 1. validate + drift ----------------------------------------------

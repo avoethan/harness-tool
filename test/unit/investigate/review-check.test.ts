@@ -565,7 +565,9 @@ test('finish waits for a second reading of the findings, then writes the review 
   assert.ok(out.startsWith(`Review ${id} is finished: pull request acme/app#7, head ${fx.headSha.slice(0, 12)}\n  3 findings: 2 comments on changed lines, 1 pre-existing (in the review body).\n  Proposed verdict: request changes. The user decides.\n`));
   assert.ok(out.includes(`To post it as comments only, without a verdict (you may run it; the user approves the prompt):\n  harness github review send --draft "${draftFile}" --verdict comment\n`));
   assert.ok(out.includes(`To post it with a verdict (the user runs one of these in a terminal; an agent cannot):\n  harness github review send --draft "${draftFile}" --verdict approve\n  harness github review send --draft "${draftFile}" --verdict request-changes\n`));
-  assert.match(out, /Nothing was posted\. Show the user the proposed verdict, the findings and the files that need their eyes\./);
+  assert.match(out, /Nothing was posted\. Show the user the proposed verdict, the findings and the files that need their eyes, and give them the paths of the review and the draft above, written out in full\./);
+  assert.ok(out.includes(`Review (for the user to read): ${reviewMdPath(id)}\nDraft (what would be posted):  ${draftFile}\n`));
+  assert.match(out, /To see exactly what would be posted \(it posts nothing: run it now and show the user what it prints\):\n  harness github review send --draft ".*review\.draft\.json" --verdict comment --dry-run\n/);
   assert.match(out, /A review never authorizes merging; merging stays with the user\.\n$/);
   assert.ok(!out.includes(GH_TOKEN) && !text.includes(GH_TOKEN) && !md.includes(GH_TOKEN));
 
